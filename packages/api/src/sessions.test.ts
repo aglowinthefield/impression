@@ -108,15 +108,18 @@ test("the same chunk sent twice at once is stored once", async () => {
   });
   await isLocked;
   const uploads = [0, 1].map(() => call(alice, "POST", "", body));
-  await vi.waitFor(async () => {
-    const [r] = await t.db.execute<{ n: string }>(
-      sql`SELECT count(*) AS n FROM pg_locks
-        WHERE NOT granted
-          AND database = (SELECT oid FROM pg_database WHERE datname = current_database())`,
-    );
-    expect(Number(r?.n)).toBe(2);
-  });
-  release();
+  try {
+    await vi.waitFor(async () => {
+      const [r] = await t.db.execute<{ n: string }>(
+        sql`SELECT count(*) AS n FROM pg_locks
+          WHERE NOT granted
+            AND database = (SELECT oid FROM pg_database WHERE datname = current_database())`,
+      );
+      expect(Number(r?.n)).toBe(2);
+    });
+  } finally {
+    release();
+  }
   await holder;
   const res = await Promise.all(uploads);
   expect(res.map((r) => r.status).sort()).toEqual([200, 201]);
