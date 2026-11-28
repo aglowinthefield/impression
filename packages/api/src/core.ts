@@ -89,13 +89,14 @@ export async function coreSet(
 
 /**
  * Whether a practice fits the project key: it was learned in a session there,
- * whether or not that project holds memories. Memories that aren't practices
- * always pass.
+ * whether or not that project holds memories. Only the memory owner's own
+ * sessions count, so citing someone else's session reveals nothing of it.
+ * Memories that aren't practices always pass.
  */
 export function practiceFits(projectKey: string | null): SQL {
   if (!projectKey) return sql`NOT (${PRACTICE_TAG} = ANY(${memories.tags}))`;
   return sql`(NOT (${PRACTICE_TAG} = ANY(${memories.tags}))
-    OR EXISTS (SELECT 1 FROM ${sessions} s WHERE s.id = ${memories.sessionId} AND s.project_key = ${projectKey}))`;
+    OR EXISTS (SELECT 1 FROM ${sessions} s WHERE s.id = ${memories.sessionId} AND s.owner = ${memories.owner} AND s.project_key = ${projectKey}))`;
 }
 
 /**

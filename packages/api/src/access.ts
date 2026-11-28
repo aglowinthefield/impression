@@ -114,25 +114,26 @@ export async function projectFor(
  * request may not use it (another person's `path:` project took the key). Call it
  * in the transaction that writes the project's first memory, so the two commit
  * together. Without `a` the caller has checked access; the project is made with
- * no owner. The name comes from the key, as the CLI names it, unless given.
+ * no owner. The name always comes from the key, as the CLI names it; a name a
+ * client sends is ignored.
  */
 export async function ensureProject(
   db: Queryer,
-  ref: { key: string; name?: string },
+  key: string,
   a?: Access,
 ): Promise<string | null> {
-  if (a && !canReach(a, ref.key)) return null;
+  if (a && !canReach(a, key)) return null;
   // Not DO UPDATE: that locks the project row exclusively, and inside a
   // backfill's write transaction two pieces of one repo would deadlock.
   await db
     .insert(projects)
     .values({
-      key: ref.key,
-      name: ref.name ?? projectNameFromKey(ref.key),
-      createdBy: a && ref.key.startsWith("path:") ? a.userId : null,
+      key,
+      name: projectNameFromKey(key),
+      createdBy: a && key.startsWith("path:") ? a.userId : null,
     })
     .onConflictDoNothing({ target: projects.key });
-  const [p] = await db.select().from(projects).where(eq(projects.key, ref.key));
+  const [p] = await db.select().from(projects).where(eq(projects.key, key));
   if (!p) return null;
   return !a || a.canSeeKey(p.key, p.createdBy) ? p.id : null;
 }

@@ -1,6 +1,5 @@
 import { and, eq, sql } from "drizzle-orm";
 import { z } from "zod";
-import { projectNameFromKey } from "@impression/shared";
 import { type Access, projectFor } from "./access.js";
 import type { Db, Queryer } from "./db/client.js";
 import { memories, proposals } from "./db/schema.js";
@@ -202,7 +201,6 @@ const WRITE_ATTEMPTS = 3;
 /** A repo a memory can be filed under. The session's own project comes first. */
 interface Target {
   key: string;
-  name: string;
   headSha: string | null;
   edits: number;
   reads: number;
@@ -227,7 +225,6 @@ export function projectTargets(input: ExtractInput): Target[] {
     seen.add(k);
     others.push({
       key: c.key,
-      name: c.name ?? projectNameFromKey(c.key),
       headSha: c.headSha ?? null,
       edits: c.edits,
       reads: c.reads,
@@ -241,7 +238,6 @@ export function projectTargets(input: ExtractInput): Target[] {
   return [
     {
       key: input.projectKey,
-      name: own?.name ?? projectNameFromKey(input.projectKey),
       headSha: input.commitSha ?? own?.headSha ?? null,
       edits: own?.edits ?? 0,
       reads: own?.reads ?? 0,
@@ -332,7 +328,6 @@ export async function extractProposals(
   const floor = await getExtractionFloor(db, input.owner);
   const session: Target = targets[0] ?? {
     key: input.projectKey,
-    name: projectNameFromKey(input.projectKey),
     headSha: input.commitSha,
     edits: 0,
     reads: 0,
@@ -503,7 +498,6 @@ async function prepareItems(
       },
       { projectKey: target.key, sessionId: input.sessionId },
     );
-    if (memoryInput.project) memoryInput.project.name = target.name;
     const planned = await planMemory(
       db,
       providers,
@@ -765,6 +759,8 @@ export async function acceptProposal(
     planned?: Awaited<ReturnType<typeof planMemory>>;
     /** Told the memory the proposal was stored as. */
     onMemory?: (id: string) => void;
+    /** Whom a project the memory makes belongs to; see `planMemory`. */
+    access?: Access;
   },
 ): Promise<AcceptOutcome | null> {
   const [claimed] = await db
@@ -782,7 +778,7 @@ export async function acceptProposal(
           providers,
           principal,
           proposalMemory(claimed, opts),
-          undefined,
+          opts.access,
           { requireDedup: opts.requireDedup, embedding: opts.embedding },
         )
       : "plan" in planned

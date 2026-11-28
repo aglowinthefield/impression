@@ -1,6 +1,7 @@
-import { asc, eq } from "drizzle-orm";
+import { asc, eq, sql } from "drizzle-orm";
+import { ADMIN_ACCESS, Access } from "./access.js";
 import type { Db } from "./db/client.js";
-import { projects, proposals, sessions } from "./db/schema.js";
+import { apiTokens, projects, proposals, sessions } from "./db/schema.js";
 import { acceptProposal } from "./extract.js";
 import type { Providers } from "./providers/index.js";
 import { getExtractionFloor } from "./settings.js";
@@ -51,11 +52,19 @@ export async function acceptBacklog(
       id: proposals.id,
       confidence: proposals.confidence,
       sessionId: proposals.sessionId,
+      projectId: proposals.projectId,
       owner: sessions.owner,
-      projectKey: projects.key,
+      // A proposal names no project when its project didn't exist yet (a practice,
+      // or a first memory whose write failed): its session's key stands in.
+      projectKey: sql<
+        string | null
+      >`coalesce(${projects.key}, ${sessions.projectKey})`,
+      // The GitHub user behind the owner, so a `path:` project this makes is theirs.
+      ownerUserId: sql<
+        string | null
+      >`(SELECT ${apiTokens.userId} FROM ${apiTokens} WHERE ${apiTokens.name} = ${sessions.owner} AND ${apiTokens.userId} IS NOT NULL LIMIT 1)`,
     })
     .from(proposals)
-    // A practice's proposal may name no project, since practices make none.
     .leftJoin(projects, eq(projects.id, proposals.projectId))
     .leftJoin(sessions, eq(sessions.id, proposals.sessionId))
     .where(eq(proposals.status, "pending"))
@@ -101,10 +110,22 @@ export async function acceptBacklog(
         summary.toAccept++;
         continue;
       }
+      // A project this makes is made as the owner would make it. The run acts
+      // for an admin, so the owner's repo access isn't checked again.
+      const access = r.projectId
+        ? undefined
+        : r.ownerUserId
+          ? new Access(
+              false,
+              r.ownerUserId,
+              new Set(r.projectKey ? [r.projectKey.toLowerCase()] : []),
+            )
+          : ADMIN_ACCESS();
       const outcome = await acceptProposal(db, providers, r.id, r.owner, {
         projectKey: r.projectKey,
         sessionId: r.sessionId,
         requireDedup: true,
+        ...(access ? { access } : {}),
       });
       failedInARow = 0;
       if (outcome === "created") summary.created++;

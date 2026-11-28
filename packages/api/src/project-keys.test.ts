@@ -8,12 +8,13 @@ import { eq } from "drizzle-orm";
 import { migrate } from "drizzle-orm/postgres-js/migrator";
 import postgres from "postgres";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
+import { acceptBacklog } from "./accept-backlog.js";
 import { ADMIN_ACCESS } from "./access.js";
 import { createApp } from "./app.js";
 import { createToken } from "./auth.js";
 import { createDb, DEFAULT_DATABASE_URL } from "./db/client.js";
 import { MIGRATIONS_DIR } from "./db/migrate.js";
-import { memories, projects, proposals, sessions } from "./db/schema.js";
+import { memories, projects, proposals, sessions, users } from "./db/schema.js";
 import { planMemory, storeMemory } from "./memories.js";
 import { createTestDb } from "./test-db.js";
 import { fakeProviders } from "./test-providers.js";
@@ -22,6 +23,10 @@ let t: Awaited<ReturnType<typeof createTestDb>>;
 let app: ReturnType<typeof createApp>;
 let alice: string;
 let bob: string;
+/** GitHub-signed-in people, whose `path:` projects are their own. */
+let carol: string;
+let carolId: string;
+let dave: string;
 let providers: ReturnType<typeof fakeProviders>;
 /** What extraction's model answers. */
 let reply = "";
@@ -39,6 +44,16 @@ beforeAll(async () => {
   app = createApp(t.db, providers);
   alice = await createToken(t.db, "alice");
   bob = await createToken(t.db, "bob");
+  const [c, d] = await t.db
+    .insert(users)
+    .values([
+      { githubId: 9501, login: "carol" },
+      { githubId: 9502, login: "dave" },
+    ])
+    .returning();
+  carolId = c?.id as string;
+  carol = await createToken(t.db, "carol", { userId: carolId });
+  dave = await createToken(t.db, "dave", { userId: d?.id as string });
 });
 afterAll(() => t.drop());
 
@@ -588,5 +603,257 @@ describe("AC7: the migration", () => {
       await admin.unsafe(`DROP DATABASE ${name}`);
       await admin.end();
     }
+  });
+});
+
+describe("AC3: the server names every project it makes", () => {
+  test("a name a client sends is ignored, in extraction, a new memory and a move", async () => {
+    const own = "github.com/acme/named-own";
+    const other = "github.com/acme/named-other";
+    const up = await call("POST", "/sessions", {
+      project: { key: own, name: "client-own" },
+      transcript: "names from the client",
+      commitSha: "abc1234",
+      candidates: [
+        { key: own, name: "client-own", edits: 1, reads: 0, files: [] },
+        { key: other, name: "client-other", edits: 3, reads: 0, files: [] },
+      ],
+    });
+    expect(up.status).toBe(201);
+    reply = JSON.stringify({
+      memories: [
+        { ...fact, project: own, content: "Own repo builds with make" },
+        { ...fact, project: other, content: "Other repo deploys with fly" },
+      ],
+    });
+    const ex = await call("POST", `/sessions/${up.body.id}/extract`, {});
+    expect(ex.body).toMatchObject({ accepted: 2 });
+    expect((await projectRow(own))?.name).toBe("named-own");
+    expect((await projectRow(other))?.name).toBe("named-other");
+
+    const added = "github.com/acme/named-added";
+    const r = await call("POST", "/memories", {
+      scope: "project",
+      project: { key: added, name: "client-added" },
+      content: "Named by its key, not the client",
+    });
+    expect(r.status).toBe(201);
+    expect((await projectRow(added))?.name).toBe("named-added");
+
+    const moved = "github.com/acme/named-moved";
+    const made = await call("POST", "/memories", {
+      scope: "user",
+      tags: ["practice"],
+      content: "Practices moved into a new project name it by key",
+    });
+    const m = await call("PATCH", `/memories/${made.body.id}`, {
+      tags: [],
+      project: { key: moved, name: "client-moved" },
+    });
+    expect(m.status).toBe(200);
+    expect((await projectRow(moved))?.name).toBe("named-moved");
+
+    // An existing project keeps its name.
+    await call("POST", "/memories", {
+      scope: "project",
+      project: { key: added, name: "a rename attempt" },
+      content: "A second memory doesn't rename the project",
+    });
+    expect((await projectRow(added))?.name).toBe("named-added");
+  });
+});
+
+describe("dedup sees a project made while a memory was planned", () => {
+  test("two interleaved extractions of one fact for a new key store one memory", async () => {
+    const key = "github.com/acme/raced-first";
+    const content = "Raced extractions keep one copy of this fact";
+    const gated = fakeProviders();
+    gated.llm = providers.llm;
+    gated.backfillLlm = providers.llm;
+    // Both extractions resolve the key (no project yet) before either embeds,
+    // and neither writes until both have planned.
+    const waiting: (() => void)[] = [];
+    const embed = gated.embeddings.embed.bind(gated.embeddings);
+    gated.embeddings.embed = async (texts) => {
+      if (texts[0] === content)
+        await new Promise<void>((done) => {
+          waiting.push(done);
+          if (waiting.length === 2) for (const go of waiting) go();
+        });
+      return embed(texts);
+    };
+    const gatedApp = createApp(t.db, gated);
+    const req = async (path: string, body: unknown) => {
+      const res = await gatedApp.request(`/api${path}`, {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${alice}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify(body),
+      });
+      return (await res.json()) as any;
+    };
+    const a = await upload(key, "first raced session");
+    const b = await upload(key, "second raced session");
+    reply = JSON.stringify({ memories: [{ ...fact, content }] });
+    const [ra, rb] = await Promise.all([
+      req(`/sessions/${a}/extract`, {}),
+      req(`/sessions/${b}/extract`, {}),
+    ]);
+    expect(ra.accepted + rb.accepted).toBe(1);
+    expect(ra.skippedDuplicates + rb.skippedDuplicates).toBe(1);
+    const p = await projectRow(key);
+    const rows = await t.db
+      .select()
+      .from(memories)
+      .where(eq(memories.projectId, p?.id as string));
+    expect(rows).toHaveLength(1);
+  });
+});
+
+describe("AC4: undo by key doesn't depend on another person's project", () => {
+  test("a practice-only backfill under a path: key someone else holds a project at", async () => {
+    const key = "path:/srv/shared-checkout";
+    const theirs = await call(
+      "POST",
+      "/memories",
+      { scope: "project", project: { key }, content: "Dave's private note" },
+      dave,
+    );
+    expect(theirs.status).toBe(201);
+    const up = await call(
+      "POST",
+      "/sessions",
+      {
+        project: { key },
+        transcript: "user: carol backfills here\n\nassistant: ok",
+        source: "backfill",
+      },
+      carol,
+    );
+    expect(up.status).toBe(201);
+    reply = JSON.stringify({
+      memories: [{ ...practice, content: "Rebase onto main before pushing" }],
+    });
+    const ex = await call("POST", `/sessions/${up.body.id}/extract`, {}, carol);
+    expect(ex.body).toMatchObject({ saved: 1 });
+    const path = (k: string) =>
+      `/backfill/undo?project=${encodeURIComponent(k)}`;
+    expect(await call("POST", path(key), undefined, carol)).toEqual({
+      status: 200,
+      body: { retired: 1 },
+    });
+    // With no sessions there, the answer is the same as for a key nobody uses.
+    const none = await call(
+      "POST",
+      path("path:/srv/nobody-here"),
+      undefined,
+      bob,
+    );
+    const held = await call(
+      "POST",
+      path(key),
+      undefined,
+      await createToken(t.db, "erin", {
+        userId: (
+          await t.db
+            .insert(users)
+            .values({ githubId: 9503, login: "erin" })
+            .returning()
+        )[0]?.id as string,
+      }),
+    );
+    expect(held).toEqual(none);
+    expect(held.status).toBe(404);
+  });
+});
+
+describe("memories/I2: a practice's fit reads only its owner's sessions", () => {
+  test("citing someone else's session doesn't reveal that session's key", async () => {
+    const key = "path:/home/bob/secret-project";
+    const theirs = await upload(key, "bob's private session");
+    await t.db
+      .update(sessions)
+      .set({ owner: "bob" })
+      .where(eq(sessions.id, theirs));
+    const made = await call("POST", "/memories", {
+      scope: "user",
+      tags: ["practice"],
+      content: "A practice citing a session that isn't mine",
+      sessionId: theirs,
+    });
+    expect(made.status).toBe(201);
+    const core = await call("GET", `/core?project=${encodeURIComponent(key)}`);
+    expect(core.body.items.map((i: { id: string }) => i.id)).not.toContain(
+      made.body.id,
+    );
+  });
+});
+
+describe("a stuck first-memory proposal recovers", () => {
+  test("the backlog takes the key from the proposal's session and makes the project as its owner", async () => {
+    const key = "path:/home/carol/stuck";
+    const up = await call(
+      "POST",
+      "/sessions",
+      { project: { key }, transcript: "a session whose first write failed" },
+      carol,
+    );
+    expect(up.status).toBe(201);
+    // What a failed first write leaves: a pending project proposal naming no project.
+    const [prop] = await t.db
+      .insert(proposals)
+      .values({
+        projectId: null,
+        sessionId: up.body.id,
+        content: "Stuck proposals land once the backlog runs",
+        scope: "project",
+        confidence: 0.99,
+      })
+      .returning();
+    const summary = await acceptBacklog(t.db, providers);
+    expect(summary).toMatchObject({ created: 1, failed: 0 });
+    const p = await projectRow(key);
+    expect(p).toMatchObject({ key, name: "stuck", createdBy: carolId });
+    const [after] = await t.db
+      .select()
+      .from(proposals)
+      .where(eq(proposals.id, prop?.id as string));
+    expect(after?.status).toBe("accepted");
+    const [m] = await t.db
+      .select()
+      .from(memories)
+      .where(eq(memories.id, after?.memoryId as string));
+    expect(m).toMatchObject({ projectId: p?.id, owner: "carol" });
+  });
+});
+
+describe("a practice moved into a new project, deleted mid-move", () => {
+  test("leaves no project", async () => {
+    const key = "github.com/acme/moved-then-deleted";
+    const made = await call("POST", "/memories", {
+      scope: "user",
+      tags: ["practice"],
+      content: "This practice is deleted while it moves",
+    });
+    expect(made.status).toBe(201);
+    // Deletes the memory after the route reads it, just before its write.
+    const racing = Object.create(t.db) as typeof t.db;
+    racing.transaction = (async (work: never) => {
+      await t.db.delete(memories).where(eq(memories.id, made.body.id));
+      return t.db.transaction(work);
+    }) as typeof t.db.transaction;
+    const racingApp = createApp(racing, providers);
+    const res = await racingApp.request(`/api/memories/${made.body.id}`, {
+      method: "PATCH",
+      headers: {
+        authorization: `Bearer ${alice}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ tags: [], project: { key } }),
+    });
+    expect(res.status).toBe(404);
+    expect(await projectRow(key)).toBeUndefined();
   });
 });
