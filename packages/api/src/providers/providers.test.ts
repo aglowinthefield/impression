@@ -202,6 +202,36 @@ describe("usage reporting", () => {
   });
 });
 
+test("usage bookkeeping never changes a call's outcome", async () => {
+  const throwing = () => {
+    throw new Error("sink down");
+  };
+  await expect(
+    anthropicLlm({
+      apiKey: "k",
+      onUsage: throwing,
+      fetch: fakeFetch({ content: [{ type: "text", text: "x" }] }).fn,
+    }).complete({ prompt: "p" }),
+  ).resolves.toBe("x");
+  await expect(
+    anthropicLlm({
+      apiKey: "k",
+      onUsage: throwing,
+      fetch: fakeFetch("down", 500).fn,
+    }).complete({ prompt: "p" }),
+  ).rejects.toThrow("HTTP 500");
+  const seen: { inputTokens: number; outputTokens: number }[] = [];
+  await anthropicLlm({
+    apiKey: "k",
+    onUsage: (u) => seen.push(u),
+    fetch: fakeFetch({
+      content: [{ type: "text", text: "x" }],
+      usage: { input_tokens: "11", output_tokens: -3 },
+    }).fn,
+  }).complete({ prompt: "p" });
+  expect(seen).toMatchObject([{ inputTokens: 0, outputTokens: 0 }]);
+});
+
 describe("createProviders", () => {
   const keys = { OPENAI_API_KEY: "o", ANTHROPIC_API_KEY: "a" };
 

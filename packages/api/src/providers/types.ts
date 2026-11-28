@@ -92,11 +92,21 @@ export async function postModel<T>(
     )) as T;
     return json;
   } finally {
-    const t = json && typeof json === "object" ? tokens(json) : {};
-    onUsage?.({
-      ...call,
-      inputTokens: t.inputTokens ?? 0,
-      outputTokens: t.outputTokens ?? 0,
-    });
+    // Bookkeeping never changes the call's outcome or masks its error.
+    try {
+      const t = json && typeof json === "object" ? tokens(json) : {};
+      onUsage?.({
+        ...call,
+        inputTokens: count(t.inputTokens),
+        outputTokens: count(t.outputTokens),
+      });
+    } catch (e) {
+      console.error(`${call.provider}: recording usage failed: ${String(e)}`);
+    }
   }
+}
+
+/** A token count from a response: a whole number of at least 0, else 0. */
+function count(v: unknown): number {
+  return typeof v === "number" && Number.isSafeInteger(v) && v >= 0 ? v : 0;
 }
