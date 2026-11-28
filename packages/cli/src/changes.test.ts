@@ -10,6 +10,7 @@ import { describe, expect, test } from "vitest";
 import {
   acceptChanges,
   changeLines,
+  clearChanges,
   cursorPath,
   cut,
   moveCursor,
@@ -204,16 +205,68 @@ describe("the cursor file", () => {
     expect(acceptChanges(pending, e)).toEqual([]);
   });
 
+  test("a request that started before the notices were turned off writes no cursor", () => {
+    const e = env();
+    // The first prompt asks from "now"; the notices are turned off while it waits.
+    const o = openChanges("k", true, e);
+    expect(o?.since).toBe("now");
+    clearChanges(e);
+    const value = {
+      items: [{ kind: "saved", content: "Use pnpm" }],
+      more: 0,
+      cursor: C2,
+    };
+    expect(
+      acceptChanges({ ...(o?.pending ?? { key: "k", read: null }), value }, e),
+    ).toEqual([]);
+    expect(existsSync(cursorPath("k", e))).toBe(false);
+    // Back on, it starts from now, and a request made then moves the cursor.
+    const back = openChanges("k", true, e);
+    expect(back?.since).toBe("now");
+    expect(
+      acceptChanges(
+        { ...(back?.pending ?? { key: "k", read: null }), value },
+        e,
+      ),
+    ).toEqual(["Impression saved: Use pnpm"]);
+  });
+
   test("a malformed answer shows nothing and leaves the cursor", () => {
     const e = env();
     for (const value of [
       undefined,
       null,
       "nope",
-      { items: "x", cursor: C1 },
-      { items: [], cursor: "bad" },
-      { items: [{ kind: "deleted", content: "x" }], cursor: C1 },
-      { items: [{ kind: "saved" }], cursor: C1 },
+      { items: "x", more: 0, cursor: C1 },
+      { items: [], more: 0, cursor: "bad" },
+      { items: [{ kind: "deleted", content: "x" }], more: 0, cursor: C1 },
+      { items: [{ kind: "saved" }], more: 0, cursor: C1 },
+      // A missing or mistyped `items`, `more` or `cursor`.
+      { more: 0, cursor: C1 },
+      { items: [], cursor: C1 },
+      { items: [], more: "2", cursor: C1 },
+      { items: [], more: -1, cursor: C1 },
+      { items: [], more: 1.5, cursor: C1 },
+      { items: [], more: 0 },
+      { items: [], more: 0, cursor: 7 },
+      // An item field present with the wrong type.
+      { items: [null], more: 0, cursor: C1 },
+      { items: [{ kind: "saved", content: 3 }], more: 0, cursor: C1 },
+      {
+        items: [{ kind: "updated", content: "x", previous: 1 }],
+        more: 0,
+        cursor: C1,
+      },
+      {
+        items: [{ kind: "retired", content: "x", file: "a", files: "2" }],
+        more: 0,
+        cursor: C1,
+      },
+      {
+        items: [{ kind: "retired", content: "x", commit: null }],
+        more: 0,
+        cursor: C1,
+      },
     ])
       expect(acceptChanges({ key: "k", read: null, value }, e)).toEqual([]);
     expect(existsSync(cursorPath("k", e))).toBe(false);

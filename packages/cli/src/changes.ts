@@ -10,6 +10,7 @@ import {
   closeSync,
   mkdirSync,
   openSync,
+  readdirSync,
   readFileSync,
   renameSync,
   rmSync,
@@ -41,6 +42,12 @@ export interface PendingChanges {
   key: string;
   /** The cursor file's text when the request was made; null when there was none. */
   read: string | null;
+  /**
+   * The reset file's text when the request was made. Turning the notices off
+   * rewrites it, so a request that started before then can't write a cursor.
+   * Left out by callers that predate it, which then skip the check.
+   */
+  reset?: string | null;
   /** The response's `changes` field, unchecked. */
   value?: unknown;
 }
@@ -59,6 +66,31 @@ const CURSOR = /^\d{4}-\d{2}-\d{2}T[0-9:.]+Z\|[0-9a-f-]{36}$/i;
 /** The folder holding every repo's cursor file on this machine. */
 const cursorDir = (env: NodeJS.ProcessEnv) =>
   join(dirname(configPath(env)), "changes");
+
+/**
+ * Rewritten, with a counter one higher, each time the notices are found off. A
+ * request remembers it when it starts and writes no cursor once it has changed.
+ */
+const resetPath = (env: NodeJS.ProcessEnv) => join(cursorDir(env), "reset");
+
+/**
+ * Turns the notices off on this machine: bumps the reset counter, then deletes
+ * every repo's cursor, so turning them back on starts from then in each repo and
+ * a request still in flight can't bring an old cursor back. Never throws.
+ */
+export function clearChanges(env: NodeJS.ProcessEnv = process.env): void {
+  try {
+    const dir = cursorDir(env);
+    const reset = resetPath(env);
+    const n = Number.parseInt(readText(reset) ?? "0", 10);
+    mkdirSync(dir, { recursive: true });
+    const tmp = `${reset}.${process.pid}.${randomUUID()}`;
+    writeFileSync(tmp, String((Number.isFinite(n) ? n : 0) + 1));
+    renameSync(tmp, reset);
+    for (const f of readdirSync(dir))
+      if (f !== "reset") rmSync(join(dir, f), { recursive: true, force: true });
+  } catch {}
+}
 
 /** The cursor file for a project key: one per repo, shared by its clones and worktrees. */
 export function cursorPath(
@@ -91,12 +123,12 @@ export function openChanges(
 ): { since: string; pending: PendingChanges } | undefined {
   try {
     const file = cursorPath(key, env);
-    if (show === false)
-      rmSync(cursorDir(env), { recursive: true, force: true });
+    if (show === false) clearChanges(env);
     if (!show) return undefined;
+    const reset = readText(resetPath(env));
     const read = readText(file);
     const since = read && CURSOR.test(read.trim()) ? read.trim() : "now";
-    return { since, pending: { key, read } };
+    return { since, pending: { key, read, reset } };
   } catch {
     return undefined;
   }
@@ -105,13 +137,15 @@ export function openChanges(
 /**
  * Moves the cursor from `read` to `next`, only if the file still holds `read`. A
  * lock file makes the check and the rename one step, so of two hooks that read
- * the same cursor only one moves it. False when another hook got there first.
+ * the same cursor only one moves it. False when another hook got there first, or
+ * when `reset` is given and the notices were turned off since it was read.
  */
 export function moveCursor(
   key: string,
   read: string | null,
   next: string,
   env: NodeJS.ProcessEnv = process.env,
+  reset?: string | null,
 ): boolean {
   try {
     const file = cursorPath(key, env);
@@ -129,6 +163,8 @@ export function moveCursor(
     }
     try {
       if (readText(file) !== read) return false;
+      if (reset !== undefined && readText(resetPath(env)) !== reset)
+        return false;
       if (read === next) return true;
       const tmp = `${file}.${process.pid}.${randomUUID()}`;
       writeFileSync(tmp, next);
@@ -144,31 +180,47 @@ export function moveCursor(
 }
 
 const isStr = (v: unknown): v is string => typeof v === "string";
+const isCount = (v: unknown): v is number =>
+  typeof v === "number" && Number.isInteger(v) && v >= 0;
+/** An optional field: absent, or of the right type. */
+const optional = (v: unknown, ok: (v: unknown) => boolean) =>
+  v === undefined || ok(v);
 
-/** The response's `changes`, or null when it is missing or malformed. */
+/**
+ * The response's `changes`, or null when it is missing or malformed: `items`,
+ * `more` and `cursor` must all be there with the right types, and so must every
+ * item field that is present (agents/I1).
+ */
 export function parseChanges(v: unknown): Changes | null {
   if (!v || typeof v !== "object") return null;
   const c = v as Record<string, unknown>;
   if (!Array.isArray(c.items) || !isStr(c.cursor) || !CURSOR.test(c.cursor))
     return null;
+  if (!isCount(c.more)) return null;
   const items: ChangeItem[] = [];
   for (const raw of c.items) {
-    const i = raw as Record<string, unknown> | null;
-    if (!i || !isStr(i.content)) return null;
+    if (!raw || typeof raw !== "object") return null;
+    const i = raw as Record<string, unknown>;
+    if (!isStr(i.content)) return null;
     if (i.kind !== "saved" && i.kind !== "updated" && i.kind !== "retired")
+      return null;
+    if (
+      !optional(i.previous, isStr) ||
+      !optional(i.file, isStr) ||
+      !optional(i.files, (n) => isCount(n) && n > 0) ||
+      !optional(i.commit, isStr)
+    )
       return null;
     items.push({
       kind: i.kind,
       content: i.content,
       ...(isStr(i.previous) ? { previous: i.previous } : {}),
       ...(isStr(i.file) ? { file: i.file } : {}),
-      ...(typeof i.files === "number" ? { files: i.files } : {}),
+      ...(isCount(i.files) ? { files: i.files } : {}),
       ...(isStr(i.commit) ? { commit: i.commit } : {}),
     });
   }
-  const more =
-    typeof c.more === "number" && c.more > 0 ? Math.floor(c.more) : 0;
-  return { items, more, cursor: c.cursor };
+  return { items, more: c.more, cursor: c.cursor };
 }
 
 /** One line of text (memory text or a file name): whitespace runs, newlines too, become one space, then it is cut to LINE_TEXT characters. */
@@ -223,7 +275,8 @@ export function acceptChanges(
     if (!pending) return [];
     const c = parseChanges(pending.value);
     if (!c) return [];
-    if (!moveCursor(pending.key, pending.read, c.cursor, env)) return [];
+    if (!moveCursor(pending.key, pending.read, c.cursor, env, pending.reset))
+      return [];
     return changeLines(c);
   } catch {
     return [];

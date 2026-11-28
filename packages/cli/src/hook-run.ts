@@ -36,6 +36,7 @@ import {
 } from "./hook-io.js";
 import { recheckProject, startRecheck } from "./recheck.js";
 import { sendSession } from "./session-end.js";
+import { writeOut } from "./write-out.js";
 
 /** Stdin as text. Gives up after `ms`, and reads nothing from a terminal. */
 function readStdin(ms: number): Promise<string> {
@@ -165,7 +166,7 @@ export async function runHook(
     // The plugin is installed but nobody signed in: say so once per session.
     if (sub === "session-start") {
       const out = formatSessionStart(agent, null, NOT_SIGNED_IN);
-      if (out) process.stdout.write(`${out}\n`);
+      if (out) await writeOut(`${out}\n`);
     }
     return;
   }
@@ -174,7 +175,7 @@ export async function runHook(
   if (sub === "session-start") {
     const input = parseHookInput(await readStdin(1000));
     const out = await sessionStartOutput(agent, input, client(), config);
-    if (out) process.stdout.write(`${out}\n`);
+    if (out) await writeOut(`${out}\n`);
     startRecheck(hookCwd(input), agent);
     return;
   }
@@ -191,7 +192,7 @@ export async function runHook(
 
   if (sub === "prompt") {
     const out = await promptHook(agent, readStdin, client(), config);
-    if (out) process.stdout.write(`${out}\n`);
+    if (out) await writeOut(`${out}\n`);
     return;
   }
 

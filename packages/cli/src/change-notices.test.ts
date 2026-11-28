@@ -10,7 +10,7 @@ import { join } from "node:path";
 import type { ApiClient } from "@impression/shared";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type { ChangeItem } from "./changes.js";
-import { cursorPath } from "./changes.js";
+import { cursorPath, openChanges } from "./changes.js";
 import { promptHook, promptOutput, sessionStartOutput } from "./hook-run.js";
 
 const KEY = "github.com/acme/notices";
@@ -269,6 +269,42 @@ describe("Claude Code and Codex hooks", () => {
     );
   });
 
+  test("a 3-character prompt that finds no memories still searches and shows its changes", async () => {
+    await prompt();
+    server.save("Use pnpm");
+    const out = await promptOutput(
+      "claude",
+      JSON.stringify({ cwd, prompt: "yes" }),
+      server.client(),
+      on,
+    );
+    expect(server.since).toHaveLength(2);
+    expect(parse(out)).toEqual({ systemMessage: "Impression saved: Use pnpm" });
+    // Shown, so the cursor moved: the next prompt has nothing left.
+    expect(await prompt()).toBeNull();
+  });
+
+  test("a request that started before the notices were turned off can't bring the cursor back", async () => {
+    // A machine's first request asks from "now"; it has no cursor to compare.
+    server.save("Made while on");
+    const release = server.hold();
+    const late = prompt();
+    await server.arrived(1);
+    // Turned off while it waits: the off hook clears every cursor.
+    openChanges(KEY, false);
+    release();
+    expect(await late).toBeNull();
+    expect(existsSync(cursorPath(KEY))).toBe(false);
+    server.save("Made while off");
+    // Back on: nothing from before this moment.
+    expect(await prompt()).toBeNull();
+    expect(server.since.at(-1)).toBe("now");
+    server.save("Made after");
+    expect(parse(await prompt())?.systemMessage).toBe(
+      "Impression saved: Made after",
+    );
+  });
+
   test("turned off: no lines, no cursor sent, and back on starts from then", async () => {
     const off = { ...on, showChanges: false };
     await prompt();
@@ -431,6 +467,23 @@ describe("pi extension", () => {
     expect(server.since.slice(1)).toEqual([null, null]);
     await a.prompt();
     expect(a.shown()).toEqual(["Impression saved: Use pnpm"]);
+  });
+
+  test("turned off mid-session, a short prompt that makes no request still clears the cursors", async () => {
+    const config = { showChanges: true };
+    const a = await session(config);
+    await a.start();
+    expect(existsSync(cursorPath(KEY))).toBe(true);
+    config.showChanges = false;
+    const before = server.since.length;
+    await a.prompt("yes");
+    expect(server.since.length).toBe(before);
+    expect(existsSync(cursorPath(KEY))).toBe(false);
+    server.save("Made while off");
+    config.showChanges = true;
+    await a.prompt();
+    expect(server.since.at(-1)).toBe("now");
+    expect(a.shown()).toEqual([]);
   });
 
   test("turned off: no lines and no cursor sent; back on starts from then", async () => {

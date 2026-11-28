@@ -179,6 +179,8 @@ export default function (pi: ExtensionAPI, deps: Deps = { loadCli }) {
   let injected = false;
   const seen = new Set<string>();
   let lib: ReturnType<typeof connect> = null;
+  // biome-ignore lint/suspicious/noExplicitAny: the library is loaded at runtime
+  let loaded: any = null;
   let sent = 0; // entries of the session file already sent
   let sending: Promise<void> = Promise.resolve();
 
@@ -189,12 +191,23 @@ export default function (pi: ExtensionAPI, deps: Deps = { loadCli }) {
    */
   const showChanges = (ctx: { hasUI: boolean }): boolean | undefined => {
     try {
-      const on = lib?.cli.loadConfig().showChanges;
+      const on = (lib?.cli ?? loaded)?.loadConfig().showChanges;
       if (on === false) return false;
       return ctx.hasUI && on === true ? true : undefined;
     } catch {
       return undefined;
     }
+  };
+  /**
+   * Checked at session start and before every prompt, searching or not: while the
+   * notices are off every repo's cursor is cleared, so turning them back on starts
+   * from then even if no request went out meanwhile.
+   */
+  const clearIfOff = (ctx: { hasUI: boolean }) => {
+    if (showChanges(ctx) !== false) return;
+    try {
+      (lib?.cli ?? loaded)?.clearChanges?.();
+    } catch {}
   };
   /**
    * The lines saying what Impression changed, for the person and never the model.
@@ -294,6 +307,8 @@ export default function (pi: ExtensionAPI, deps: Deps = { loadCli }) {
     if (ctx.hasUI) ctx.ui.setStatus?.("impression", undefined);
     sent = ctx.sessionManager.getEntries().length;
     const cli = await deps.loadCli();
+    loaded = cli;
+    clearIfOff(ctx);
     // Everything session start has for the person goes out in one notify, at the end.
     const notices: { text: string; warn?: boolean }[] = [];
     // After an update, show what changed, once. Checked only with a UI, so a print-mode
@@ -354,6 +369,7 @@ export default function (pi: ExtensionAPI, deps: Deps = { loadCli }) {
     const e = event as { messageType?: string; reason?: string };
     if (e.messageType !== undefined && e.messageType !== "user") return;
     if (e.reason === "revive") return;
+    clearIfOff(ctx);
     const parts: string[] = [];
     if (!injected && context) {
       injected = true;
