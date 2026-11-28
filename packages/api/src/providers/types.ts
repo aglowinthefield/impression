@@ -33,7 +33,7 @@ export interface ModelUsage {
   outputTokens: number;
 }
 
-/** Receives the usage of every successful model call. */
+/** Receives the usage of every model call, failed ones included. */
 export type UsageSink = (usage: ModelUsage) => void;
 
 export class ProviderError extends Error {
@@ -62,4 +62,51 @@ export async function postJson(
     throw new ProviderError(provider, `HTTP ${res.status} ${text}`);
   }
   return res.json();
+}
+
+/**
+ * Makes a model call with `postJson` and reports its usage whether or not it
+ * succeeds: the tokens the response names, or none when no response body came
+ * back (an HTTP error, a network failure, an abort). Callers check the
+ * response's shape afterwards, so a malformed but billed reply is still counted.
+ */
+export async function postModel<T>(
+  onUsage: UsageSink | undefined,
+  call: Pick<ModelUsage, "kind" | "provider" | "model">,
+  tokens: (json: T) => { inputTokens?: number; outputTokens?: number },
+  url: string,
+  fetchFn: Fetch,
+  headers: Record<string, string>,
+  body: unknown,
+  signal?: AbortSignal,
+): Promise<T> {
+  let json: T | undefined;
+  try {
+    json = (await postJson(
+      call.provider,
+      fetchFn,
+      url,
+      headers,
+      body,
+      signal,
+    )) as T;
+    return json;
+  } finally {
+    // Bookkeeping never changes the call's outcome or masks its error.
+    try {
+      const t = json && typeof json === "object" ? tokens(json) : {};
+      onUsage?.({
+        ...call,
+        inputTokens: count(t.inputTokens),
+        outputTokens: count(t.outputTokens),
+      });
+    } catch (e) {
+      console.error(`${call.provider}: recording usage failed: ${String(e)}`);
+    }
+  }
+}
+
+/** A token count from a response: a whole number of at least 0, else 0. */
+function count(v: unknown): number {
+  return typeof v === "number" && Number.isSafeInteger(v) && v >= 0 ? v : 0;
 }

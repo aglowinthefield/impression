@@ -2,7 +2,7 @@ import {
   type Fetch,
   type LlmProvider,
   ProviderError,
-  postJson,
+  postModel,
   type UsageSink,
 } from "./types.js";
 
@@ -23,10 +23,18 @@ export function anthropicLlm(opts: AnthropicOptions): LlmProvider {
     model,
     provider: "anthropic",
     async complete({ system, prompt, maxTokens, signal }) {
-      const json = (await postJson(
-        "anthropic",
-        fetchFn,
+      const json = await postModel<{
+        content?: { type: string; text?: string }[];
+        usage?: { input_tokens?: number; output_tokens?: number };
+      }>(
+        opts.onUsage,
+        { kind: "completion", provider: "anthropic", model },
+        (j) => ({
+          inputTokens: j.usage?.input_tokens,
+          outputTokens: j.usage?.output_tokens,
+        }),
         `${baseUrl}/v1/messages`,
+        fetchFn,
         { "x-api-key": opts.apiKey, "anthropic-version": "2023-06-01" },
         {
           model,
@@ -35,23 +43,13 @@ export function anthropicLlm(opts: AnthropicOptions): LlmProvider {
           messages: [{ role: "user", content: prompt }],
         },
         signal,
-      )) as {
-        content?: { type: string; text?: string }[];
-        usage?: { input_tokens?: number; output_tokens?: number };
-      };
+      );
       const text = json.content
         ?.filter((b) => b.type === "text")
         .map((b) => b.text ?? "")
         .join("");
       if (text === undefined)
         throw new ProviderError("anthropic", "unexpected messages response");
-      opts.onUsage?.({
-        kind: "completion",
-        provider: "anthropic",
-        model,
-        inputTokens: json.usage?.input_tokens ?? 0,
-        outputTokens: json.usage?.output_tokens ?? 0,
-      });
       return text;
     },
   };

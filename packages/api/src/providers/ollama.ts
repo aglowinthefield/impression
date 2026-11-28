@@ -3,7 +3,7 @@ import {
   type Fetch,
   type LlmProvider,
   ProviderError,
-  postJson,
+  postModel,
   type UsageSink,
 } from "./types.js";
 
@@ -28,26 +28,24 @@ export function ollamaEmbeddings(
     minSimilarity: opts.minSimilarity,
     async embed(texts) {
       if (texts.length === 0) return [];
-      const json = (await postJson(
-        "ollama",
-        fetchFn,
+      const json = await postModel<{
+        embeddings?: number[][];
+        prompt_eval_count?: number;
+      }>(
+        opts.onUsage,
+        { kind: "embedding", provider: "ollama", model: opts.model },
+        (j) => ({ inputTokens: j.prompt_eval_count }),
         `${baseUrl}/api/embed`,
+        fetchFn,
         {},
         {
           model: opts.model,
           input: texts,
         },
-      )) as { embeddings?: number[][]; prompt_eval_count?: number };
+      );
       if (!json.embeddings || json.embeddings.length !== texts.length) {
         throw new ProviderError("ollama", "unexpected embed response");
       }
-      opts.onUsage?.({
-        kind: "embedding",
-        provider: "ollama",
-        model: opts.model,
-        inputTokens: json.prompt_eval_count ?? 0,
-        outputTokens: 0,
-      });
       return json.embeddings;
     },
   };
@@ -62,10 +60,19 @@ export function ollamaLlm(
     model: opts.model,
     provider: "ollama",
     async complete({ system, prompt, maxTokens, signal }) {
-      const json = (await postJson(
-        "ollama",
-        fetchFn,
+      const json = await postModel<{
+        message?: { content?: string };
+        prompt_eval_count?: number;
+        eval_count?: number;
+      }>(
+        opts.onUsage,
+        { kind: "completion", provider: "ollama", model: opts.model },
+        (j) => ({
+          inputTokens: j.prompt_eval_count,
+          outputTokens: j.eval_count,
+        }),
         `${baseUrl}/api/chat`,
+        fetchFn,
         {},
         {
           model: opts.model,
@@ -77,21 +84,10 @@ export function ollamaLlm(
           ],
         },
         signal,
-      )) as {
-        message?: { content?: string };
-        prompt_eval_count?: number;
-        eval_count?: number;
-      };
+      );
       const text = json.message?.content;
       if (text === undefined)
         throw new ProviderError("ollama", "unexpected chat response");
-      opts.onUsage?.({
-        kind: "completion",
-        provider: "ollama",
-        model: opts.model,
-        inputTokens: json.prompt_eval_count ?? 0,
-        outputTokens: json.eval_count ?? 0,
-      });
       return text;
     },
   };
