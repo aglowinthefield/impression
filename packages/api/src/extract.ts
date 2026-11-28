@@ -1,6 +1,6 @@
 import { and, eq, sql } from "drizzle-orm";
 import { z } from "zod";
-import { type Access, upsertProject } from "./access.js";
+import { type Access, defaultProjectName, upsertProject } from "./access.js";
 import type { Db, Queryer } from "./db/client.js";
 import { proposals } from "./db/schema.js";
 import {
@@ -149,7 +149,12 @@ export const REPROPOSAL_MIN_SIMILARITY = 0.9;
 
 export interface ExtractInput {
   sessionId: string;
-  projectId: string;
+  /**
+   * The session's project, or null when it doesn't exist yet. Extraction makes
+   * it with the first project memory that lands there; practices record it only
+   * if it exists.
+   */
+  projectId: string | null;
   projectKey: string;
   owner: string;
   commitSha: string | null;
@@ -218,7 +223,7 @@ export function projectTargets(input: ExtractInput): Target[] {
     seen.add(k);
     others.push({
       key: c.key,
-      name: c.name ?? c.key.split("/").pop() ?? c.key,
+      name: c.name ?? defaultProjectName(c.key),
       headSha: c.headSha ?? null,
       edits: c.edits,
       reads: c.reads,
@@ -232,12 +237,12 @@ export function projectTargets(input: ExtractInput): Target[] {
   return [
     {
       key: input.projectKey,
-      name: own?.name ?? input.projectKey.split("/").pop() ?? input.projectKey,
+      name: own?.name ?? defaultProjectName(input.projectKey),
       headSha: input.commitSha ?? own?.headSha ?? null,
       edits: own?.edits ?? 0,
       reads: own?.reads ?? 0,
       files: own?.files ?? [],
-      projectId: input.projectId,
+      ...(input.projectId ? { projectId: input.projectId } : {}),
     },
     ...others,
   ];
@@ -323,12 +328,12 @@ export async function extractProposals(
   const floor = await getExtractionFloor(db, input.owner);
   const session: Target = targets[0] ?? {
     key: input.projectKey,
-    name: input.projectKey,
+    name: defaultProjectName(input.projectKey),
     headSha: input.commitSha,
     edits: 0,
     reads: 0,
     files: [],
-    projectId: input.projectId,
+    ...(input.projectId ? { projectId: input.projectId } : {}),
   };
 
   const items = parseExtraction(reply);
@@ -372,7 +377,8 @@ const cosine = (a: number[], b: number[]) => {
 interface Prepared {
   /** What the dedup check calls this item's memory before it exists. */
   key: string;
-  projectId: string;
+  /** Null for a practice from a session whose project doesn't exist. */
+  projectId: string | null;
   target: Target;
   practice: boolean;
   content: string;
@@ -414,7 +420,7 @@ async function prepareItems(
   // Merged memories' new vectors, which their stored embeddings don't have yet.
   const moved = new Map<
     string,
-    { vec: number[]; practice: boolean; projectId: string }
+    { vec: number[]; practice: boolean; projectId: string | null }
   >();
   const checked = () => input.signal?.throwIfAborted();
   for (const [i, item] of items.entries()) {
@@ -428,11 +434,13 @@ async function prepareItems(
       continue;
     }
     const practice = item.kind === "practice";
-    // Practices are user-scoped, so the session's project only records where they came from.
+    // Practices are user-scoped, so the session's project only records where
+    // they came from, and only when it exists: a practice never makes one.
     const target = practice
       ? session
       : (pickTarget(targets, item.project) ?? session);
-    if (target.projectId === undefined) {
+    if (!practice && target.projectId === undefined) {
+      // The first project memory for a repo makes its project.
       const p = input.access
         ? await upsertProject(db, input.access, {
             key: target.key,
@@ -441,8 +449,8 @@ async function prepareItems(
         : null;
       target.projectId = p?.id ?? null;
     }
-    const projectId = target.projectId;
-    if (!projectId) {
+    const projectId = target.projectId ?? null;
+    if (!practice && !projectId) {
       summary.skippedNoAccess++;
       continue;
     }
@@ -639,13 +647,16 @@ function proposalMemory(
     anchors: unknown;
     sessionId: string | null;
   },
-  opts: { projectKey: string; sessionId?: string | null },
+  opts: { projectKey: string | null; sessionId?: string | null },
 ): CreateInput {
   const user = p.scope === "user";
+  // Only a practice's proposal may name no project.
+  if (!user && !opts.projectKey)
+    throw new Error("a project memory needs a project");
   return {
     scope: user ? "user" : "project",
     // A user-scoped memory follows the person, so it carries no project.
-    project: user ? undefined : { key: opts.projectKey },
+    project: user || !opts.projectKey ? undefined : { key: opts.projectKey },
     tags: p.tags,
     content: p.content,
     confidence: p.confidence,
@@ -665,7 +676,7 @@ function proposalMemory(
 async function isRepeat(
   db: Queryer,
   owner: string,
-  projectId: string,
+  projectId: string | null,
   practice: boolean,
   vec: number[],
 ): Promise<boolean> {
@@ -713,7 +724,8 @@ export async function acceptProposal(
   id: string,
   principal: string,
   opts: {
-    projectKey: string;
+    /** Null only for a practice from a session whose project doesn't exist. */
+    projectKey: string | null;
     sessionId?: string | null;
     /** Throw rather than add when the dedup check can't run. */
     requireDedup?: boolean;

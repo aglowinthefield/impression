@@ -2,7 +2,7 @@ import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { createApp } from "./app.js";
 import { createToken } from "./auth.js";
-import { memories, memoryServes, projects, sessions } from "./db/schema.js";
+import { memories, memoryServes, sessions } from "./db/schema.js";
 import { createTestDb } from "./test-db.js";
 import { fakeProviders } from "./test-providers.js";
 
@@ -74,11 +74,6 @@ describe("practices", () => {
         id: string;
       }
     ).id;
-  const projectId = async (key: string) => {
-    const [p] = await t.db.select().from(projects).where(eq(projects.key, key));
-    if (!p) throw new Error(`no project ${key}`);
-    return p.id;
-  };
   /** A practice of carol's, learned in a session in `key`'s project. */
   const practiceFrom = async (key: string, content: string) => {
     const id = await addAs(carol, {
@@ -91,7 +86,7 @@ describe("practices", () => {
     const [s] = await t.db
       .insert(sessions)
       .values({
-        projectId: await projectId(key),
+        projectKey: key,
         owner: "carol",
         transcript: "",
       })

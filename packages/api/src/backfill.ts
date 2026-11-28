@@ -4,13 +4,7 @@ import { z } from "zod";
 import { type Access, findProject } from "./access.js";
 import type { AuthEnv } from "./auth.js";
 import type { Db, Queryer } from "./db/client.js";
-import {
-  memories,
-  projects,
-  proposals,
-  sessions,
-  usageEvents,
-} from "./db/schema.js";
+import { memories, proposals, sessions, usageEvents } from "./db/schema.js";
 import { logEvent } from "./events.js";
 import {
   MAX_PROMPT_CHARS,
@@ -321,20 +315,16 @@ export function backfillRoutes(
     const { project: key, pieces } = parsed.data;
     const owner = c.get("principal");
 
-    const [p] = await db
-      .select({ id: projects.id })
-      .from(projects)
-      .where(eq(projects.key, key));
     const hashes = [...new Set(pieces.map((x) => x.hash))];
     const done = new Set<string>();
-    if (p && hashes.length) {
+    if (hashes.length) {
       const rows = await db
         .select({ hash: sessions.pieceHash })
         .from(sessions)
         .where(
           and(
             eq(sessions.owner, owner),
-            eq(sessions.projectId, p.id),
+            eq(sessions.projectKey, key),
             eq(sessions.source, "backfill"),
             inArray(sessions.pieceHash, hashes),
             sql`${sessions.extractedAt} IS NOT NULL`,
@@ -410,7 +400,7 @@ export function backfillRoutes(
           and(
             eq(memories.owner, owner),
             eq(sessions.owner, owner),
-            eq(sessions.projectId, p.id),
+            eq(sessions.projectKey, p.key),
             eq(sessions.source, "backfill"),
             inArray(memories.status, ["active", "possibly_stale"]),
             // Only memories filed in this repo, or the person's own practices;

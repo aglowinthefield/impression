@@ -1,4 +1,12 @@
-import { and, eq, inArray, or, type SQL, sql } from "drizzle-orm";
+import {
+  and,
+  eq,
+  inArray,
+  or,
+  type SQL,
+  type SQLWrapper,
+  sql,
+} from "drizzle-orm";
 import type { Db, Queryer } from "./db/client.js";
 import { projects } from "./db/schema.js";
 
@@ -44,6 +52,21 @@ export class Access {
       : byRepo;
   }
 
+  /**
+   * SQL for "this project key column is visible", for rows that keep a key
+   * rather than a project, such as sessions. A `path:` key needs a signed-in
+   * person; callers also limit those rows to their owner. Undefined means no limit.
+   */
+  keyCond(col: SQLWrapper): SQL | undefined {
+    if (this.admin) return undefined;
+    const byRepo = this.repos.size
+      ? inArray(sql`lower(${col})`, [...this.repos])
+      : sql`false`;
+    return this.userId
+      ? (or(byRepo, sql`${col} LIKE 'path:%'`) as SQL)
+      : byRepo;
+  }
+
   canSeeKey(key: string, createdBy: string | null): boolean {
     if (this.admin) return true;
     if (key.startsWith("path:"))
@@ -70,13 +93,23 @@ export async function findProject(db: Queryer, a: Access, key: string) {
   return p && a.canSeeKey(p.key, p.createdBy) ? p : null;
 }
 
+/**
+ * The name a project gets when the client sent none: the last part of the key,
+ * as the CLI names it (`resolveProject` in shared), so a project made by its
+ * first memory is named as one made by an upload.
+ */
+export function defaultProjectName(key: string): string {
+  const dir = key.startsWith("path:") ? key.slice("path:".length) : key;
+  return dir.split("/").pop() || dir;
+}
+
 /** Creates the project if needed. Returns null if this request may not use that project. */
 export async function upsertProject(
   db: Queryer,
   a: Access,
   ref: { key: string; name?: string },
 ) {
-  const name = ref.name ?? ref.key.split("/").pop() ?? ref.key;
+  const name = ref.name ?? defaultProjectName(ref.key);
   if (
     !a.admin &&
     !ref.key.startsWith("path:") &&

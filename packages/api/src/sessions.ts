@@ -3,7 +3,7 @@ import { pieceHash } from "@impression/shared";
 import { and, desc, eq, gt, sql } from "drizzle-orm";
 import { type Context, Hono } from "hono";
 import { z } from "zod";
-import { projectIdCond, upsertProject } from "./access.js";
+import { canReach, findProject } from "./access.js";
 import type { AuthEnv } from "./auth.js";
 import {
   BACKFILL_OPERATION,
@@ -14,7 +14,7 @@ import {
   writeUnderClaim,
 } from "./backfill.js";
 import type { Db } from "./db/client.js";
-import { projects, sessions } from "./db/schema.js";
+import { sessions } from "./db/schema.js";
 import {
   candidatesSchema,
   extractProposals,
@@ -62,14 +62,10 @@ function storedCandidates(list: SessionCandidate[] | undefined) {
   return kept.length ? kept : null;
 }
 
-function dto(
-  s: typeof sessions.$inferSelect,
-  projectKey: string,
-  redactions?: unknown,
-) {
+function dto(s: typeof sessions.$inferSelect, redactions?: unknown) {
   return {
     id: s.id,
-    project: projectKey,
+    project: s.projectKey,
     owner: s.owner,
     agent: s.agent,
     sessionKey: s.sessionKey,
@@ -98,8 +94,10 @@ export function sessionRoutes(
 
     // Scrub before storing, so raw secrets never reach the database or the extractor.
     const clean = scrub(b.transcript);
-    const p = await upsertProject(db, c.get("access"), b.project);
-    if (!p) return c.json({ error: "project not found" }, 404);
+    // A session makes no project: that waits for the first memory to land in it.
+    if (!canReach(c.get("access"), b.project.key))
+      return c.json({ error: "project not found" }, 404);
+    const projectKey = b.project.key;
     const owner = c.get("principal");
     if (b.source === "backfill") {
       // A backfill piece is kept once per person and project for good, so a
@@ -113,7 +111,7 @@ export function sessionRoutes(
           .where(
             and(
               eq(sessions.owner, owner),
-              eq(sessions.projectId, p.id),
+              eq(sessions.projectKey, projectKey),
               eq(sessions.source, "backfill"),
               eq(sessions.pieceHash, hash),
             ),
@@ -125,7 +123,7 @@ export function sessionRoutes(
         : await db
             .insert(sessions)
             .values({
-              projectId: p.id,
+              projectKey,
               owner,
               agent: b.agent,
               commitSha: b.commitSha,
@@ -138,13 +136,13 @@ export function sessionRoutes(
             })
             .onConflictDoNothing()
             .returning();
-      if (s) return c.json(dto(s, b.project.key, clean.redactions), 201);
+      if (s) return c.json(dto(s, clean.redactions), 201);
       // Lost a race with another upload of the same piece: hand back its row.
       const [dup] = had ? [had] : await existing();
       if (!dup) return c.json({ error: "upload failed, try again" }, 503);
       return c.json(
         {
-          ...dto(dup, b.project.key),
+          ...dto(dup),
           duplicate: true,
           extracted: dup.extractedAt !== null,
         },
@@ -154,8 +152,8 @@ export function sessionRoutes(
     // A hook that fires twice (two plugins, or a plugin beside an old setup hook)
     // sends the same chunk twice. Hand back the first copy, so it's stored and
     // extracted once. The two copies can arrive at once, so the lookup and the
-    // insert run under a lock on this owner, project and chunk.
-    const lockKey = `hook-upload:${owner}:${p.id}:${createHash("sha256").update(clean.text).digest("hex")}`;
+    // insert run under a lock on this owner, project key and chunk.
+    const lockKey = `hook-upload:${owner}:${projectKey}:${createHash("sha256").update(clean.text).digest("hex")}`;
     const out = await db.transaction(async (tx) => {
       await tx.execute(
         sql`SELECT pg_advisory_xact_lock(hashtextextended(${lockKey}, 0))`,
@@ -165,8 +163,8 @@ export function sessionRoutes(
         .from(sessions)
         .where(
           and(
-            eq(sessions.projectId, p.id),
             eq(sessions.owner, owner),
+            eq(sessions.projectKey, projectKey),
             eq(sessions.source, "hook"),
             eq(sessions.transcript, clean.text),
             gt(sessions.createdAt, sql`now() - interval '1 day'`),
@@ -177,7 +175,7 @@ export function sessionRoutes(
       const [s] = await tx
         .insert(sessions)
         .values({
-          projectId: p.id,
+          projectKey,
           owner,
           agent: b.agent,
           commitSha: b.commitSha,
@@ -188,27 +186,25 @@ export function sessionRoutes(
         .returning();
       return { s: s as typeof sessions.$inferSelect };
     });
-    if (out.dup)
-      return c.json({ ...dto(out.dup, b.project.key), duplicate: true }, 200);
-    return c.json(dto(out.s!, b.project.key, clean.redactions), 201);
+    if (out.dup) return c.json({ ...dto(out.dup), duplicate: true }, 200);
+    return c.json(dto(out.s!, clean.redactions), 201);
   });
 
   app.get("/", async (c) => {
     const key = c.req.query("project");
     const rows = await db
-      .select({ s: sessions, key: projects.key })
+      .select()
       .from(sessions)
-      .innerJoin(projects, eq(sessions.projectId, projects.id))
       .where(
         and(
           eq(sessions.owner, c.get("principal")),
-          await projectIdCond(db, c.get("access"), sessions.projectId),
-          key ? eq(projects.key, key) : undefined,
+          c.get("access").keyCond(sessions.projectKey),
+          key ? eq(sessions.projectKey, key) : undefined,
         ),
       )
       .orderBy(desc(sessions.createdAt))
       .limit(50);
-    return c.json({ items: rows.map((r) => dto(r.s, r.key)) });
+    return c.json({ items: rows.map((r) => dto(r)) });
   });
 
   app.get("/:id", async (c) => {
@@ -216,18 +212,17 @@ export function sessionRoutes(
     if (!z.uuid().safeParse(id).success)
       return c.json({ error: "not found" }, 404);
     const [r] = await db
-      .select({ s: sessions, key: projects.key })
+      .select()
       .from(sessions)
-      .innerJoin(projects, eq(sessions.projectId, projects.id))
       .where(
         and(
           eq(sessions.id, id),
           eq(sessions.owner, c.get("principal")),
-          await projectIdCond(db, c.get("access"), sessions.projectId),
+          c.get("access").keyCond(sessions.projectKey),
         ),
       );
     if (!r) return c.json({ error: "not found" }, 404);
-    return c.json(dto(r.s, r.key));
+    return c.json(dto(r));
   });
 
   /** Runs extraction on a stored session and stores what it finds as memories. */
@@ -242,7 +237,7 @@ export function sessionRoutes(
         and(
           eq(sessions.id, id),
           eq(sessions.owner, c.get("principal")),
-          await projectIdCond(db, c.get("access"), sessions.projectId),
+          c.get("access").keyCond(sessions.projectKey),
         ),
       );
     if (!s) return c.json({ error: "not found" }, 404);
@@ -254,13 +249,10 @@ export function sessionRoutes(
       : undefined;
     const input = {
       sessionId: s.id,
-      projectId: s.projectId,
-      projectKey: (
-        await db
-          .select({ key: projects.key })
-          .from(projects)
-          .where(eq(projects.id, s.projectId))
-      )[0]?.key as string,
+      // Null until a memory lands in the project; extraction makes it then.
+      projectId:
+        (await findProject(db, c.get("access"), s.projectKey))?.id ?? null,
+      projectKey: s.projectKey,
       owner: s.owner,
       commitSha: s.commitSha,
       transcript: s.transcript,

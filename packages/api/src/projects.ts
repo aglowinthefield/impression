@@ -11,11 +11,12 @@ import { projects } from "./db/schema.js";
  * once ran in doesn't clutter the list. Most recently active first.
  */
 // Latest memory or session upload. greatest() skips nulls, so either one alone counts.
+// Sessions keep the project's key, not its id.
 // Written as raw SQL because drizzle leaves columns unqualified inside a subquery,
 // which would make "id" resolve to the inner table.
 const lastActive = sql<string | null>`greatest(
   (select max(m.created_at) from memories m where m.project_id = "projects"."id"),
-  (select max(s.created_at) from sessions s where s.project_id = "projects"."id")
+  (select max(s.created_at) from sessions s where s.project_key = "projects"."key")
 )`;
 
 export function projectRoutes(db: Db) {

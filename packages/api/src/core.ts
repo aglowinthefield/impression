@@ -88,13 +88,14 @@ export async function coreSet(
 }
 
 /**
- * Whether a practice fits the project: it was learned in a session there.
- * Memories that aren't practices always pass.
+ * Whether a practice fits the project key: it was learned in a session there,
+ * whether or not that project holds memories. Memories that aren't practices
+ * always pass.
  */
-export function practiceFits(projectId: string | null): SQL {
-  if (!projectId) return sql`NOT (${PRACTICE_TAG} = ANY(${memories.tags}))`;
+export function practiceFits(projectKey: string | null): SQL {
+  if (!projectKey) return sql`NOT (${PRACTICE_TAG} = ANY(${memories.tags}))`;
   return sql`(NOT (${PRACTICE_TAG} = ANY(${memories.tags}))
-    OR EXISTS (SELECT 1 FROM ${sessions} s WHERE s.id = ${memories.sessionId} AND s.project_id = ${projectId}))`;
+    OR EXISTS (SELECT 1 FROM ${sessions} s WHERE s.id = ${memories.sessionId} AND s.project_key = ${projectKey}))`;
 }
 
 /**
@@ -130,7 +131,7 @@ export function coreRoutes(db: Db) {
           : isNull(memories.projectId),
       );
     }
-    where.push(practiceFits(projectId));
+    where.push(practiceFits(q.project ?? null));
     if (!q.path) where.push(isNull(memories.pathPrefix));
     else {
       const path = q.path.replace(/^\/+|\/+$/g, "");

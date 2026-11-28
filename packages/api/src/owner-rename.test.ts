@@ -32,7 +32,7 @@ test("moves backfill spend and keeps one copy of a piece both names stored", asy
     t.db
       .insert(sessions)
       .values({
-        projectId,
+        projectKey: "github.com/acme/handover",
         owner,
         transcript: `piece ${hash}`,
         source: "backfill",

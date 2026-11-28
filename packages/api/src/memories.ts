@@ -16,6 +16,7 @@ import { Hono } from "hono";
 import { z } from "zod";
 import {
   type Access,
+  defaultProjectName,
   findProject,
   memoryVisible,
   upsertProject,
@@ -321,8 +322,7 @@ export async function planMemory(
       if (!p) return { status: 404 as const, body: bad("project not found") };
       projectId = p.id;
     } else {
-      const name =
-        b.project.name ?? b.project.key.split("/").pop() ?? b.project.key;
+      const name = b.project.name ?? defaultProjectName(b.project.key);
       // Not DO UPDATE: that locks the project row exclusively, and inside a
       // backfill's write transaction two pieces of one repo would deadlock.
       const [p] = await db

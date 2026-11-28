@@ -275,6 +275,40 @@ describe("repo access", () => {
     ).toHaveLength(1);
   });
 
+  test("a session for a repo you can't reach is refused and nothing is stored", async () => {
+    const key = "github.com/kim/own";
+    const before = await t.db.select({ id: sessions.id }).from(sessions);
+    const res = await call(sam, "POST", "/sessions", {
+      project: { key },
+      transcript: "not yours",
+    });
+    expect(res.status).toBe(404);
+    expect(await t.db.select({ id: sessions.id }).from(sessions)).toEqual(
+      before,
+    );
+    expect(
+      await t.db.select().from(projects).where(eq(projects.key, key)),
+    ).toEqual([]);
+    // Kim can reach it: her session is stored, still with no project.
+    const ok = await call(kim, "POST", "/sessions", {
+      project: { key },
+      transcript: "mine",
+    });
+    expect(ok.status).toBe(201);
+    expect(
+      await t.db.select().from(projects).where(eq(projects.key, key)),
+    ).toEqual([]);
+    // Listing by key still checks access on the key.
+    const listed = async (tok: string) =>
+      (
+        (await (
+          await call(tok, "GET", `/sessions?project=${encodeURIComponent(key)}`)
+        ).json()) as { items: unknown[] }
+      ).items.length;
+    expect(await listed(kim)).toBe(1);
+    expect(await listed(sam)).toBe(0);
+  });
+
   test("manual tokens keep seeing everything and own their data", async () => {
     const list = (await (
       await call(admin, "GET", "/memories?scope=project")

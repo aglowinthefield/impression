@@ -55,7 +55,8 @@ export async function acceptBacklog(
       projectKey: projects.key,
     })
     .from(proposals)
-    .innerJoin(projects, eq(projects.id, proposals.projectId))
+    // A practice's proposal may name no project, since practices make none.
+    .leftJoin(projects, eq(projects.id, proposals.projectId))
     .leftJoin(sessions, eq(sessions.id, proposals.sessionId))
     .where(eq(proposals.status, "pending"))
     .orderBy(asc(proposals.createdAt), asc(proposals.id));

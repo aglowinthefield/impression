@@ -80,18 +80,10 @@ const status = async (id: string) =>
 
 describe("entries", () => {
   test("extraction names its session and agent", async () => {
-    const [p] = await t.db
-      .insert(projects)
-      .values({ key: KEY, name: "act" })
-      .onConflictDoNothing()
-      .returning();
-    const projectId =
-      p?.id ??
-      (await t.db.select().from(projects).where(eq(projects.key, KEY)))[0]?.id;
     const [s] = await t.db
       .insert(sessions)
       .values({
-        projectId: projectId as string,
+        projectKey: KEY,
         owner: "alice",
         agent: "pi",
         transcript: "x",
