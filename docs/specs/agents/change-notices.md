@@ -17,7 +17,6 @@ Impression changes memories without the person seeing it: extraction saves and m
 
 - Changes a person made themselves (edits, retires, undo in the dashboard, `impression backfill --undo`), and changes to other people's memories.
 - One line per backfilled memory. A backfill run reports its own totals.
-- A setting to turn the lines off.
 - Showing the lines to the model.
 - A Stop hook for Claude Code or Codex, so their own session's changes could show before the session ends.
 
@@ -33,6 +32,7 @@ Impression changes memories without the person seeing it: extraction saves and m
 - AC8: In pi, a change from a chunk extracted mid-session shows on a later prompt of that same session.
 - AC9: The lines reach the person and not the model's context, in every agent.
 - AC10: The changes come back on the session-start and prompt responses Impression already sends; no new request is added. The prompt path stays inside its 2-second time box in every agent, and when the server is slow, down or errors, the agent shows nothing and carries on.
+- AC11: A person can turn the lines off on a machine, in the saved config or with an environment variable. With them off, no agent shows a change line and the server runs no changes query for that machine's requests. Turning them back on starts from that moment, as in AC7.
 
 ## Setup note
 

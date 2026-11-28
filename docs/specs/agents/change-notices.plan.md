@@ -36,6 +36,7 @@ Client:
 - Claude Code and Codex: the lines go in `systemMessage`, after the existing "found N" line when there is one, for both session start and prompt; never in `additionalContext`.
 - pi: `ctx.ui.notify` with the lines, at session start and before each prompt; never in the injected message.
 - Prompt path: the CLI prompt hook races its request against 2 s, as pi does.
+- Off switch: `"showChanges": false` in the saved config, or `IMPRESSION_SHOW_CHANGES=0`, read the way `sendInstructions` is. Off, the client sends no `changesSince` (the server then runs no query) and deletes the repo's cursor file, so turning it back on starts from `"now"`. The README's configuration section documents it beside `sendInstructions`.
 
 ## Invariants
 
@@ -50,4 +51,4 @@ Client:
 
 ## Tasks
 
-- [ ] t1: Change notices. Index migration; `changesSince` and `changes` on search and session start, with the selection above; cursor file with compare-and-set; lines in `systemMessage` for Claude Code and Codex and in notify for pi; the 2-second race on the CLI prompt hook; API tests for selection (each kind, hand-made changes, backfill sessions, other people, invisible memories, `"now"`, more than 3) and CLI and pi tests for once-per-machine, two prompts at once, a timed-out request and the model not getting the lines. Criteria: AC1, AC2, AC3, AC4, AC5, AC6, AC7, AC8, AC9, AC10
+- [ ] t1: Change notices. Index migration; `changesSince` and `changes` on search and session start, with the selection above; cursor file with compare-and-set; the off switch; lines in `systemMessage` for Claude Code and Codex and in notify for pi; the 2-second race on the CLI prompt hook; API tests for selection (each kind, hand-made changes, backfill sessions, other people, invisible memories, `"now"`, more than 3) and CLI and pi tests for once-per-machine, two prompts at once, a timed-out request the model not getting the lines, and the off switch. Criteria: AC1, AC2, AC3, AC4, AC5, AC6, AC7, AC8, AC9, AC10, AC11
