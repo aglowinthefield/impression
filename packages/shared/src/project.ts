@@ -12,6 +12,17 @@ export interface ProjectIdentity {
 }
 
 /**
+ * A project's display name from its key: the last part of the remote path or
+ * folder, or the whole folder when that part is empty (`path:/` is `/`). The CLI
+ * names projects with it and the API names a project its first memory makes,
+ * so both give one key one name.
+ */
+export function projectNameFromKey(key: string): string {
+  const dir = key.startsWith("path:") ? key.slice("path:".length) : key;
+  return dir.split("/").pop() || dir;
+}
+
+/**
  * Normalizes a git remote URL to `host/owner/repo` so ssh, https and scp-style
  * URLs for one repo give the same key. Returns null if the URL isn't recognizable.
  */
@@ -69,12 +80,8 @@ export function resolveProject(cwd: string): ProjectIdentity {
   const start = realpath(resolve(cwd));
   const toplevel = git(start, "rev-parse", "--show-toplevel");
   if (!toplevel) {
-    const dir = forwardSlashes(start);
-    return {
-      key: `path:${dir}`,
-      name: dir.split("/").pop() || dir,
-      pathPrefix: null,
-    };
+    const key = `path:${forwardSlashes(start)}`;
+    return { key, name: projectNameFromKey(key), pathPrefix: null };
   }
 
   const rel = relative(toplevel, start);
@@ -87,7 +94,7 @@ export function resolveProject(cwd: string): ProjectIdentity {
   if (normalized) {
     return {
       key: normalized,
-      name: normalized.split("/").pop() as string,
+      name: projectNameFromKey(normalized),
       pathPrefix,
     };
   }
@@ -99,12 +106,8 @@ export function resolveProject(cwd: string): ProjectIdentity {
     "--path-format=absolute",
     "--git-common-dir",
   );
-  const root = forwardSlashes(common ? dirname(common) : toplevel);
-  return {
-    key: `path:${root}`,
-    name: root.split("/").pop() || root,
-    pathPrefix,
-  };
+  const key = `path:${forwardSlashes(common ? dirname(common) : toplevel)}`;
+  return { key, name: projectNameFromKey(key), pathPrefix };
 }
 
 /**

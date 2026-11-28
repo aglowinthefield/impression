@@ -1,7 +1,7 @@
 import { and, eq, exists, inArray, isNull, lte, or, sql } from "drizzle-orm";
 import { Hono } from "hono";
 import { z } from "zod";
-import { type Access, findProject } from "./access.js";
+import { type Access, projectFor } from "./access.js";
 import type { AuthEnv } from "./auth.js";
 import type { Db, Queryer } from "./db/client.js";
 import { memories, proposals, sessions, usageEvents } from "./db/schema.js";
@@ -383,8 +383,20 @@ export function backfillRoutes(
     if (!key) return c.json({ error: "project is required" }, 400);
     const owner = c.get("principal");
     // Someone who lost access to the repo can't change memories others there see.
-    const p = await findProject(db, c.get("access"), key);
-    if (!p) return c.json({ error: "project not found" }, 404);
+    // A key with no project yet (its sessions left only practices) is undone by
+    // key, as long as the caller could upload sessions there and did.
+    const p = await projectFor(db, c.get("access"), key);
+    const known =
+      p?.id ||
+      (p &&
+        (
+          await db
+            .select({ id: sessions.id })
+            .from(sessions)
+            .where(and(eq(sessions.owner, owner), eq(sessions.projectKey, key)))
+            .limit(1)
+        ).length > 0);
+    if (!p || !known) return c.json({ error: "project not found" }, 404);
     const retired = await db.transaction(async (tx) => {
       const rows = await tx
         .select({
@@ -400,13 +412,13 @@ export function backfillRoutes(
           and(
             eq(memories.owner, owner),
             eq(sessions.owner, owner),
-            eq(sessions.projectKey, p.key),
+            eq(sessions.projectKey, key),
             eq(sessions.source, "backfill"),
             inArray(memories.status, ["active", "possibly_stale"]),
             // Only memories filed in this repo, or the person's own practices;
             // never ones extraction filed in another repo the session touched.
             or(
-              eq(memories.projectId, p.id),
+              p.id ? eq(memories.projectId, p.id) : undefined,
               and(eq(memories.scope, "user"), isNull(memories.projectId)),
             ),
             // Only memories extraction wrote from this session, not a manual

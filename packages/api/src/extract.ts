@@ -1,8 +1,9 @@
 import { and, eq, sql } from "drizzle-orm";
 import { z } from "zod";
-import { type Access, defaultProjectName, upsertProject } from "./access.js";
+import { projectNameFromKey } from "@impression/shared";
+import { type Access, projectFor } from "./access.js";
 import type { Db, Queryer } from "./db/client.js";
-import { proposals } from "./db/schema.js";
+import { memories, proposals } from "./db/schema.js";
 import {
   anchorInput,
   type CreateInput,
@@ -206,8 +207,11 @@ interface Target {
   edits: number;
   reads: number;
   files: string[];
-  /** Resolved lazily; null when the person can't reach the repo. */
-  projectId?: string | null;
+  /**
+   * Resolved lazily: null when the person can't reach the repo, `id: null` when
+   * it has no project yet, which its first memory makes as it is written.
+   */
+  project?: { id: string | null } | null;
 }
 
 /**
@@ -223,7 +227,7 @@ export function projectTargets(input: ExtractInput): Target[] {
     seen.add(k);
     others.push({
       key: c.key,
-      name: c.name ?? defaultProjectName(c.key),
+      name: c.name ?? projectNameFromKey(c.key),
       headSha: c.headSha ?? null,
       edits: c.edits,
       reads: c.reads,
@@ -237,12 +241,12 @@ export function projectTargets(input: ExtractInput): Target[] {
   return [
     {
       key: input.projectKey,
-      name: own?.name ?? defaultProjectName(input.projectKey),
+      name: own?.name ?? projectNameFromKey(input.projectKey),
       headSha: input.commitSha ?? own?.headSha ?? null,
       edits: own?.edits ?? 0,
       reads: own?.reads ?? 0,
       files: own?.files ?? [],
-      ...(input.projectId ? { projectId: input.projectId } : {}),
+      ...(input.projectId ? { project: { id: input.projectId } } : {}),
     },
     ...others,
   ];
@@ -328,12 +332,12 @@ export async function extractProposals(
   const floor = await getExtractionFloor(db, input.owner);
   const session: Target = targets[0] ?? {
     key: input.projectKey,
-    name: defaultProjectName(input.projectKey),
+    name: projectNameFromKey(input.projectKey),
     headSha: input.commitSha,
     edits: 0,
     reads: 0,
     files: [],
-    ...(input.projectId ? { projectId: input.projectId } : {}),
+    ...(input.projectId ? { project: { id: input.projectId } } : {}),
   };
 
   const items = parseExtraction(reply);
@@ -377,7 +381,10 @@ const cosine = (a: number[], b: number[]) => {
 interface Prepared {
   /** What the dedup check calls this item's memory before it exists. */
   key: string;
-  /** Null for a practice from a session whose project doesn't exist. */
+  /**
+   * Null for a practice from a session whose project doesn't exist, or for a
+   * memory whose project its first memory makes as it is written.
+   */
   projectId: string | null;
   target: Target;
   practice: boolean;
@@ -420,7 +427,7 @@ async function prepareItems(
   // Merged memories' new vectors, which their stored embeddings don't have yet.
   const moved = new Map<
     string,
-    { vec: number[]; practice: boolean; projectId: string | null }
+    { vec: number[]; practice: boolean; project: string }
   >();
   const checked = () => input.signal?.throwIfAborted();
   for (const [i, item] of items.entries()) {
@@ -439,21 +446,18 @@ async function prepareItems(
     const target = practice
       ? session
       : (pickTarget(targets, item.project) ?? session);
-    if (!practice && target.projectId === undefined) {
-      // The first project memory for a repo makes its project.
-      const p = input.access
-        ? await upsertProject(db, input.access, {
-            key: target.key,
-            name: target.name,
-          })
+    if (!practice && target.project === undefined) {
+      // Nothing is written here: the first project memory for a repo makes its
+      // project when it is stored, so an abort before then leaves no project.
+      target.project = input.access
+        ? await projectFor(db, input.access, target.key)
         : null;
-      target.projectId = p?.id ?? null;
     }
-    const projectId = target.projectId ?? null;
-    if (!practice && !projectId) {
+    if (!practice && !target.project) {
       summary.skippedNoAccess++;
       continue;
     }
+    const projectId = target.project?.id ?? null;
     let vec: number[] | null = null;
     try {
       vec = (await providers.embeddings.embed([clean.text]))[0] ?? null;
@@ -499,12 +503,14 @@ async function prepareItems(
       },
       { projectKey: target.key, sessionId: input.sessionId },
     );
+    if (memoryInput.project) memoryInput.project.name = target.name;
     const planned = await planMemory(
       db,
       providers,
       input.owner,
       memoryInput,
-      undefined,
+      // Checks the project again and, for a new one, makes it as its owner would.
+      practice ? undefined : input.access,
       {
         embedding: vec,
         ...(input.signal ? { signal: input.signal } : {}),
@@ -523,7 +529,7 @@ async function prepareItems(
                 p.planned.plan.verdict.action !== "add" ||
                 gone.has(p.key) ||
                 p.practice !== practice ||
-                (!practice && p.projectId !== projectId)
+                (!practice && p.target.key !== target.key)
               )
                 return [];
               const pv = moved.get(p.key)?.vec ?? p.planned.plan.vector;
@@ -536,7 +542,7 @@ async function prepareItems(
               !id.startsWith("new-") &&
               !gone.has(id) &&
               m.practice === practice &&
-              (practice || m.projectId === projectId)
+              (practice || m.project === target.key)
                 ? [
                     {
                       id,
@@ -557,7 +563,11 @@ async function prepareItems(
       else if (v.merged) {
         text.set(v.id, v.merged);
         if (v.mergedVector)
-          moved.set(v.id, { vec: v.mergedVector, practice, projectId });
+          moved.set(v.id, {
+            vec: v.mergedVector,
+            practice,
+            project: target.key,
+          });
       }
     }
     prepared.push({
@@ -577,11 +587,14 @@ async function prepareItems(
   async function store(wdb: Queryer) {
     // The memory each earlier item wrote, by the key later dedup checks knew it by.
     const written = new Map<string, string>();
+    // Projects made by this run's memories, by key.
+    const made = new Map<string, string>();
     for (const p of prepared) {
+      const projectId = p.projectId ?? made.get(p.target.key) ?? null;
       const [proposal] = await wdb
         .insert(proposals)
         .values({
-          projectId: p.projectId,
+          projectId,
           sessionId: input.sessionId,
           content: p.content,
           scope: p.practice ? "user" : "project",
@@ -608,7 +621,22 @@ async function prepareItems(
           onMemory: (id) => written.set(p.key, id),
         },
       );
+      if (!projectId && !p.practice && written.has(p.key)) {
+        // Its memory made the project, so the proposal can name it now.
+        const [m] = await wdb
+          .select({ projectId: memories.projectId })
+          .from(memories)
+          .where(eq(memories.id, written.get(p.key) as string));
+        if (m?.projectId) {
+          made.set(p.target.key, m.projectId);
+          await wdb
+            .update(proposals)
+            .set({ projectId: m.projectId })
+            .where(eq(proposals.id, proposal.id));
+        }
+      }
       if (outcome === "created" || outcome === "superseded") summary.accepted++;
+      else if (outcome === "noAccess") summary.skippedNoAccess++;
       else if (outcome === "duplicate" || outcome === "merged")
         summary.skippedDuplicates++;
       else if (outcome === "empty") summary.skippedEmpty++;
@@ -709,7 +737,9 @@ export type AcceptOutcome =
   | "superseded"
   | "duplicate"
   | "merged"
-  | "empty";
+  | "empty"
+  /** The project it names is one the person may not use. */
+  | "noAccess";
 
 /**
  * Turns a pending proposal into a memory. Goes through the normal create path,
@@ -771,6 +801,13 @@ export async function acceptProposal(
       .set({ status: "rejected" })
       .where(eq(proposals.id, id));
     return "empty";
+  }
+  if (result.status === 404) {
+    await db
+      .update(proposals)
+      .set({ status: "rejected" })
+      .where(eq(proposals.id, id));
+    return "noAccess";
   }
   const body = result.body as { id: string; outcome?: string };
   opts.onMemory?.(body.id);

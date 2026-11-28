@@ -37,6 +37,10 @@ const extractBody = z.object({
 const body = z.object({
   project: z.object({
     key: z.string().min(1),
+    /**
+     * Accepted so older clients still upload, and not kept: a project's name comes
+     * from its key (`projectNameFromKey`), by the rule the CLI names it with.
+     */
     name: z.string().min(1).optional(),
   }),
   /** The transcript, or a summary of it. */

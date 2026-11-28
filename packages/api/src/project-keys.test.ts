@@ -1,28 +1,33 @@
+import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { projectNameFromKey, resolveProject } from "@impression/shared";
 import { eq } from "drizzle-orm";
 import { migrate } from "drizzle-orm/postgres-js/migrator";
 import postgres from "postgres";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
-import { defaultProjectName } from "./access.js";
+import { ADMIN_ACCESS } from "./access.js";
 import { createApp } from "./app.js";
 import { createToken } from "./auth.js";
 import { createDb, DEFAULT_DATABASE_URL } from "./db/client.js";
 import { MIGRATIONS_DIR } from "./db/migrate.js";
 import { memories, projects, proposals, sessions } from "./db/schema.js";
+import { planMemory, storeMemory } from "./memories.js";
 import { createTestDb } from "./test-db.js";
 import { fakeProviders } from "./test-providers.js";
 
 let t: Awaited<ReturnType<typeof createTestDb>>;
 let app: ReturnType<typeof createApp>;
 let alice: string;
+let bob: string;
+let providers: ReturnType<typeof fakeProviders>;
 /** What extraction's model answers. */
 let reply = "";
 beforeAll(async () => {
   t = await createTestDb();
-  const providers = fakeProviders();
+  providers = fakeProviders();
   providers.llm = {
     model: "fake",
     complete: async ({ system }) =>
@@ -30,16 +35,23 @@ beforeAll(async () => {
         ? '{"action":"add"}'
         : reply,
   };
+  providers.backfillLlm = providers.llm;
   app = createApp(t.db, providers);
   alice = await createToken(t.db, "alice");
+  bob = await createToken(t.db, "bob");
 });
 afterAll(() => t.drop());
 
-const call = async (method: string, path: string, body?: unknown) => {
+const call = async (
+  method: string,
+  path: string,
+  body?: unknown,
+  token = alice,
+) => {
   const res = await app.request(`/api${path}`, {
     method,
     headers: {
-      authorization: `Bearer ${alice}`,
+      authorization: `Bearer ${token}`,
       "content-type": "application/json",
     },
     body: body === undefined ? undefined : JSON.stringify(body),
@@ -50,7 +62,7 @@ const projectRow = async (key: string) =>
   (await t.db.select().from(projects).where(eq(projects.key, key)))[0];
 const upload = async (key: string, transcript: string) => {
   const r = await call("POST", "/sessions", {
-    project: { key, name: defaultProjectName(key) },
+    project: { key, name: projectNameFromKey(key) },
     transcript,
     commitSha: "abc1234",
   });
@@ -116,8 +128,8 @@ describe("AC3: the first memory makes the project", () => {
   });
 
   test("a path: project gets the folder's name, as the CLI gives it", async () => {
-    expect(defaultProjectName("path:/")).toBe("/");
-    expect(defaultProjectName("path:/home/me/scratch")).toBe("scratch");
+    expect(projectNameFromKey("path:/")).toBe("/");
+    expect(projectNameFromKey("path:/home/me/scratch")).toBe("scratch");
     const key = "path:/home/me/notes";
     const id = await upload(key, "a path session");
     reply = JSON.stringify({ memories: [fact] });
@@ -156,6 +168,55 @@ describe("AC3: the first memory makes the project", () => {
     });
     expect(moved.body).toMatchObject({ scope: "project", project: key });
     expect(await projectRow(key)).toMatchObject({ key, name: "first-by-move" });
+  });
+});
+
+describe("AC3: a project's name is the CLI's for its key", () => {
+  test("a GitHub key, a path: key and path:/ are named as resolveProject names them, whatever the upload sent", async () => {
+    const repo = await mkdtemp(join(tmpdir(), "impression-parity-"));
+    const plain = await mkdtemp(join(tmpdir(), "impression-parity-plain-"));
+    try {
+      execFileSync("git", ["init", "-q"], { cwd: repo });
+      execFileSync(
+        "git",
+        ["remote", "add", "origin", "git@github.com:acme/Parity-Repo.git"],
+        { cwd: repo },
+      );
+      const cli = [repo, plain, "/"].map((d) => resolveProject(d));
+      expect(cli.map((c) => c.key)).toEqual([
+        "github.com/acme/Parity-Repo",
+        expect.stringMatching(/^path:\/.+impression-parity-plain-/),
+        "path:/",
+      ]);
+      for (const [i, c] of cli.entries()) {
+        const up = await call("POST", "/sessions", {
+          project: { key: c.key, name: "a name the server keeps nowhere" },
+          transcript: `parity session ${i}`,
+        });
+        expect(up.status).toBe(201);
+        reply = JSON.stringify({
+          memories: [{ ...fact, content: `${fact.content}, parity ${i}` }],
+        });
+        const ex = await call("POST", `/sessions/${up.body.id}/extract`, {});
+        expect(ex.body).toMatchObject({ accepted: 1 });
+        expect((await projectRow(c.key))?.name).toBe(c.name);
+        expect(projectNameFromKey(c.key)).toBe(c.name);
+      }
+      expect(cli.map((c) => c.name)).toEqual([
+        "Parity-Repo",
+        plain.split("/").pop(),
+        "/",
+      ]);
+    } finally {
+      await rm(repo, { recursive: true, force: true });
+      await rm(plain, { recursive: true, force: true });
+      // path:/ must stay project-less for the AC4 test below.
+      const root = await projectRow("path:/");
+      if (root) {
+        await t.db.delete(memories).where(eq(memories.projectId, root.id));
+        await t.db.delete(projects).where(eq(projects.id, root.id));
+      }
+    }
   });
 });
 
@@ -213,6 +274,172 @@ describe("AC4: a session with no project memory leaves no project", () => {
     reply = JSON.stringify({ memories: [] });
     await call("POST", `/sessions/${id}/extract`, {});
     expect(await projectRow(key)).toBeUndefined();
+  });
+});
+
+describe("AC4: undoing a practice-only backfill", () => {
+  test("works by key when the project was never made", async () => {
+    const key = "path:/home/me/backfill-practices";
+    const up = await call("POST", "/sessions", {
+      project: { key },
+      transcript: "user: a backfilled piece\n\nassistant: ok",
+      source: "backfill",
+    });
+    expect(up.status).toBe(201);
+    reply = JSON.stringify({
+      memories: [
+        { ...practice, content: "Squash commits before merging a branch" },
+      ],
+    });
+    const ex = await call("POST", `/sessions/${up.body.id}/extract`, {});
+    expect(ex.status).toBe(200);
+    expect(await projectRow(key)).toBeUndefined();
+    const [m] = await t.db
+      .select()
+      .from(memories)
+      .where(eq(memories.sessionId, up.body.id));
+    expect(m).toMatchObject({ scope: "user", status: "active" });
+
+    const path = `/backfill/undo?project=${encodeURIComponent(key)}`;
+    // Someone with no sessions under the key has nothing there to undo.
+    expect((await call("POST", path, undefined, bob)).status).toBe(404);
+    expect(await call("POST", path)).toEqual({
+      status: 200,
+      body: { retired: 1 },
+    });
+    const [after] = await t.db
+      .select()
+      .from(memories)
+      .where(eq(memories.id, m?.id as string));
+    expect(after?.status).toBe("retired");
+    expect(await projectRow(key)).toBeUndefined();
+  });
+});
+
+describe("a new project and its first memory commit together", () => {
+  test("a backfill aborted while embedding leaves no project", async () => {
+    const slow = fakeProviders();
+    const embed = slow.embeddings.embed.bind(slow.embeddings);
+    slow.embeddings.embed = async (texts) => {
+      await new Promise((r) => setTimeout(r, 300));
+      return embed(texts);
+    };
+    slow.llm = providers.llm;
+    slow.backfillLlm = providers.llm;
+    const slowApp = createApp(t.db, slow, { backfillDeadlineMs: 100 });
+    const req = async (path: string, body: unknown) =>
+      slowApp.request(`/api${path}`, {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${alice}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify(body),
+      });
+    const key = "github.com/acme/aborted-backfill";
+    const up = await req("/sessions", {
+      project: { key },
+      transcript: "user: a piece that runs out of time\n\nassistant: ok",
+      source: "backfill",
+    });
+    expect(up.status).toBe(201);
+    const { id } = (await up.json()) as { id: string };
+    reply = JSON.stringify({
+      memories: [{ ...fact, content: "Aborted pieces store nothing" }],
+    });
+    const ex = await req(`/sessions/${id}/extract`, {});
+    expect(ex.status).toBe(502);
+    expect(await projectRow(key)).toBeUndefined();
+    expect(
+      await t.db.select().from(memories).where(eq(memories.sessionId, id)),
+    ).toEqual([]);
+  });
+
+  test("planning a memory makes no project; storing it makes both", async () => {
+    const key = "github.com/acme/planned-first";
+    const planned = await planMemory(
+      t.db,
+      providers,
+      "alice",
+      {
+        scope: "project",
+        project: { key },
+        content: "Planned memories make no project",
+        tags: [],
+        dedup: true,
+        anchors: [],
+      },
+      ADMIN_ACCESS(),
+    );
+    expect(await projectRow(key)).toBeUndefined();
+    if (!("plan" in planned)) throw new Error("not planned");
+    const stored = await storeMemory(t.db, providers, "alice", planned.plan);
+    expect(stored.status).toBe(201);
+    const p = await projectRow(key);
+    expect(p).toMatchObject({ key, name: "planned-first" });
+    const rows = await t.db
+      .select()
+      .from(memories)
+      .where(eq(memories.projectId, p?.id as string));
+    expect(rows).toHaveLength(1);
+  });
+
+  test("a first memory that fails to store takes its project with it", async () => {
+    const key = "github.com/acme/failed-first";
+    const planned = await planMemory(
+      t.db,
+      providers,
+      "alice",
+      {
+        scope: "project",
+        project: { key },
+        content: "This memory names a session that doesn't exist",
+        // No such session, so the memory's insert fails on its reference.
+        sessionId: randomUUID(),
+        tags: [],
+        dedup: false,
+        anchors: [],
+      },
+      ADMIN_ACCESS(),
+    );
+    if (!("plan" in planned)) throw new Error("not planned");
+    await expect(
+      storeMemory(t.db, providers, "alice", planned.plan),
+    ).rejects.toThrow();
+    expect(await projectRow(key)).toBeUndefined();
+  });
+});
+
+describe("last active reads only the caller's sessions", () => {
+  test("another person's session under the same path: key doesn't show in the list", async () => {
+    const key = "path:/home/shared/scratch";
+    const made = await call("POST", "/memories", {
+      scope: "project",
+      project: { key },
+      content: "Alice keeps scratch notes here",
+    });
+    expect(made.status).toBe(201);
+    const lastActive = async () =>
+      (
+        (await call("GET", "/projects")).body.items as {
+          key: string;
+          lastActive: string;
+        }[]
+      ).find((p) => p.key === key)?.lastActive;
+    const before = await lastActive();
+    expect(before).toBeDefined();
+    const theirs = await call(
+      "POST",
+      "/sessions",
+      { project: { key }, transcript: "bob works here too" },
+      bob,
+    );
+    expect(theirs.status).toBe(201);
+    await t.db
+      .update(sessions)
+      .set({ createdAt: new Date(Date.now() + 3_600_000) })
+      .where(eq(sessions.id, theirs.body.id));
+    expect(await lastActive()).toBe(before);
   });
 });
 

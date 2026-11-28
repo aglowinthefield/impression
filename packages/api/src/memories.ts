@@ -16,10 +16,10 @@ import { Hono } from "hono";
 import { z } from "zod";
 import {
   type Access,
-  defaultProjectName,
+  ensureProject,
   findProject,
   memoryVisible,
-  upsertProject,
+  projectFor,
 } from "./access.js";
 import type { AuthEnv } from "./auth.js";
 import type { Db, Queryer } from "./db/client.js";
@@ -281,7 +281,13 @@ export interface CreateOptions {
  * call done, so `storeMemory` only touches the database.
  */
 export interface MemoryPlan {
+  /** Null for a user memory, or for a project memory whose project doesn't exist yet. */
   projectId: string | null;
+  /**
+   * The project to make with this memory, in the transaction that writes it, so a
+   * project and its first memory commit together. Null when there is none to make.
+   */
+  newProject: { key: string; name?: string; access?: Access } | null;
   /** The input, its content scrubbed. */
   b: CreateInput;
   redactions: Redaction[];
@@ -302,8 +308,9 @@ export interface MemoryPlan {
 
 /**
  * Works out what storing a memory will do: resolve the project, scrub, embed,
- * and run the dedup check. Writes nothing but a missing project row, and holds
- * no transaction, so the model and embedding calls never wait inside one.
+ * and run the dedup check. Writes nothing, not even a missing project row, which
+ * `storeMemory` makes with the memory, and holds no transaction, so the model
+ * and embedding calls never wait inside one.
  */
 export async function planMemory(
   db: Queryer,
@@ -316,28 +323,27 @@ export async function planMemory(
   { plan: MemoryPlan } | { status: 404 | 422; body: ReturnType<typeof bad> }
 > {
   let projectId: string | null = null;
+  let newProject: MemoryPlan["newProject"] = null;
   if (b.project) {
-    if (access) {
-      const p = await upsertProject(db, access, b.project);
-      if (!p) return { status: 404 as const, body: bad("project not found") };
-      projectId = p.id;
-    } else {
-      const name = b.project.name ?? defaultProjectName(b.project.key);
-      // Not DO UPDATE: that locks the project row exclusively, and inside a
-      // backfill's write transaction two pieces of one repo would deadlock.
-      const [p] = await db
-        .insert(projects)
-        .values({ key: b.project.key, name })
-        .onConflictDoNothing({ target: projects.key })
-        .returning({ id: projects.id });
-      const [had] = p
-        ? [p]
-        : await db
-            .select({ id: projects.id })
-            .from(projects)
-            .where(eq(projects.key, b.project.key));
-      projectId = had?.id ?? null;
-    }
+    const p = access
+      ? await projectFor(db, access, b.project.key)
+      : {
+          id:
+            (
+              await db
+                .select({ id: projects.id })
+                .from(projects)
+                .where(eq(projects.key, b.project.key))
+            )[0]?.id ?? null,
+        };
+    if (!p) return { status: 404 as const, body: bad("project not found") };
+    projectId = p.id;
+    if (!projectId)
+      newProject = {
+        key: b.project.key,
+        ...(b.project.name ? { name: b.project.name } : {}),
+        ...(access ? { access } : {}),
+      };
   }
 
   const clean = scrub(b.content);
@@ -377,6 +383,7 @@ export async function planMemory(
   const plan = (verdict: MemoryPlan["verdict"]): { plan: MemoryPlan } => ({
     plan: {
       projectId,
+      newProject,
       b,
       redactions: clean.redactions,
       event,
@@ -446,7 +453,7 @@ export async function storeMemory(
   principal: string,
   plan: MemoryPlan,
 ) {
-  const { b, projectId, event, vector } = plan;
+  const { b, event, vector } = plan;
   let { verdict } = plan;
   if (verdict.action === "duplicate") {
     const dup = verdict;
@@ -516,6 +523,13 @@ export async function storeMemory(
   const { supersedes } = verdict;
 
   const created = await db.transaction(async (tx) => {
+    // A new project is made here, with its first memory, so neither commits alone.
+    const projectId =
+      plan.projectId ??
+      (plan.newProject
+        ? await ensureProject(tx, plan.newProject, plan.newProject.access)
+        : null);
+    if (plan.newProject && !projectId) return null;
     const [m] = await tx
       .insert(memories)
       .values({
@@ -578,6 +592,8 @@ export async function storeMemory(
     }
     return row;
   });
+  // Someone else's `path:` project took the key since the plan was made.
+  if (!created) return { status: 404 as const, body: bad("project not found") };
   const [createdDto] = await withAnchors(db, [
     toDto(created, b.project?.key ?? null),
   ]);
@@ -811,12 +827,17 @@ export function memoryRoutes(db: Db, providers: Providers) {
           400,
         );
       }
-      const p = await upsertProject(db, c.get("access"), b.project);
+      const p = await projectFor(db, c.get("access"), b.project.key);
       if (!p) return c.json(bad("project not found"), 404);
       move = { scope: "project", projectId: p.id };
     }
     const { project: _p, ...fields } = b;
     const m = await db.transaction(async (tx) => {
+      // A project the move names is made here, with the memory it gains.
+      if (move?.scope === "project" && !move.projectId && b.project) {
+        move.projectId = await ensureProject(tx, b.project, c.get("access"));
+        if (!move.projectId) return null;
+      }
       const [m] = await tx
         .update(memories)
         .set({
@@ -854,6 +875,7 @@ export function memoryRoutes(db: Db, providers: Providers) {
         );
       return m;
     });
+    if (m === null) return c.json(bad("project not found"), 404);
     let row = m as MemoryRow;
     if (contentChanged) {
       await embedMemory(db, providers, id, row.content);

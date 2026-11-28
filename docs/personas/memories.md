@@ -24,6 +24,10 @@ What this domain refuses. Each id is written in full as `memories/I1` elsewhere.
 | I8 | Every model call records its operation, tokens and cost. | [usage.ts](https://github.com/aglowinthefield/impression/blob/main/packages/api/src/usage.ts) |
 | I9 | Searches a person makes in the dashboard are not logged as serves, so serve counts reflect what agents were given. | [search.ts](https://github.com/aglowinthefield/impression/blob/main/packages/api/src/search.ts) |
 
+## Proposed invariants
+
+- A new project and its first memory commit together, or neither persists. `planMemory` and extraction's prepare step write no project row; `storeMemory` makes it in the transaction that inserts the memory (`packages/api/src/memories.ts:522`), and a practice moved back into a project makes it in the transaction that moves the memory (`packages/api/src/memories.ts:831`).
+
 ## Standing questions
 
 - Can a person see what the automation did to this memory, and undo it?

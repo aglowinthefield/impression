@@ -1,3 +1,4 @@
+import { projectNameFromKey } from "@impression/shared";
 import {
   and,
   eq,
@@ -94,38 +95,46 @@ export async function findProject(db: Queryer, a: Access, key: string) {
 }
 
 /**
- * The name a project gets when the client sent none: the last part of the key,
- * as the CLI names it (`resolveProject` in shared), so a project made by its
- * first memory is named as one made by an upload.
+ * The project `key` names, as this request may use it: its id, `id: null` when it
+ * doesn't exist yet and this request may make it, or null when it may not use it.
+ * Writes nothing, so a caller makes the project with its first memory (`ensureProject`).
  */
-export function defaultProjectName(key: string): string {
-  const dir = key.startsWith("path:") ? key.slice("path:".length) : key;
-  return dir.split("/").pop() || dir;
-}
-
-/** Creates the project if needed. Returns null if this request may not use that project. */
-export async function upsertProject(
+export async function projectFor(
   db: Queryer,
   a: Access,
+  key: string,
+): Promise<{ id: string | null } | null> {
+  const [p] = await db.select().from(projects).where(eq(projects.key, key));
+  if (p) return a.canSeeKey(p.key, p.createdBy) ? { id: p.id } : null;
+  return canReach(a, key) ? { id: null } : null;
+}
+
+/**
+ * Makes the project if it doesn't exist and returns its id, or null if this
+ * request may not use it (another person's `path:` project took the key). Call it
+ * in the transaction that writes the project's first memory, so the two commit
+ * together. Without `a` the caller has checked access; the project is made with
+ * no owner. The name comes from the key, as the CLI names it, unless given.
+ */
+export async function ensureProject(
+  db: Queryer,
   ref: { key: string; name?: string },
-) {
-  const name = ref.name ?? defaultProjectName(ref.key);
-  if (
-    !a.admin &&
-    !ref.key.startsWith("path:") &&
-    !a.repos.has(ref.key.toLowerCase())
-  ) {
-    return null;
-  }
+  a?: Access,
+): Promise<string | null> {
+  if (a && !canReach(a, ref.key)) return null;
+  // Not DO UPDATE: that locks the project row exclusively, and inside a
+  // backfill's write transaction two pieces of one repo would deadlock.
   await db
     .insert(projects)
     .values({
       key: ref.key,
-      name,
-      createdBy: ref.key.startsWith("path:") ? a.userId : null,
+      name: ref.name ?? projectNameFromKey(ref.key),
+      createdBy: a && ref.key.startsWith("path:") ? a.userId : null,
     })
     .onConflictDoNothing({ target: projects.key });
-  return findProject(db, a, ref.key);
+  const [p] = await db.select().from(projects).where(eq(projects.key, ref.key));
+  if (!p) return null;
+  return !a || a.canSeeKey(p.key, p.createdBy) ? p.id : null;
 }
 
 /**
