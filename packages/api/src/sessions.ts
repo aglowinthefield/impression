@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { pieceHash } from "@impression/shared";
 import { and, desc, eq, gt, sql } from "drizzle-orm";
 import { type Context, Hono } from "hono";
@@ -152,38 +153,44 @@ export function sessionRoutes(
     }
     // A hook that fires twice (two plugins, or a plugin beside an old setup hook)
     // sends the same chunk twice. Hand back the first copy, so it's stored and
-    // extracted once.
-    const [dup] = await db
-      .select()
-      .from(sessions)
-      .where(
-        and(
-          eq(sessions.projectId, p.id),
-          eq(sessions.owner, owner),
-          eq(sessions.source, "hook"),
-          eq(sessions.transcript, clean.text),
-          gt(sessions.createdAt, sql`now() - interval '1 day'`),
-        ),
-      )
-      .limit(1);
-    if (dup)
-      return c.json({ ...dto(dup, b.project.key), duplicate: true }, 200);
-    const [s] = await db
-      .insert(sessions)
-      .values({
-        projectId: p.id,
-        owner,
-        agent: b.agent,
-        commitSha: b.commitSha,
-        transcript: clean.text,
-        candidates: storedCandidates(b.candidates),
-        sessionKey: b.sessionKey,
-      })
-      .returning();
-    return c.json(
-      dto(s as typeof sessions.$inferSelect, b.project.key, clean.redactions),
-      201,
-    );
+    // extracted once. The two copies can arrive at once, so the lookup and the
+    // insert run under a lock on this owner, project and chunk.
+    const lockKey = `hook-upload:${owner}:${p.id}:${createHash("sha256").update(clean.text).digest("hex")}`;
+    const out = await db.transaction(async (tx) => {
+      await tx.execute(
+        sql`SELECT pg_advisory_xact_lock(hashtextextended(${lockKey}, 0))`,
+      );
+      const [dup] = await tx
+        .select()
+        .from(sessions)
+        .where(
+          and(
+            eq(sessions.projectId, p.id),
+            eq(sessions.owner, owner),
+            eq(sessions.source, "hook"),
+            eq(sessions.transcript, clean.text),
+            gt(sessions.createdAt, sql`now() - interval '1 day'`),
+          ),
+        )
+        .limit(1);
+      if (dup) return { dup };
+      const [s] = await tx
+        .insert(sessions)
+        .values({
+          projectId: p.id,
+          owner,
+          agent: b.agent,
+          commitSha: b.commitSha,
+          transcript: clean.text,
+          candidates: storedCandidates(b.candidates),
+          sessionKey: b.sessionKey,
+        })
+        .returning();
+      return { s: s as typeof sessions.$inferSelect };
+    });
+    if (out.dup)
+      return c.json({ ...dto(out.dup, b.project.key), duplicate: true }, 200);
+    return c.json(dto(out.s!, b.project.key, clean.redactions), 201);
   });
 
   app.get("/", async (c) => {
