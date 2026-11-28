@@ -1,0 +1,1 @@
+CREATE INDEX "memory_events_principal_idx" ON "memory_events" USING btree ("principal","created_at","id");

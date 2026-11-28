@@ -119,6 +119,33 @@ describe("entries", () => {
     });
   });
 
+  test("a merge's model-written text is scrubbed before it is stored, embedded or logged", async () => {
+    const m = await add("The deploy key lives in the vault");
+    verdict = JSON.stringify({
+      action: "duplicate",
+      id: m.id,
+      merged: "The deploy key AKIAIOSFODNN7EXAMPLE lives in the vault",
+    });
+    providers.embedCalls.length = 0;
+    await call(alice, "POST", "/memories", {
+      scope: "project",
+      project: { key: KEY },
+      content: "The deploy key lives in the shared vault",
+    });
+    const [row] = await t.db
+      .select({ content: memories.content })
+      .from(memories)
+      .where(eq(memories.id, m.id));
+    expect(row?.content).toBe(
+      "The deploy key [REDACTED:aws-access-key] lives in the vault",
+    );
+    expect(JSON.stringify(providers.embedCalls)).not.toContain("AKIA");
+    const e = await entryFor(m.id, "merged");
+    expect(e.after).toBe(
+      "The deploy key [REDACTED:aws-access-key] lives in the vault",
+    );
+  });
+
   test("a merge shows the text before and after, and undo restores it", async () => {
     const m = await add("Deploys go through fly deploy");
     verdict = JSON.stringify({

@@ -120,7 +120,13 @@ const MIN_PROMPT_CHARS = 15;
 
 const MCP_SCRIPT = local("../dist/impression-mcp.js", "../mcp/dist/bin.js");
 
-export default function (pi: ExtensionAPI) {
+/** Replaced in tests, which hand in the CLI library from source. */
+interface Deps {
+  // biome-ignore lint/suspicious/noExplicitAny: the library is loaded at runtime
+  loadCli(): Promise<any>;
+}
+
+export default function (pi: ExtensionAPI, deps: Deps = { loadCli }) {
   // Set by tools that start agents: `off` turns Impression off, and `read` gives the
   // session memories but sends nothing back. The CLI's hooks read it the same way.
   const mode = process.env.IMPRESSION_SESSION?.trim().toLowerCase();
@@ -173,8 +179,62 @@ export default function (pi: ExtensionAPI) {
   let injected = false;
   const seen = new Set<string>();
   let lib: ReturnType<typeof connect> = null;
+  // biome-ignore lint/suspicious/noExplicitAny: the library is loaded at runtime
+  let loaded: any = null;
   let sent = 0; // entries of the session file already sent
   let sending: Promise<void> = Promise.resolve();
+
+  /**
+   * Whether to ask for change notices: true sends the repo's cursor, false (turned
+   * off) deletes it, and undefined leaves it alone. Without a UI nobody would see
+   * the lines, so they aren't asked for and stay for a later session.
+   */
+  const showChanges = (ctx: { hasUI: boolean }): boolean | undefined => {
+    try {
+      const on = (lib?.cli ?? loaded)?.loadConfig().showChanges;
+      if (on === false) return false;
+      return ctx.hasUI && on === true ? true : undefined;
+    } catch {
+      return undefined;
+    }
+  };
+  /**
+   * Checked at session start and before every prompt, searching or not: while the
+   * notices are off every repo's cursor is cleared, so turning them back on starts
+   * from then even if no request went out meanwhile.
+   */
+  const clearIfOff = (ctx: { hasUI: boolean }) => {
+    if (showChanges(ctx) !== false) return;
+    try {
+      (lib?.cli ?? loaded)?.clearChanges?.();
+    } catch {}
+  };
+  /**
+   * The lines saying what Impression changed, for the person and never the model.
+   * Moves the cursor, so call it only when the lines will be shown.
+   */
+  const changeLines = (ctx: { hasUI: boolean }, pending: unknown): string[] => {
+    if (!ctx.hasUI || !pending || !lib?.cli.acceptChanges) return [];
+    try {
+      return lib.cli.acceptChanges(pending);
+    } catch {
+      return [];
+    }
+  };
+  /**
+   * One notify for everything a moment has to say: pi replaces a notice still
+   * waiting to render with the next one, so a second call would hide the first.
+   */
+  const notifyAll = (
+    ctx: { hasUI: boolean; ui: { notify(text: string, type?: string): void } },
+    notices: { text: string; warn?: boolean }[],
+  ) => {
+    if (!ctx.hasUI || !notices.length) return;
+    ctx.ui.notify(
+      notices.map((n) => n.text).join("\n"),
+      notices.some((n) => n.warn) ? "warning" : "info",
+    );
+  };
 
   /** pi's id for the session, logged with the memories it is served. */
   const sessionId = (ctx: {
@@ -246,13 +306,17 @@ export default function (pi: ExtensionAPI) {
     given = 0;
     if (ctx.hasUI) ctx.ui.setStatus?.("impression", undefined);
     sent = ctx.sessionManager.getEntries().length;
-    const cli = await loadCli();
+    const cli = await deps.loadCli();
+    loaded = cli;
+    clearIfOff(ctx);
+    // Everything session start has for the person goes out in one notify, at the end.
+    const notices: { text: string; warn?: boolean }[] = [];
     // After an update, show what changed, once. Checked only with a UI, so a print-mode
     // run doesn't use up the notice. pi (1.5+) already shows the package's CHANGELOG.md
     // under "Extension Updates", so only omp (on Bun) needs this one.
     if (ctx.hasUI && process.versions.bun) {
       const note = cli?.upgradeNotice?.(cli.VERSION);
-      if (note) ctx.ui.notify(note, "info");
+      if (note) notices.push({ text: note });
     }
     lib = connect(cli);
     // The staleness check runs in a detached CLI process, at most once an hour per project.
@@ -260,18 +324,24 @@ export default function (pi: ExtensionAPI) {
       try {
         lib.cli.startRecheck?.(ctx.cwd, "pi", { script: SCRIPT, node: NODE });
       } catch {}
-    const opts = { session: sessionId(ctx), agent: "pi" };
+    const opts = {
+      session: sessionId(ctx),
+      agent: "pi",
+      showChanges: showChanges(ctx),
+    };
     if (!lib) {
       context = "";
       // Installed but nobody signed in: say so, or it looks like it works.
-      if (ctx.hasUI && cli?.NOT_SIGNED_IN)
-        ctx.ui.notify(cli.NOT_SIGNED_IN, "warning");
+      if (cli?.NOT_SIGNED_IN)
+        notices.push({ text: cli.NOT_SIGNED_IN, warn: true });
+      notifyAll(ctx, notices);
       return;
     }
     // Older bundles have only sessionStartContext.
     if (!lib.cli.sessionStart) {
       context =
         (await lib.cli.sessionStartContext(lib.client, ctx.cwd, opts)) ?? "";
+      notifyAll(ctx, notices);
       return;
     }
     const start = await lib.cli.sessionStart(lib.client, ctx.cwd, opts);
@@ -280,14 +350,17 @@ export default function (pi: ExtensionAPI) {
     if (given > 0) {
       // Memories went in: a footer count, updated as prompts find more.
       showGiven(ctx);
-      return;
+    } else {
+      // Nothing yet: one line saying this repo can't be saved, or memories are on their way.
+      const notice = ctx.hasUI
+        ? lib.cli.sessionStartNotice(start, lib.cli.loadConfig().url)
+        : null;
+      if (notice)
+        notices.push({ text: notice, warn: start?.reachable === false });
     }
-    // Nothing yet: one line saying this repo can't be saved, or memories are on their way.
-    const notice = ctx.hasUI
-      ? lib.cli.sessionStartNotice(start, lib.cli.loadConfig().url)
-      : null;
-    if (notice)
-      ctx.ui.notify(notice, start?.reachable === false ? "warning" : "info");
+    for (const line of changeLines(ctx, start?.changes))
+      notices.push({ text: line });
+    notifyAll(ctx, notices);
   });
 
   pi.on("before_agent_start", async (event, ctx) => {
@@ -296,24 +369,41 @@ export default function (pi: ExtensionAPI) {
     const e = event as { messageType?: string; reason?: string };
     if (e.messageType !== undefined && e.messageType !== "user") return;
     if (e.reason === "revive") return;
+    clearIfOff(ctx);
     const parts: string[] = [];
     if (!injected && context) {
       injected = true;
       parts.push(context);
     }
     // Search on each substantial prompt, skipping memories already shown this session.
+    // Change notices ride on the same request; a short prompt makes none, so its
+    // changes wait for the next prompt that searches.
     const prompt = event.prompt?.trim() ?? "";
-    const result =
+    const opts = {
+      session: sessionId(ctx),
+      agent: "pi",
+      showChanges: showChanges(ctx),
+    };
+    // Older bundles have only promptContext.
+    const search = (l: NonNullable<typeof lib>) =>
+      l.cli.promptSearch
+        ? l.cli.promptSearch(l.client, ctx.cwd, prompt, opts)
+        : l.cli
+            .promptContext(l.client, ctx.cwd, prompt, opts)
+            .then((context: string | null) => ({ context }));
+    const result: { context?: string | null; changes?: unknown } | null =
       lib && prompt.length >= MIN_PROMPT_CHARS
         ? await Promise.race([
-            lib.cli.promptContext(lib.client, ctx.cwd, prompt, {
-              session: sessionId(ctx),
-              agent: "pi",
-            }),
+            search(lib),
             new Promise<null>((r) => setTimeout(r, 2_000, null).unref()),
           ])
         : null;
-    const found = (result ?? "")
+    // A late answer shows nothing and leaves the cursor, so its changes show next time.
+    notifyAll(
+      ctx,
+      changeLines(ctx, result?.changes).map((text) => ({ text })),
+    );
+    const found = (result?.context ?? "")
       .split("\n")
       .filter((l: string) => l.startsWith("- ") && !seen.has(l));
     for (const l of found) seen.add(l);

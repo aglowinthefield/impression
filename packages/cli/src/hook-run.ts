@@ -8,19 +8,21 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { createClient } from "@impression/shared";
+import { type ApiClient, createClient } from "@impression/shared";
+import { acceptChanges } from "./changes.js";
 import { loadConfig } from "./config.js";
 import {
   memoriesCount,
   NOT_SIGNED_IN,
-  promptContext,
   promptCount,
+  promptSearch,
   sessionStart,
   sessionStartNotice,
 } from "./hook.js";
 import {
   type Agent,
   agentArg,
+  type HookInput,
   foreignHost,
   formatPrompt,
   formatSessionStart,
@@ -30,9 +32,11 @@ import {
   parseHookInput,
   sessionAgent,
   sessionMode,
+  showsNotice,
 } from "./hook-io.js";
 import { recheckProject, startRecheck } from "./recheck.js";
 import { sendSession } from "./session-end.js";
+import { writeOut } from "./write-out.js";
 
 /** Stdin as text. Gives up after `ms`, and reads nothing from a terminal. */
 function readStdin(ms: number): Promise<string> {
@@ -46,6 +50,102 @@ function readStdin(ms: number): Promise<string> {
     process.stdin.on("error", () => resolve(data));
     setTimeout(() => resolve(data), ms).unref();
   });
+}
+
+/** How long the prompt hook waits for the server before the prompt goes on without it (agents/I2). */
+export const PROMPT_TIMEOUT_MS = 2000;
+
+/** `p`'s result, or null once `ms` pass first. A late result is dropped. */
+function within<T>(p: Promise<T>, ms: number): Promise<T | null> {
+  return Promise.race([
+    p,
+    new Promise<null>((r) => setTimeout(r, ms, null).unref()),
+  ]);
+}
+
+/** Joins the lines of a notice for the person, or null when there are none. */
+const noticeOf = (lines: (string | null)[]) =>
+  lines.filter((l): l is string => !!l).join("\n") || null;
+
+/**
+ * The session-start hook's output: memories for the agent, and for the person a
+ * notice plus any change lines. Change lines go only where the person sees them.
+ */
+export async function sessionStartOutput(
+  agent: Agent,
+  input: HookInput,
+  client: ApiClient,
+  config: { url: string; showChanges?: boolean },
+): Promise<string | null> {
+  const start = await sessionStart(client, hookCwd(input), {
+    session: hookSessionId(input),
+    agent: sessionAgent(agent),
+    showChanges: showsNotice(agent) ? config.showChanges : undefined,
+  });
+  const lines = showsNotice(agent) ? acceptChanges(start?.changes) : [];
+  return formatSessionStart(
+    agent,
+    start?.context ?? null,
+    noticeOf([sessionStartNotice(start, config.url), ...lines]),
+  );
+}
+
+/**
+ * The prompt hook's output. The search, and the change notices that ride on it,
+ * get PROMPT_TIMEOUT_MS; a late answer shows nothing and leaves the cursor alone.
+ */
+export async function promptOutput(
+  agent: Agent,
+  stdin: string,
+  client: ApiClient,
+  config: { showChanges?: boolean },
+  timeoutMs = PROMPT_TIMEOUT_MS,
+): Promise<string | null> {
+  // pi pipes the prompt text itself; the other agents send their hook JSON.
+  const input = agent === "pi" ? {} : parseHookInput(stdin);
+  const prompt = agent === "pi" ? stdin : (input.prompt ?? "");
+  const r = await within(
+    promptSearch(client, hookCwd(input), prompt, {
+      session: hookSessionId(input),
+      agent: sessionAgent(agent),
+      showChanges: showsNotice(agent) ? config.showChanges : undefined,
+    }),
+    timeoutMs,
+  );
+  const ctx = r?.context ?? null;
+  const lines = showsNotice(agent) ? acceptChanges(r?.changes) : [];
+  return formatPrompt(
+    agent,
+    ctx,
+    noticeOf([
+      ctx
+        ? `Impression found ${memoriesCount(promptCount(ctx))} for this prompt.`
+        : null,
+      ...lines,
+    ]),
+  );
+}
+
+/**
+ * The prompt hook from its start: reading stdin and the search share one
+ * PROMPT_TIMEOUT_MS budget (agents/I2), so the search gets only what reading left.
+ */
+export async function promptHook(
+  agent: Agent,
+  read: (ms: number) => Promise<string>,
+  client: ApiClient,
+  config: { showChanges?: boolean },
+  budgetMs = PROMPT_TIMEOUT_MS,
+): Promise<string | null> {
+  const deadline = Date.now() + budgetMs;
+  const stdin = await read(budgetMs);
+  return promptOutput(
+    agent,
+    stdin,
+    client,
+    config,
+    Math.max(0, deadline - Date.now()),
+  );
 }
 
 /**
@@ -66,7 +166,7 @@ export async function runHook(
     // The plugin is installed but nobody signed in: say so once per session.
     if (sub === "session-start") {
       const out = formatSessionStart(agent, null, NOT_SIGNED_IN);
-      if (out) process.stdout.write(`${out}\n`);
+      if (out) await writeOut(`${out}\n`);
     }
     return;
   }
@@ -74,18 +174,9 @@ export async function runHook(
 
   if (sub === "session-start") {
     const input = parseHookInput(await readStdin(1000));
-    const cwd = hookCwd(input);
-    const start = await sessionStart(client(), cwd, {
-      session: hookSessionId(input),
-      agent: sessionAgent(agent),
-    });
-    const out = formatSessionStart(
-      agent,
-      start?.context ?? null,
-      sessionStartNotice(start, config.url),
-    );
-    if (out) process.stdout.write(`${out}\n`);
-    startRecheck(cwd, agent);
+    const out = await sessionStartOutput(agent, input, client(), config);
+    if (out) await writeOut(`${out}\n`);
+    startRecheck(hookCwd(input), agent);
     return;
   }
 
@@ -100,18 +191,8 @@ export async function runHook(
   }
 
   if (sub === "prompt") {
-    // pi pipes the prompt text itself; the other agents send their hook JSON.
-    const stdin = await readStdin(2000);
-    const input = agent === "pi" ? {} : parseHookInput(stdin);
-    const prompt = agent === "pi" ? stdin : (input.prompt ?? "");
-    const ctx = await promptContext(client(), hookCwd(input), prompt, {
-      session: hookSessionId(input),
-      agent: sessionAgent(agent),
-    });
-    if (ctx)
-      process.stdout.write(
-        `${formatPrompt(agent, ctx, `Impression found ${memoriesCount(promptCount(ctx))} for this prompt.`)}\n`,
-      );
+    const out = await promptHook(agent, readStdin, client(), config);
+    if (out) await writeOut(`${out}\n`);
     return;
   }
 

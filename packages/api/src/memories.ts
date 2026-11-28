@@ -400,8 +400,16 @@ export async function planMemory(
   });
   if (verdict.action === "duplicate") {
     const before = candidates.find((c) => c.id === verdict.id)?.content ?? "";
+    // The model wrote this text, so it is scrubbed like new memory text before it
+    // is stored, embedded or shown in a change notice.
+    // A merge that was only secrets is dropped, as such a new memory would be.
+    const clean = verdict.merged ? scrub(verdict.merged) : null;
     const merged =
-      verdict.merged && verdict.merged !== before ? verdict.merged : null;
+      clean &&
+      clean.text !== before &&
+      !(clean.redactions.length > 0 && isEmptyAfterScrub(clean.text))
+        ? clean.text
+        : null;
     let mergedVector: number[] | null = null;
     if (merged) {
       try {

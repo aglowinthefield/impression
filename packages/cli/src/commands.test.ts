@@ -175,6 +175,7 @@ describe("config", () => {
       url: "http://a",
       token: "imp_1",
       sendInstructions: false,
+      showChanges: true,
     });
     // Re-login keeps the option; the env var overrides it.
     writeFileSync(
@@ -186,6 +187,21 @@ describe("config", () => {
     expect(
       loadConfig({ ...env, IMPRESSION_SEND_INSTRUCTIONS: "0" })
         .sendInstructions,
+    ).toBe(false);
+    // Change notices are on unless the saved config or the env var turns them off.
+    writeFileSync(
+      configPath(env),
+      JSON.stringify({ url: "http://a", showChanges: false }),
+    );
+    expect(loadConfig(env).showChanges).toBe(false);
+    expect(
+      loadConfig({ ...env, IMPRESSION_SHOW_CHANGES: "1" }).showChanges,
+    ).toBe(true);
+    expect(
+      loadConfig({
+        XDG_CONFIG_HOME: "/nonexistent",
+        IMPRESSION_SHOW_CHANGES: "0",
+      }).showChanges,
     ).toBe(false);
     expect(loadConfig({ ...env, IMPRESSION_TOKEN: "imp_2" }).token).toBe(
       "imp_2",

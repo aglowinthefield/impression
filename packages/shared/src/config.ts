@@ -7,6 +7,8 @@ export interface Config {
   token?: string;
   /** Send AGENTS.md / CLAUDE.md to extraction so it skips rules they already state. Off by default. */
   sendInstructions?: boolean;
+  /** Tell the person, one line each, when Impression saves, updates or retires a memory. On by default. */
+  showChanges?: boolean;
 }
 
 export const configPath = (env: NodeJS.ProcessEnv = process.env) =>
@@ -28,6 +30,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     sendInstructions: env.IMPRESSION_SEND_INSTRUCTIONS
       ? /^(1|true|yes|on)$/i.test(env.IMPRESSION_SEND_INSTRUCTIONS)
       : saved.sendInstructions === true,
+    showChanges: env.IMPRESSION_SHOW_CHANGES
+      ? !/^(0|false|no|off)$/i.test(env.IMPRESSION_SHOW_CHANGES.trim())
+      : saved.showChanges !== false,
   };
 }
 

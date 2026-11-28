@@ -3,6 +3,7 @@ import { Hono } from "hono";
 import { z } from "zod";
 import { canReach, findProject, memoryVisible } from "./access.js";
 import type { AuthEnv } from "./auth.js";
+import { changesField, changesSince } from "./changes.js";
 import type { Db } from "./db/client.js";
 import { memories, sessions } from "./db/schema.js";
 import { PRACTICE_TAG } from "./extract.js";
@@ -17,6 +18,8 @@ const query = z.object({
   /** The agent's own session id, recorded with what is served. Ignored when malformed. */
   session: z.string().min(1).max(200).optional().catch(undefined),
   agent: z.string().min(1).max(100).optional().catch(undefined),
+  /** The client's change-notice cursor, or "now". Left out when the person turned the notices off. */
+  changesSince,
 });
 
 /** Rough token count: about four characters each. */
@@ -136,7 +139,10 @@ export function coreRoutes(db: Db) {
       );
     }
 
-    const { items, tokens: used } = await coreSet(db, where, q.budget);
+    const [{ items, tokens: used }, changes] = await Promise.all([
+      coreSet(db, where, q.budget),
+      changesField(db, c.get("access"), principal, projectId, q.changesSince),
+    ]);
     await logServes(
       db,
       items.map((i) => i.id),
@@ -155,6 +161,7 @@ export function coreRoutes(db: Db) {
       budget: q.budget,
       // Lets session start tell the person when this repo's sessions can't be saved.
       ...(q.project ? { reachable: canReach(c.get("access"), q.project) } : {}),
+      ...changes,
     });
   });
 

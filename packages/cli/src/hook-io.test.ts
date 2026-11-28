@@ -70,7 +70,7 @@ describe("hook io", () => {
   });
 
   test("prompt output tells the person in Claude Code and Codex", () => {
-    expect(JSON.parse(formatPrompt("claude", "- a", "found 1"))).toEqual({
+    expect(JSON.parse(formatPrompt("claude", "- a", "found 1") ?? "")).toEqual({
       systemMessage: "found 1",
       hookSpecificOutput: {
         hookEventName: "UserPromptSubmit",
@@ -78,6 +78,12 @@ describe("hook io", () => {
       },
     });
     expect(formatPrompt("pi", "- a", "found 1")).toBe("- a");
+    // A notice with no memories, as when only change lines have something to say.
+    expect(JSON.parse(formatPrompt("codex", null, "saved") ?? "")).toEqual({
+      systemMessage: "saved",
+    });
+    expect(formatPrompt("pi", null, "saved")).toBeNull();
+    expect(formatPrompt("claude", null, null)).toBeNull();
   });
 
   test("cwd and transcript from each agent's input", () => {
