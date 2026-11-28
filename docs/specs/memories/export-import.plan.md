@@ -56,15 +56,13 @@ type ExportedMemory = {
 
 `GET /memories/export?project=<key>&after=<id>&limit=<n>`: memories visible to the caller, ordered by id, up to 500 per page, as `{ items: ExportedMemory[], next: string | null }`. The CLI pages until `next` is null and writes the document.
 
-`POST /memories/import`: body `{ format, version, principal, memories: ExportedMemory[] }`, at most 200 memories. Refuses an unknown `format` or `version` with 400 before writing (AC17). For each memory, in order: skip if the id exists; resolve the project with the same access check `upsertProject` uses, skip as no access; apply AC10's rule for owners other than `principal`; scrub; skip an exact live duplicate; insert with `on conflict (id) do nothing` (a lost race counts as already there), owner and author set to the caller, session id null, `supersededBy` only if that row exists; insert anchors. Embeddings for the inserted rows go to the provider in one batch after the inserts; a failure leaves them null for the existing re-embed. Returns `{ imported, alreadyThere, duplicate, noAccess, notYours, notEmbedded }`.
+`POST /memories/import`: body `{ format, version, principal, memories: ExportedMemory[] }`, at most 200 memories. Refuses an unknown `format` or `version` with 400 before writing (AC16). For each memory, in order: skip if the id exists; resolve the project with the same access check `upsertProject` uses, skip as no access; skip as not yours when the owner isn't `principal` (AC10); scrub; skip an exact live duplicate; insert with `on conflict (id) do nothing` (a lost race counts as already there), owner and author set to the caller, session id null, `supersededBy` only if that row exists; insert anchors. Embeddings for the inserted rows go to the provider in one batch after the inserts; a failure leaves them null for the existing re-embed. Returns `{ imported, alreadyThere, duplicate, noAccess, notYours, notEmbedded }`.
 
 CLI: `impression export [--project <key>]` and `impression import <file>`, added to `help.ts` and `bin.ts` like the other commands. A changeset (minor) and a README section on moving memories and on moving a whole server by database copy.
 
-AC11's answer may add read-only Activity entries to the document and the import.
-
 ## Invariants
 
-- memories/I1: holds. Import scrubs every memory's content before it is stored (AC13).
+- memories/I1: holds. Import scrubs every memory's content before it is stored (AC12).
 - memories/I2: holds. Export reads through `memoryVisible` (AC4); imported memories belong to the importer and land only in projects they can reach.
 - memories/I3: holds. Import never deletes or overwrites a row; an existing id is skipped (AC7).
 - memories/I4: holds. Superseded memories are inserted as they were and never edited afterwards; an existing superseded row is skipped.
@@ -76,4 +74,4 @@ AC11's answer may add read-only Activity entries to the document and the import.
 
 ## Tasks
 
-- [ ] t1: Export and import. The export endpoint and `impression export`; the import endpoint and `impression import` with batching, successor-first ordering and the summary; AC10 and AC11 per their answers; the README section and a changeset; API and CLI tests for each criterion. Criteria: AC1, AC2, AC3, AC4, AC5, AC6, AC7, AC8, AC9, AC10, AC11, AC12, AC13, AC14, AC15, AC16, AC17, AC18
+- [ ] t1: Export and import. The export endpoint and `impression export`; the import endpoint and `impression import` with batching, successor-first ordering and the summary; the README section and a changeset; API and CLI tests for each criterion. Criteria: AC1, AC2, AC3, AC4, AC5, AC6, AC7, AC8, AC9, AC10, AC11, AC12, AC13, AC14, AC15, AC16, AC17

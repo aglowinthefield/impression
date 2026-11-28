@@ -1,6 +1,6 @@
 ---
 domain: memories
-status: draft
+status: approved
 issues:
   - https://github.com/aglowinthefield/impression/issues/111
 surfaces:
@@ -21,6 +21,7 @@ A self-hostable tool should make leaving, and moving between servers, easy. Toda
 - No other file formats. mem0's export, CSV and the like are separate work.
 - No dashboard or MCP export. The CLI and its API endpoints only.
 - No undo for an import. Imported memories are the person's own and can be retired or deleted like any other; a rerun adds nothing twice.
+- No Activity history. The superseded and retired rows carry a memory's history; the Activity log's entries point at sessions and undo states the target never had.
 - No ratings, serve counts or usage. They describe how one server used a memory.
 
 ## Acceptance criteria
@@ -34,21 +35,18 @@ A self-hostable tool should make leaving, and moving between servers, easy. Toda
 - AC7: A memory whose id already exists on the target is skipped and counted as already there, whoever owns the existing row, and that row is unchanged. Running the same import twice adds nothing the second time.
 - AC8: A memory whose scrubbed text exactly matches a live memory of the importer's in the same project and scope is skipped and counted as a duplicate.
 - AC9: A memory in a project the importer can't reach on the target, or would not be allowed to create, is skipped and counted as no access. A `path:` project the importer exports and imports is theirs on the target.
-- AC10: A team memory owned by someone other than the exporting principal is [NEEDS CLARIFICATION: skipped or adopted?].
-  > **Open:** import puts every memory under the importer. Should a teammate's team memory in the file be skipped and counted as not yours (each teammate imports their own), or imported as the importer's own (one person can carry a team's shared memories over, but becomes their author)?
-- AC11: Activity history is [NEEDS CLARIFICATION: carried or dropped?].
-  > **Open:** "history" in the issue could mean the superseded and retired rows (AC1, AC6, AC12 carry these) or also the Activity log of what extraction, the staleness check and the person did to each memory. Carrying the log means undo entries pointing at sessions and states the target never had. Drop it, or carry it as read-only entries with undo disabled?
-- AC12: When a superseded memory and the memory that superseded it both land, the link between them holds on the target. When the successor doesn't land, the superseded memory still lands, with no successor.
-- AC13: Content is scrubbed for secrets on import. A token in a memory's text in the file is stored redacted.
-- AC14: Every imported memory is embedded with the target server's embedding model, and records that model and dimension. Import makes no LLM calls. A memory whose embedding fails is still imported, counted as not embedded, and found by full-text search.
-- AC15: An import stopped midway (a dropped connection, a killed CLI) leaves every memory it already wrote intact, and rerunning it imports only the rest.
-- AC16: Two imports of the same file running at once leave each memory on the target exactly once.
-- AC17: A file with a format version the target doesn't know, or that isn't an export, is refused with a message naming the problem, and nothing is written.
-- AC18: Export then import between two servers, one signed in through `IMPRESSION_URL` and `IMPRESSION_TOKEN` for the call, works without logging out of the other.
+- AC10: A team memory owned by someone other than the exporting principal is skipped and counted as not yours. Each teammate imports their own, so authorship stays true.
+- AC11: When a superseded memory and the memory that superseded it both land, the link between them holds on the target. When the successor doesn't land, the superseded memory still lands, with no successor.
+- AC12: Content is scrubbed for secrets on import. A token in a memory's text in the file is stored redacted.
+- AC13: Every imported memory is embedded with the target server's embedding model, and records that model and dimension. Import makes no LLM calls. A memory whose embedding fails is still imported, counted as not embedded, and found by full-text search.
+- AC14: An import stopped midway (a dropped connection, a killed CLI) leaves every memory it already wrote intact, and rerunning it imports only the rest.
+- AC15: Two imports of the same file running at once leave each memory on the target exactly once.
+- AC16: A file with a format version the target doesn't know, or that isn't an export, is refused with a message naming the problem, and nothing is written.
+- AC17: Export then import between two servers, one signed in through `IMPRESSION_URL` and `IMPRESSION_TOKEN` for the call, works without logging out of the other.
 
 ## Setup note
 
-AC1 to AC17 run in API and CLI tests against the test database: one database stands in for both servers, with the source rows deleted between export and import, or a second database for AC18 and AC16. AC14's failed embedding uses a stub provider that throws. AC18 can also be run by hand against a local dev server and impression.quest.
+AC1 to AC16 run in API and CLI tests against the test database: one database stands in for both servers, with the source rows deleted between export and import, or a second database for AC17 and AC15. AC13's failed embedding uses a stub provider that throws. AC17 can also be run by hand against a local dev server and impression.quest.
 
 ## Surfaces touched
 
