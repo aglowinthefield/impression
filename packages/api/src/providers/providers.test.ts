@@ -159,16 +159,46 @@ describe("usage reporting", () => {
     ]);
   });
 
-  test("reports nothing for a failed call", async () => {
-    const seen: unknown[] = [];
+  test("reports a failed call too: no tokens without a body, the body's tokens when its shape is wrong", async () => {
+    const seen: { inputTokens: number; outputTokens: number }[] = [];
+    const onUsage = (u: (typeof seen)[number]) => seen.push(u);
     await expect(
       openaiEmbeddings({
         apiKey: "k",
-        onUsage: (u) => seen.push(u),
+        onUsage,
         fetch: fakeFetch("down", 500).fn,
       }).embed(["a"]),
-    ).rejects.toThrow();
-    expect(seen).toEqual([]);
+    ).rejects.toThrow(ProviderError);
+    await expect(
+      anthropicLlm({
+        apiKey: "k",
+        onUsage,
+        fetch: async () => {
+          throw new Error("network down");
+        },
+      }).complete({ prompt: "p" }),
+    ).rejects.toThrow("network down");
+    await expect(
+      anthropicLlm({
+        apiKey: "k",
+        onUsage,
+        fetch: fakeFetch({ usage: { input_tokens: 9, output_tokens: 5 } }).fn,
+      }).complete({ prompt: "p" }),
+    ).rejects.toThrow("unexpected messages response");
+    await expect(
+      ollamaEmbeddings({
+        model: "m",
+        dimensions: 1,
+        onUsage,
+        fetch: fakeFetch({ prompt_eval_count: 6 }).fn,
+      }).embed(["a"]),
+    ).rejects.toThrow("unexpected embed response");
+    expect(seen.map((u) => [u.inputTokens, u.outputTokens])).toEqual([
+      [0, 0],
+      [0, 0],
+      [9, 5],
+      [6, 0],
+    ]);
   });
 });
 

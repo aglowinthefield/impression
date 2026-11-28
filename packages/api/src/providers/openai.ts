@@ -2,7 +2,7 @@ import {
   type EmbeddingProvider,
   type Fetch,
   ProviderError,
-  postJson,
+  postModel,
   type UsageSink,
 } from "./types.js";
 
@@ -27,27 +27,22 @@ export function openaiEmbeddings(
     dimensions,
     async embed(texts) {
       if (texts.length === 0) return [];
-      const json = (await postJson(
-        "openai",
-        fetchFn,
-        `${baseUrl}/embeddings`,
-        { authorization: `Bearer ${opts.apiKey}` },
-        { model, input: texts, dimensions, encoding_format: "float" },
-      )) as {
+      const json = await postModel<{
         data?: { index: number; embedding: number[] }[];
         usage?: { prompt_tokens?: number };
-      };
+      }>(
+        opts.onUsage,
+        { kind: "embedding", provider: "openai", model },
+        (j) => ({ inputTokens: j.usage?.prompt_tokens }),
+        `${baseUrl}/embeddings`,
+        fetchFn,
+        { authorization: `Bearer ${opts.apiKey}` },
+        { model, input: texts, dimensions, encoding_format: "float" },
+      );
       const data = json.data;
       if (!data || data.length !== texts.length) {
         throw new ProviderError("openai", "unexpected embeddings response");
       }
-      opts.onUsage?.({
-        kind: "embedding",
-        provider: "openai",
-        model,
-        inputTokens: json.usage?.prompt_tokens ?? 0,
-        outputTokens: 0,
-      });
       return [...data]
         .sort((a, b) => a.index - b.index)
         .map((d) => d.embedding);
