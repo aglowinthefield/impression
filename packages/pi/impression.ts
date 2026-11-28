@@ -120,7 +120,13 @@ const MIN_PROMPT_CHARS = 15;
 
 const MCP_SCRIPT = local("../dist/impression-mcp.js", "../mcp/dist/bin.js");
 
-export default function (pi: ExtensionAPI) {
+/** Replaced in tests, which hand in the CLI library from source. */
+interface Deps {
+  // biome-ignore lint/suspicious/noExplicitAny: the library is loaded at runtime
+  loadCli(): Promise<any>;
+}
+
+export default function (pi: ExtensionAPI, deps: Deps = { loadCli }) {
   // Set by tools that start agents: `off` turns Impression off, and `read` gives the
   // session memories but sends nothing back. The CLI's hooks read it the same way.
   const mode = process.env.IMPRESSION_SESSION?.trim().toLowerCase();
@@ -175,6 +181,32 @@ export default function (pi: ExtensionAPI) {
   let lib: ReturnType<typeof connect> = null;
   let sent = 0; // entries of the session file already sent
   let sending: Promise<void> = Promise.resolve();
+
+  /**
+   * Whether to ask for change notices: true sends the repo's cursor, false (turned
+   * off) deletes it, and undefined leaves it alone. Without a UI nobody would see
+   * the lines, so they aren't asked for and stay for a later session.
+   */
+  const showChanges = (ctx: { hasUI: boolean }): boolean | undefined => {
+    try {
+      const on = lib?.cli.loadConfig().showChanges;
+      if (on === false) return false;
+      return ctx.hasUI && on === true ? true : undefined;
+    } catch {
+      return undefined;
+    }
+  };
+  /** Shows the person what Impression changed, never the model. Moves the cursor first. */
+  const notifyChanges = (
+    ctx: { hasUI: boolean; ui: { notify(text: string, type?: string): void } },
+    pending: unknown,
+  ) => {
+    if (!ctx.hasUI || !pending || !lib?.cli.acceptChanges) return;
+    try {
+      const lines: string[] = lib.cli.acceptChanges(pending);
+      if (lines.length) ctx.ui.notify(lines.join("\n"), "info");
+    } catch {}
+  };
 
   /** pi's id for the session, logged with the memories it is served. */
   const sessionId = (ctx: {
@@ -246,7 +278,7 @@ export default function (pi: ExtensionAPI) {
     given = 0;
     if (ctx.hasUI) ctx.ui.setStatus?.("impression", undefined);
     sent = ctx.sessionManager.getEntries().length;
-    const cli = await loadCli();
+    const cli = await deps.loadCli();
     // After an update, show what changed, once. Checked only with a UI, so a print-mode
     // run doesn't use up the notice. pi (1.5+) already shows the package's CHANGELOG.md
     // under "Extension Updates", so only omp (on Bun) needs this one.
@@ -260,7 +292,11 @@ export default function (pi: ExtensionAPI) {
       try {
         lib.cli.startRecheck?.(ctx.cwd, "pi", { script: SCRIPT, node: NODE });
       } catch {}
-    const opts = { session: sessionId(ctx), agent: "pi" };
+    const opts = {
+      session: sessionId(ctx),
+      agent: "pi",
+      showChanges: showChanges(ctx),
+    };
     if (!lib) {
       context = "";
       // Installed but nobody signed in: say so, or it looks like it works.
@@ -275,6 +311,7 @@ export default function (pi: ExtensionAPI) {
       return;
     }
     const start = await lib.cli.sessionStart(lib.client, ctx.cwd, opts);
+    notifyChanges(ctx, start?.changes);
     context = start?.context ?? "";
     given = start?.count ?? 0;
     if (given > 0) {
@@ -302,18 +339,31 @@ export default function (pi: ExtensionAPI) {
       parts.push(context);
     }
     // Search on each substantial prompt, skipping memories already shown this session.
+    // Change notices ride on the same request; a short prompt makes none, so its
+    // changes wait for the next prompt that searches.
     const prompt = event.prompt?.trim() ?? "";
-    const result =
+    const opts = {
+      session: sessionId(ctx),
+      agent: "pi",
+      showChanges: showChanges(ctx),
+    };
+    // Older bundles have only promptContext.
+    const search = (l: NonNullable<typeof lib>) =>
+      l.cli.promptSearch
+        ? l.cli.promptSearch(l.client, ctx.cwd, prompt, opts)
+        : l.cli
+            .promptContext(l.client, ctx.cwd, prompt, opts)
+            .then((context: string | null) => ({ context }));
+    const result: { context?: string | null; changes?: unknown } | null =
       lib && prompt.length >= MIN_PROMPT_CHARS
         ? await Promise.race([
-            lib.cli.promptContext(lib.client, ctx.cwd, prompt, {
-              session: sessionId(ctx),
-              agent: "pi",
-            }),
+            search(lib),
             new Promise<null>((r) => setTimeout(r, 2_000, null).unref()),
           ])
         : null;
-    const found = (result ?? "")
+    // A late answer shows nothing and leaves the cursor, so its changes show next time.
+    notifyChanges(ctx, result?.changes);
+    const found = (result?.context ?? "")
       .split("\n")
       .filter((l: string) => l.startsWith("- ") && !seen.has(l));
     for (const l of found) seen.add(l);

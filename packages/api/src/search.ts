@@ -3,6 +3,7 @@ import { Hono } from "hono";
 import { z } from "zod";
 import { findProject, memoryVisible } from "./access.js";
 import type { AuthEnv } from "./auth.js";
+import { changesField, changesSince } from "./changes.js";
 import type { Db } from "./db/client.js";
 import { memories, projects } from "./db/schema.js";
 import { toDto, withAnchors } from "./memories.js";
@@ -38,6 +39,8 @@ const body = z.object({
   agent: z.string().min(1).max(100).optional().catch(undefined),
   /** "prompt" when a hook injects the results into a prompt, "web" for a person in the dashboard (not logged), otherwise an agent's search. */
   source: z.enum(["prompt", "search", "web"]).default("search"),
+  /** The client's change-notice cursor, or "now". Left out when the person turned the notices off. */
+  changesSince,
 });
 
 /** How many candidates each ranking contributes before fusion. */
@@ -93,6 +96,14 @@ export function searchRoutes(db: Db, providers: Providers) {
       (providers.embeddings.minSimilarity ?? DEFAULT_MIN_SIMILARITY) +
         (q.strict ? STRICT_EXTRA : 0);
     const where = sql.join(conds, sql` AND `);
+    // Runs beside the search; it never changes which memories the search serves.
+    const changes = changesField(
+      db,
+      c.get("access"),
+      principal,
+      projectId,
+      q.changesSince,
+    );
 
     // Vector ranking. If the embedding call fails, search degrades to full text only.
     let vectorRanks: { id: string; rank: number }[] = [];
@@ -142,7 +153,8 @@ export function searchRoutes(db: Db, providers: Providers) {
     const top = [...scores.entries()]
       .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
       .slice(0, q.limit);
-    if (top.length === 0) return c.json({ results: [], degraded });
+    if (top.length === 0)
+      return c.json({ results: [], degraded, ...(await changes) });
 
     const rows = await db
       .select({ m: memories, projectKey: projects.key })
@@ -186,7 +198,7 @@ export function searchRoutes(db: Db, providers: Providers) {
           agent: q.agent,
         },
       );
-    return c.json({ degraded, results });
+    return c.json({ degraded, results, ...(await changes) });
   });
 
   return app;

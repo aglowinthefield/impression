@@ -1,4 +1,5 @@
 import { type ApiClient, resolveProject } from "@impression/shared";
+import { openChanges, type PendingChanges } from "./changes.js";
 
 /** Who is being served, so the server can log which memories reached which session. */
 export interface ServeOptions {
@@ -6,12 +7,18 @@ export interface ServeOptions {
   session?: string;
   /** The agent name sessions are stored under, e.g. "claude-code" or "pi". */
   agent?: string;
+  /**
+   * Ask for change notices: true sends this repo's cursor, false deletes it. Leave
+   * it out where nobody would see the lines.
+   */
+  showChanges?: boolean;
 }
 
 interface Core {
   items: { content: string; tags?: string[] }[];
   /** False when this request can't store sessions for the project (a repo the GitHub app doesn't reach). */
   reachable?: boolean;
+  changes?: unknown;
 }
 
 /** What session start found: the text to inject, and whether this repo's sessions can be saved. */
@@ -24,6 +31,8 @@ export interface SessionStart {
   name: string;
   /** How many memories the context holds. */
   count: number;
+  /** The changes the server sent, for `acceptChanges` once they will be shown. */
+  changes?: PendingChanges;
 }
 
 /**
@@ -44,6 +53,8 @@ export async function sessionStart(
     if (p.pathPrefix) qs.set("path", p.pathPrefix);
     if (opts.session) qs.set("session", opts.session);
     if (opts.agent) qs.set("agent", opts.agent);
+    const changes = openChanges(p.key, opts.showChanges);
+    if (changes) qs.set("changesSince", changes.since);
     const core = (await client.get(`/core?${qs}`)) as Core;
     const items = core.items ?? [];
     const practices = items.filter((i) => i.tags?.includes("practice"));
@@ -70,6 +81,9 @@ export async function sessionStart(
       key: p.key,
       name: p.name,
       count: items.length,
+      ...(changes
+        ? { changes: { ...changes.pending, value: core.changes } }
+        : {}),
     };
   } catch {
     return null;
@@ -117,6 +131,53 @@ export function sessionStartNotice(
 export const promptCount = (context: string) =>
   context.split("\n").filter((l) => l.startsWith("- ")).length;
 
+/** What a prompt's search found: the text to inject, and the changes the server sent. */
+export interface PromptSearch {
+  context: string | null;
+  changes?: PendingChanges;
+}
+
+/**
+ * Memories relevant to one prompt, and the change notices that came with them.
+ * Null when the API is unreachable. Run on every prompt, so it keeps the result short.
+ */
+export async function promptSearch(
+  client: ApiClient,
+  cwd: string,
+  prompt: string,
+  opts: ServeOptions & { limit?: number } = {},
+): Promise<PromptSearch | null> {
+  try {
+    const query = prompt.trim().slice(0, 2000);
+    if (!query) return null;
+    const p = resolveProject(cwd);
+    const changes = openChanges(p.key, opts.showChanges);
+    const r = (await client.post("/search", {
+      query,
+      project: p.key,
+      limit: opts.limit ?? 5,
+      strict: true,
+      source: "prompt",
+      ...(p.pathPrefix ? { path: p.pathPrefix } : {}),
+      ...(opts.session ? { session: opts.session } : {}),
+      ...(opts.agent ? { agent: opts.agent } : {}),
+      ...(changes ? { changesSince: changes.since } : {}),
+    })) as { results?: { content: string }[]; changes?: unknown };
+    const context = r.results?.length
+      ? [
+          "Memories from Impression that match this prompt:",
+          ...r.results.map((m) => `- ${m.content}`),
+        ].join("\n")
+      : null;
+    return {
+      context,
+      ...(changes ? { changes: { ...changes.pending, value: r.changes } } : {}),
+    };
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Memories relevant to one prompt, or null when none match or the API is
  * unreachable. Run on every prompt, so it keeps the result short.
@@ -127,26 +188,5 @@ export async function promptContext(
   prompt: string,
   opts: ServeOptions & { limit?: number } = {},
 ): Promise<string | null> {
-  try {
-    const query = prompt.trim().slice(0, 2000);
-    if (!query) return null;
-    const p = resolveProject(cwd);
-    const r = (await client.post("/search", {
-      query,
-      project: p.key,
-      limit: opts.limit ?? 5,
-      strict: true,
-      source: "prompt",
-      ...(p.pathPrefix ? { path: p.pathPrefix } : {}),
-      ...(opts.session ? { session: opts.session } : {}),
-      ...(opts.agent ? { agent: opts.agent } : {}),
-    })) as { results?: { content: string }[] };
-    if (!r.results?.length) return null;
-    return [
-      "Memories from Impression that match this prompt:",
-      ...r.results.map((m) => `- ${m.content}`),
-    ].join("\n");
-  } catch {
-    return null;
-  }
+  return (await promptSearch(client, cwd, prompt, opts))?.context ?? null;
 }

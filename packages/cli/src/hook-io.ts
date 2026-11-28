@@ -133,6 +133,11 @@ export function formatContext(
   }
 }
 
+/** Agents that show a hook's `systemMessage` to the person: Claude Code and Codex. */
+export function showsNotice(agent: Agent): boolean {
+  return agent === "claude" || agent === "codex";
+}
+
 /**
  * Session-start output: the context for the agent, plus a notice for the person in
  * agents that show one (Claude Code and Codex read `systemMessage`). Null when
@@ -143,8 +148,7 @@ export function formatSessionStart(
   context: string | null,
   notice: string | null,
 ): string | null {
-  const shows = agent === "claude" || agent === "codex";
-  if (shows && notice) {
+  if (showsNotice(agent) && notice) {
     return JSON.stringify({
       systemMessage: notice,
       ...(context
@@ -162,17 +166,22 @@ export function formatSessionStart(
 
 /**
  * Prompt output: the matching memories for the agent, plus a line for the person
- * in agents that show one, so they see when Impression helped.
+ * in agents that show one, so they see when Impression helped. Null when there is
+ * nothing to say.
  */
 export function formatPrompt(
   agent: Agent,
-  context: string,
-  notice: string,
-): string {
-  const out = formatContext(agent, "UserPromptSubmit", context);
-  return agent === "claude" || agent === "codex"
-    ? JSON.stringify({ systemMessage: notice, ...JSON.parse(out) })
-    : out;
+  context: string | null,
+  notice: string | null,
+): string | null {
+  const out = context
+    ? formatContext(agent, "UserPromptSubmit", context)
+    : null;
+  if (!showsNotice(agent) || !notice) return out;
+  return JSON.stringify({
+    systemMessage: notice,
+    ...(out ? JSON.parse(out) : {}),
+  });
 }
 
 /** The name sessions are stored under. */

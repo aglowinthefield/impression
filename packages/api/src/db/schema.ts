@@ -164,6 +164,8 @@ export const memoryEvents = pgTable(
   (t) => [
     index("memory_events_memory_idx").on(t.memoryId, t.createdAt),
     index("memory_events_created_idx").on(t.createdAt),
+    // A person's changes since a cursor, for the change notices on search and session start.
+    index("memory_events_principal_idx").on(t.principal, t.createdAt, t.id),
   ],
 );
 

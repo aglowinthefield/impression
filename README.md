@@ -206,6 +206,8 @@ Ids are the 8-character prefixes that `list` and `search` print.
 
 Set `"sendInstructions": true` in the saved config (or `IMPRESSION_SEND_INSTRUCTIONS=1`) to send your AGENTS.md and CLAUDE.md files (project and global) with each extraction, so it skips rules those files already state. Off by default. The text is scrubbed, cut to a cap, and not stored.
 
+When Impression saves, updates or retires one of your memories (after a session ends, or when the files a memory depends on change), your agent tells you at its next session start or prompt in that repo, one line per change: `Impression saved: …`, `Impression updated: … (was: …)`, `Impression retired: …`. The lines are for you, not the model, and each shows once per machine. Set `"showChanges": false` in the saved config (or `IMPRESSION_SHOW_CHANGES=0`) to turn them off. On by default.
+
 ## Backfill
 
 New sessions teach Impression as they end; `impression backfill` teaches it from the sessions you ran before you installed it. Run it in a repo:
