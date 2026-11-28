@@ -1,5 +1,5 @@
-import { eq } from "drizzle-orm";
-import { afterAll, beforeAll, expect, test } from "vitest";
+import { eq, sql } from "drizzle-orm";
+import { afterAll, beforeAll, expect, test, vi } from "vitest";
 import { createApp } from "./app.js";
 import { createToken } from "./auth.js";
 import { sessions } from "./db/schema.js";
@@ -88,6 +88,43 @@ test("the same chunk sent twice is stored once", async () => {
   expect(await again.json()).toMatchObject({ id: a.id, duplicate: true });
   // Someone else's identical chunk is their own session.
   expect((await call(bob, "POST", "", body)).status).toBe(201);
+});
+
+test("the same chunk sent twice at once is stored once", async () => {
+  const body = {
+    project,
+    transcript: "user: at once\n\nassistant: still once",
+  };
+  // Hold inserts into sessions until both uploads have done their lookup, so
+  // without a lock around lookup and insert both would find nothing and insert.
+  let release!: () => void;
+  const released = new Promise<void>((r) => (release = r));
+  let locked!: () => void;
+  const isLocked = new Promise<void>((r) => (locked = r));
+  const holder = t.db.transaction(async (tx) => {
+    await tx.execute(sql`LOCK TABLE sessions IN SHARE MODE`);
+    locked();
+    await released;
+  });
+  await isLocked;
+  const uploads = [0, 1].map(() => call(alice, "POST", "", body));
+  await vi.waitFor(async () => {
+    const [r] = await t.db.execute<{ n: string }>(
+      sql`SELECT count(*) AS n FROM pg_locks
+        WHERE NOT granted
+          AND database = (SELECT oid FROM pg_database WHERE datname = current_database())`,
+    );
+    expect(Number(r?.n)).toBe(2);
+  });
+  release();
+  await holder;
+  const res = await Promise.all(uploads);
+  expect(res.map((r) => r.status).sort()).toEqual([200, 201]);
+  const rows = await t.db
+    .select()
+    .from(sessions)
+    .where(eq(sessions.transcript, body.transcript));
+  expect(rows).toHaveLength(1);
 });
 
 test("stores the agent's session id, and drops a malformed one", async () => {
