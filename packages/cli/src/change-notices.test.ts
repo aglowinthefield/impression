@@ -11,7 +11,7 @@ import type { ApiClient } from "@impression/shared";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type { ChangeItem } from "./changes.js";
 import { cursorPath } from "./changes.js";
-import { promptOutput, sessionStartOutput } from "./hook-run.js";
+import { promptHook, promptOutput, sessionStartOutput } from "./hook-run.js";
 
 const KEY = "github.com/acme/notices";
 
@@ -226,6 +226,38 @@ describe("Claude Code and Codex hooks", () => {
     );
   });
 
+  test("reading stdin and the search share one 2-second budget from the hook's start", async () => {
+    await prompt();
+    server.save("Use pnpm");
+    vi.useFakeTimers({ toFake: ["setTimeout", "Date"] });
+    const stdin = gate();
+    const read = vi.fn<(ms: number) => Promise<string>>(async () => {
+      await stdin.promise;
+      return JSON.stringify({ cwd, prompt: "how do we deploy this service" });
+    });
+    const release = server.hold();
+    let done = false;
+    const late = promptHook("claude", read, server.client(), on).then((o) => {
+      done = true;
+      return o;
+    });
+    expect(read).toHaveBeenCalledWith(2000);
+    // Stdin takes 1.5 s; the search then has the 0.5 s left, not 2 s more.
+    vi.advanceTimersByTime(1500);
+    stdin.open();
+    await server.arrived(2);
+    vi.advanceTimersByTime(499);
+    await Promise.resolve();
+    expect(done).toBe(false);
+    vi.advanceTimersByTime(1);
+    expect(await late).toBeNull();
+    release();
+    vi.useRealTimers();
+    expect(parse(await prompt())?.systemMessage).toBe(
+      "Impression saved: Use pnpm",
+    );
+  });
+
   test("a failed request shows nothing, and its change shows next time", async () => {
     await prompt();
     server.save("Use pnpm");
@@ -329,6 +361,19 @@ describe("pi extension", () => {
     await b.start();
     await b.prompt();
     expect(b.shown()).toEqual([]);
+  });
+
+  test("session start with no memories says everything in one notify, change lines included", async () => {
+    const first = await session();
+    await first.start();
+    server.save("Use pnpm");
+    const a = await session();
+    await a.start();
+    // pi replaces a notice still waiting to render with the next, so one call per moment.
+    expect(a.notify).toHaveBeenCalledTimes(1);
+    const [text] = a.notify.mock.calls[0] ?? [];
+    expect(text).toContain("Impression saved: Use pnpm");
+    expect(text?.split("\n").length).toBeGreaterThan(1);
   });
 
   test("a short prompt makes no request; its change waits for the next one", async () => {

@@ -5,6 +5,7 @@ import { createToken } from "./auth.js";
 import { memoryEvents, projects, sessions, users } from "./db/schema.js";
 import { type EventActor, type EventKind, logEvent } from "./events.js";
 import type { RepoAccess } from "./repo-access.js";
+import { MORE_CAP } from "./changes.js";
 import { createTestDb } from "./test-db.js";
 import { fakeProviders } from "./test-providers.js";
 
@@ -99,11 +100,12 @@ const person = async () => {
   return { name, tok: await createToken(t.db, name) };
 };
 
-const session = async (owner: string, source: "hook" | "backfill") => {
-  const [p] = await t.db
-    .select()
-    .from(projects)
-    .where(eq(projects.key, project.key));
+const session = async (
+  owner: string,
+  source: "hook" | "backfill",
+  key = project.key,
+) => {
+  const [p] = await t.db.select().from(projects).where(eq(projects.key, key));
   const [s] = await t.db
     .insert(sessions)
     .values({
@@ -197,12 +199,15 @@ describe("changesSince on session start and search", () => {
       files: ["src/index.ts"],
     });
     const rewritten = await add(tok, "The API reads PORT");
+    // The replacement as stored, after scrubbing; the event keeps the model's raw text.
+    const replacement = await add(tok, "The API reads PORT, default 8080");
     await event(rewritten, "rewritten", "check", name, {
       commitSha: "abcdef1234567",
       files: ["src/index.ts", "src/config.ts", "README.md"],
       before: "The API reads PORT",
-      after: "The API reads PORT, default 8080",
-      content: "The API reads PORT, default 8080",
+      after: "The API reads PORT, default 8080, token sk-raw",
+      content: "The API reads PORT, default 8080, token sk-raw",
+      replacement,
     });
     const retired = await add(tok, "Auth lives in auth.js");
     await event(retired, "retired", "check", name, {
@@ -292,19 +297,46 @@ describe("changesSince on session start and search", () => {
     expect((await core(me.tok, start))?.items).toEqual([]);
   });
 
-  test("only this repo's memories and the person's practices", async () => {
+  test("only this repo's memories, and practices only in the repo whose session changed them", async () => {
     const { name, tok } = await person();
+    const other = "github.com/acme/other";
     const start = (await core(tok, "now"))?.cursor as string;
+    const otherStart = (await core(tok, "now", other))?.cursor as string;
     const elsewhere = await add(tok, "About another repo", {
-      project: { key: "github.com/acme/other" },
+      project: { key: other },
     });
     await event(elsewhere, "extracted", "extraction", name);
-    const practice = await add(tok, "Open a PR instead of pushing to main", {
-      scope: "user",
-      project: undefined,
-      tags: ["practice"],
+    const practice = (content: string) =>
+      add(tok, content, {
+        scope: "user",
+        project: undefined,
+        tags: ["practice"],
+      });
+    const here = await practice("Open a PR instead of pushing to main");
+    await event(
+      here,
+      "extracted",
+      "extraction",
+      name,
+      {},
+      await session(name, "hook"),
+    );
+    const there = await practice("Squash before merging");
+    await event(
+      there,
+      "extracted",
+      "extraction",
+      name,
+      {},
+      await session(name, "hook", other),
+    );
+    const nowhere = await practice("Write the test first");
+    await event(nowhere, "extracted", "extraction", name);
+    // The staleness check records no repo, so a practice's check events stay out.
+    await event(here, "retired", "check", name, {
+      commitSha: "abcdef1234567",
+      files: ["src/a.ts"],
     });
-    await event(practice, "extracted", "extraction", name);
     const plain = await add(tok, "A user memory that isn't a practice", {
       scope: "user",
       project: undefined,
@@ -313,6 +345,35 @@ describe("changesSince on session start and search", () => {
     expect((await core(tok, start))?.items).toEqual([
       { kind: "saved", content: "Open a PR instead of pushing to main" },
     ]);
+    expect((await core(tok, otherStart, other))?.items).toEqual([
+      { kind: "saved", content: "About another repo" },
+      { kind: "saved", content: "Squash before merging" },
+    ]);
+  });
+
+  test("a rewrite whose replacement the person can't see, or that is gone, shows nothing", async () => {
+    const { name, tok } = await person();
+    const other = await person();
+    const start = (await core(tok, "now"))?.cursor as string;
+    const old = await add(tok, "The API reads PORT");
+    const hidden = await add(other.tok, "Someone else's private memory");
+    await event(old, "rewritten", "check", name, {
+      before: "The API reads PORT",
+      after: "x",
+      replacement: hidden,
+    });
+    const gone = await add(tok, "The API listens on 3000");
+    await event(gone, "rewritten", "check", name, {
+      before: "The API listens on 3000",
+      after: "y",
+      replacement: "00000000-0000-0000-0000-000000000001",
+    });
+    await event(gone, "rewritten", "check", name, { before: "z", after: "y" });
+    expect(await core(tok, start)).toEqual({
+      items: [],
+      more: 0,
+      cursor: start,
+    });
   });
 
   test("a memory the person can no longer see shows nothing, nor replaced text they can't see", async () => {
@@ -371,5 +432,82 @@ describe("changesSince on session start and search", () => {
       more: 0,
       cursor: r?.cursor,
     });
+  });
+
+  test(`"more" counts at most ${MORE_CAP}, and the cursor still skips past all of them`, async () => {
+    const { name, tok } = await person();
+    const start = (await core(tok, "now"))?.cursor as string;
+    const total = 3 + MORE_CAP + 2;
+    const ids = await Promise.all(
+      Array.from({ length: total }, (_, i) => add(tok, `Memory ${i}`)),
+    );
+    for (const id of ids) await event(id, "extracted", "extraction", name);
+    const r = await core(tok, start);
+    expect(r?.items).toHaveLength(3);
+    expect(r?.more).toBe(MORE_CAP);
+    expect(await core(tok, r?.cursor)).toEqual({
+      items: [],
+      more: 0,
+      cursor: r?.cursor,
+    });
+  });
+
+  test("a slow changes query doesn't hold up the memories: the response goes without it", async () => {
+    const { name, tok } = await person();
+    const start = (await core(tok, "now"))?.cursor as string;
+    const id = await add(tok, "Deploys go through CI");
+    await event(id, "extracted", "extraction", name);
+    // Another connection holds memory_events, so the changes query can't finish.
+    let release!: () => void;
+    const released = new Promise<void>((r) => {
+      release = r;
+    });
+    let locked!: () => void;
+    const isLocked = new Promise<void>((r) => {
+      locked = r;
+    });
+    const holder = t.sql.begin(async (tx) => {
+      await tx`LOCK TABLE memory_events IN ACCESS EXCLUSIVE MODE`;
+      locked();
+      await released;
+    });
+    await isLocked;
+    // Both answers come back while the lock is still held: they never waited on it.
+    try {
+      const res = await call(tok, "POST", "/search", {
+        query: "Deploys go through CI",
+        project: project.key,
+        source: "prompt",
+        changesSince: start,
+      });
+      const body = (await res.json()) as {
+        results: { content: string }[];
+        changes?: unknown;
+      };
+      expect(body.results.map((m) => m.content)).toContain(
+        "Deploys go through CI",
+      );
+      expect(body.changes).toBeUndefined();
+      const res2 = await call(
+        tok,
+        "GET",
+        `/core?${new URLSearchParams({ project: project.key, changesSince: start })}`,
+      );
+      const core2 = (await res2.json()) as {
+        items: { content: string }[];
+        changes?: unknown;
+      };
+      expect(core2.items.map((m) => m.content)).toContain(
+        "Deploys go through CI",
+      );
+      expect(core2.changes).toBeUndefined();
+    } finally {
+      release();
+      await holder;
+    }
+    // Once the table is free the change is still there to show.
+    expect((await core(tok, start))?.items).toEqual([
+      { kind: "saved", content: "Deploys go through CI" },
+    ]);
   });
 });

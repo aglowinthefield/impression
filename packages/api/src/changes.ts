@@ -1,13 +1,22 @@
 import { and, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
 import { type Access, memoryVisible } from "./access.js";
-import type { Db } from "./db/client.js";
+import type { Db, Queryer } from "./db/client.js";
 import { memories } from "./db/schema.js";
 import { PASS_BY } from "./events.js";
 import { PRACTICE_TAG } from "./extract.js";
 
 /** Lines a notice shows; the rest are counted in `more`. */
 export const CHANGES_SHOWN = 3;
+
+/** `more` counts at most this many, so the query reads a bounded number of rows. */
+export const MORE_CAP = 100;
+
+/**
+ * How long a response waits for its changes. Past this, or on an error, it goes
+ * without them, so a slow changes query never holds up the memories.
+ */
+export const CHANGES_TIMEOUT_MS = 300;
 
 /** Stands in for an event id in a cursor taken from the clock, when the person has no events yet. */
 const NO_EVENT = "00000000-0000-0000-0000-000000000000";
@@ -49,7 +58,7 @@ export interface ChangeItem {
 
 export interface Changes {
   items: ChangeItem[];
-  /** Changes after `items` that the notice only counts. */
+  /** Changes after `items` that the notice only counts, at most MORE_CAP (MORE_CAP means that many or more). */
   more: number;
   /** The newest change counted, so the client shows none of them again. */
   cursor: string;
@@ -61,9 +70,8 @@ interface Row extends Record<string, unknown> {
   kind: string;
   detail: Record<string, unknown>;
   content: string;
-  total: number | string;
-  last_at: string;
-  last_id: string;
+  /** For a rewrite, the replacement memory's stored text. */
+  replacement: string | null;
 }
 
 /** Microsecond-precise text, so a cursor never skips or repeats an event. */
@@ -82,7 +90,7 @@ const str = (v: unknown) => (typeof v === "string" ? v : undefined);
  * project or the caller's practices that they can still see.
  */
 export async function changesFor(
-  db: Db,
+  db: Queryer,
   access: Access,
   principal: string,
   projectId: string | null,
@@ -104,18 +112,20 @@ export async function changesFor(
   if (!after) return { items: [], more: 0, cursor: since };
 
   const visible = await memoryVisible(db, access, principal, "m");
+  const replacementVisible = await memoryVisible(db, access, principal, "r");
   const practice = sql`(m.scope = 'user' AND m.owner = ${principal} AND ${PRACTICE_TAG} = ANY(m.tags))`;
+  // A practice belongs to no repo, and each repo keeps its own cursor, so its change
+  // shows only in the repo of the session that made it. The staleness check records
+  // no repo, so a practice's check events stay out.
   const inScope = projectId
-    ? sql`(m.project_id = ${projectId} OR ${practice})`
-    : practice;
-  const rows = (await db.execute<Row>(sql`
-    SELECT e.id, ${atText("e.created_at")} AS at, e.kind, e.detail, m.content,
-      count(*) OVER () AS total,
-      first_value(${atText("e.created_at")}) OVER newest AS last_at,
-      first_value(e.id) OVER newest AS last_id
+    ? sql`(m.project_id = ${projectId} OR (${practice} AND e.actor = 'extraction' AND s.project_id = ${projectId}))`
+    : sql`false`;
+  const from = sql`
     FROM memory_events e
     JOIN memories m ON m.id = e.memory_id
     LEFT JOIN sessions s ON s.id = e.session_id
+    LEFT JOIN memories r ON e.kind = 'rewritten' AND r.id = (CASE
+      WHEN e.detail->>'replacement' ~* ${UUID.source} THEN (e.detail->>'replacement')::uuid END)
     WHERE e.principal = ${principal}
       AND (e.created_at, e.id) > (${after.at}::timestamptz, ${after.id}::uuid)
       AND ((e.actor = 'extraction' AND e.kind IN ('extracted', 'merged', 'superseded')
@@ -125,14 +135,28 @@ export async function changesFor(
       AND s.source IS DISTINCT FROM 'backfill'
       AND ${inScope}
       AND ${visible}
-    WINDOW newest AS (ORDER BY e.created_at DESC, e.id DESC)
+      AND (e.kind <> 'rewritten' OR (r.id IS NOT NULL AND ${replacementVisible}))`;
+  const rows = (await db.execute<Row>(sql`
+    SELECT e.id, ${atText("e.created_at")} AS at, e.kind, e.detail, m.content,
+      r.content AS replacement
+    ${from}
     ORDER BY e.created_at, e.id
-    LIMIT ${CHANGES_SHOWN}`)) as Row[];
-  const first = rows[0];
-  if (!first) return { items: [], more: 0, cursor: since };
+    LIMIT ${CHANGES_SHOWN + MORE_CAP}`)) as Row[];
+  const last = rows.at(-1);
+  if (!last) return { items: [], more: 0, cursor: since };
+  // At the cap there may be more; the cursor skips past all of them, as `more` says.
+  let cursor = `${last.at}|${last.id}`;
+  if (rows.length === CHANGES_SHOWN + MORE_CAP) {
+    const [newest] = await db.execute<{ at: string; id: string }>(sql`
+      SELECT ${atText("e.created_at")} AS at, e.id
+      ${from}
+      ORDER BY e.created_at DESC, e.id DESC LIMIT 1`);
+    if (newest) cursor = `${newest.at}|${newest.id}`;
+  }
+  const shown = rows.slice(0, CHANGES_SHOWN);
 
   // Text a superseded memory replaced is shown only when the caller can still see it.
-  const replacedIds = rows.flatMap((r) =>
+  const replacedIds = shown.flatMap((r) =>
     r.kind === "superseded" ? replacedOf(r).map((x) => x.id) : [],
   );
   const seen = new Set<string>();
@@ -149,7 +173,7 @@ export async function changesFor(
     for (const r of ok) seen.add(r.id);
   }
 
-  const items = rows.map((r): ChangeItem => {
+  const items = shown.map((r): ChangeItem => {
     const d = r.detail ?? {};
     const files = Array.isArray(d.files)
       ? d.files.filter((f): f is string => typeof f === "string")
@@ -180,7 +204,8 @@ export async function changesFor(
       case "rewritten":
         return {
           kind: "updated",
-          content: str(d.after) ?? str(d.content) ?? r.content,
+          // The text the replacement was stored with, not the model's raw answer.
+          content: r.replacement ?? r.content,
           previous: str(d.before) ?? r.content,
           ...where,
         };
@@ -188,11 +213,7 @@ export async function changesFor(
         return { kind: "retired", content: r.content, ...where };
     }
   });
-  return {
-    items,
-    more: Math.max(0, Number(first.total) - items.length),
-    cursor: `${first.last_at}|${first.last_id}`,
-  };
+  return { items, more: rows.length - items.length, cursor };
 }
 
 function replacedOf(r: Row): { id: string; content: string }[] {
@@ -207,8 +228,9 @@ function replacedOf(r: Row): { id: string; content: string }[] {
 
 /**
  * The `changes` field for a response, or nothing when the client sent no cursor
- * (the notices are off there) or the query failed. A failure here never fails the
- * search or session start it rides on.
+ * (the notices are off there), the query failed, or it took longer than
+ * `timeoutMs`. A statement timeout cuts the query off in the database too. A
+ * failure here never fails or delays the search or session start it rides on.
  */
 export async function changesField(
   db: Db,
@@ -216,17 +238,32 @@ export async function changesField(
   principal: string,
   projectId: string | null,
   since: string | undefined,
+  timeoutMs = CHANGES_TIMEOUT_MS,
 ): Promise<{ changes?: Changes }> {
   if (!since) return {};
-  try {
-    return {
-      changes: await changesFor(db, access, principal, projectId, since),
-    };
-  } catch (err) {
+  const failed = (err: unknown) => {
     console.error(
       "change notices failed:",
       err instanceof Error ? err.message : err,
     );
-    return {};
+    return null;
+  };
+  const query = db
+    .transaction(async (tx) => {
+      await tx.execute(
+        sql.raw(`SET LOCAL statement_timeout = ${Math.ceil(timeoutMs)}`),
+      );
+      return changesFor(tx, access, principal, projectId, since);
+    })
+    .catch(failed);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<null>((resolve) => {
+    timer = setTimeout(() => resolve(failed("timed out")), timeoutMs);
+  });
+  try {
+    const changes = await Promise.race([query, late]);
+    return changes ? { changes } : {};
+  } finally {
+    clearTimeout(timer);
   }
 }

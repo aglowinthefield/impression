@@ -48,10 +48,17 @@ export interface PendingChanges {
 /** Memory text in a line is cut to this many characters. */
 export const LINE_TEXT = 100;
 
+/** The server counts `more` up to this; at it, the line says "99+". */
+const MORE_CAP = 100;
+
 /** A lock older than this was left by a hook that died; it is cleared. */
 const STALE_LOCK_MS = 10_000;
 
 const CURSOR = /^\d{4}-\d{2}-\d{2}T[0-9:.]+Z\|[0-9a-f-]{36}$/i;
+
+/** The folder holding every repo's cursor file on this machine. */
+const cursorDir = (env: NodeJS.ProcessEnv) =>
+  join(dirname(configPath(env)), "changes");
 
 /** The cursor file for a project key: one per repo, shared by its clones and worktrees. */
 export function cursorPath(
@@ -59,7 +66,7 @@ export function cursorPath(
   env: NodeJS.ProcessEnv = process.env,
 ): string {
   const hash = createHash("sha256").update(key).digest("hex").slice(0, 16);
-  return join(dirname(configPath(env)), "changes", hash);
+  return join(cursorDir(env), hash);
 }
 
 function readText(file: string): string | null {
@@ -71,8 +78,9 @@ function readText(file: string): string | null {
 }
 
 /**
- * The `changesSince` to send, or undefined to send none. With `show` false the
- * repo's cursor is deleted, so turning the notices back on starts from then. With
+ * The `changesSince` to send, or undefined to send none. With `show` false every
+ * repo's cursor is deleted, so turning the notices back on starts from then in
+ * each repo, not only the one the hook ran in. With
  * `show` undefined (an agent that can't show the lines) nothing is touched.
  * Never throws.
  */
@@ -83,7 +91,8 @@ export function openChanges(
 ): { since: string; pending: PendingChanges } | undefined {
   try {
     const file = cursorPath(key, env);
-    if (show === false) rmSync(file, { force: true });
+    if (show === false)
+      rmSync(cursorDir(env), { recursive: true, force: true });
     if (!show) return undefined;
     const read = readText(file);
     const since = read && CURSOR.test(read.trim()) ? read.trim() : "now";
@@ -162,7 +171,7 @@ export function parseChanges(v: unknown): Changes | null {
   return { items, more, cursor: c.cursor };
 }
 
-/** One line of memory text, cut to LINE_TEXT characters. */
+/** One line of text (memory text or a file name): whitespace runs, newlines too, become one space, then it is cut to LINE_TEXT characters. */
 export function cut(text: string): string {
   const flat = text.replace(/\s+/g, " ").trim();
   return flat.length > LINE_TEXT ? `${flat.slice(0, LINE_TEXT - 1)}…` : flat;
@@ -172,7 +181,8 @@ export function cut(text: string): string {
 function changedIn(i: ChangeItem): string | null {
   if (!i.file) return null;
   const others = (i.files ?? 1) - 1;
-  const files = others > 0 ? `${i.file} and ${others} more` : i.file;
+  const file = cut(i.file);
+  const files = others > 0 ? `${file} and ${others} more` : file;
   return i.commit
     ? `${files} changed in ${i.commit.slice(0, 7)}`
     : `${files} changed`;
@@ -192,7 +202,10 @@ export function changeLines(c: Changes): string[] {
     return `Impression updated: ${cut(i.content)}${notes.length ? ` (${notes.join("; ")})` : ""}`;
   });
   const more = c.more + Math.max(0, c.items.length - 3);
-  if (more > 0) lines.push(`…and ${more} more: impression dashboard`);
+  if (more > 0)
+    lines.push(
+      `…and ${more >= MORE_CAP ? `${MORE_CAP - 1}+` : more} more: impression dashboard`,
+    );
   return lines;
 }
 

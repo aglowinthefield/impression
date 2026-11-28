@@ -86,6 +86,50 @@ describe("changeLines", () => {
     expect(cut("two\nlines")).toBe("two lines");
     expect(lines[3]).toBe("…and 4 more: impression dashboard");
   });
+
+  test("text with newlines stays on one line: memory, previous text and file name", () => {
+    const lines = changeLines({
+      items: [
+        {
+          kind: "updated",
+          content: "Deploy\n\nfrom CI",
+          previous: "Deploy\r\n  by hand",
+          file: "src/odd\nname.ts",
+          files: 1,
+          commit: "abcdef1234567",
+        },
+        {
+          kind: "retired",
+          content: "Old\tway",
+          file: `${"d/".repeat(60)}\nx.ts`,
+        },
+      ],
+      more: 0,
+      cursor: C1,
+    });
+    expect(lines).toHaveLength(2);
+    for (const l of lines) expect(l).not.toMatch(/[\n\r\t]/);
+    expect(lines[0]).toBe(
+      "Impression updated: Deploy from CI (was: Deploy by hand; src/odd name.ts changed in abcdef1)",
+    );
+    expect(lines[1]).toBe(
+      `Impression retired: Old way (${"d/".repeat(49)}d… changed)`,
+    );
+  });
+
+  test("past the server's count cap the line says 99+", () => {
+    const items = [
+      { kind: "saved" as const, content: "a" },
+      { kind: "saved" as const, content: "b" },
+      { kind: "saved" as const, content: "c" },
+    ];
+    expect(changeLines({ items, more: 99, cursor: C1 })[3]).toBe(
+      "…and 99 more: impression dashboard",
+    );
+    expect(changeLines({ items, more: 100, cursor: C1 })[3]).toBe(
+      "…and 99+ more: impression dashboard",
+    );
+  });
 });
 
 describe("the cursor file", () => {
@@ -100,6 +144,17 @@ describe("the cursor file", () => {
     expect(existsSync(cursorPath("github.com/a/b", e))).toBe(true);
     expect(openChanges("github.com/a/b", false, e)).toBeUndefined();
     expect(existsSync(cursorPath("github.com/a/b", e))).toBe(false);
+  });
+
+  test("turning the notices off deletes every repo's cursor, not only this one's", () => {
+    const e = env();
+    moveCursor("github.com/a/here", null, C1, e);
+    moveCursor("github.com/a/elsewhere", null, C1, e);
+    expect(openChanges("github.com/a/here", false, e)).toBeUndefined();
+    expect(existsSync(cursorPath("github.com/a/here", e))).toBe(false);
+    expect(existsSync(cursorPath("github.com/a/elsewhere", e))).toBe(false);
+    // Back on, the other repo starts from now too.
+    expect(openChanges("github.com/a/elsewhere", true, e)?.since).toBe("now");
   });
 
   test("a garbled file starts over from now", () => {

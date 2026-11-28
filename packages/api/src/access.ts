@@ -100,7 +100,7 @@ export async function upsertProject(
  * memories in projects you can see. `alias` is the memories table's name in the query.
  */
 export async function memoryVisible(
-  db: Db,
+  db: Queryer,
   a: Access,
   me: string,
   alias = "memories",

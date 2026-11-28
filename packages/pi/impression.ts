@@ -196,16 +196,31 @@ export default function (pi: ExtensionAPI, deps: Deps = { loadCli }) {
       return undefined;
     }
   };
-  /** Shows the person what Impression changed, never the model. Moves the cursor first. */
-  const notifyChanges = (
-    ctx: { hasUI: boolean; ui: { notify(text: string, type?: string): void } },
-    pending: unknown,
-  ) => {
-    if (!ctx.hasUI || !pending || !lib?.cli.acceptChanges) return;
+  /**
+   * The lines saying what Impression changed, for the person and never the model.
+   * Moves the cursor, so call it only when the lines will be shown.
+   */
+  const changeLines = (ctx: { hasUI: boolean }, pending: unknown): string[] => {
+    if (!ctx.hasUI || !pending || !lib?.cli.acceptChanges) return [];
     try {
-      const lines: string[] = lib.cli.acceptChanges(pending);
-      if (lines.length) ctx.ui.notify(lines.join("\n"), "info");
-    } catch {}
+      return lib.cli.acceptChanges(pending);
+    } catch {
+      return [];
+    }
+  };
+  /**
+   * One notify for everything a moment has to say: pi replaces a notice still
+   * waiting to render with the next one, so a second call would hide the first.
+   */
+  const notifyAll = (
+    ctx: { hasUI: boolean; ui: { notify(text: string, type?: string): void } },
+    notices: { text: string; warn?: boolean }[],
+  ) => {
+    if (!ctx.hasUI || !notices.length) return;
+    ctx.ui.notify(
+      notices.map((n) => n.text).join("\n"),
+      notices.some((n) => n.warn) ? "warning" : "info",
+    );
   };
 
   /** pi's id for the session, logged with the memories it is served. */
@@ -279,12 +294,14 @@ export default function (pi: ExtensionAPI, deps: Deps = { loadCli }) {
     if (ctx.hasUI) ctx.ui.setStatus?.("impression", undefined);
     sent = ctx.sessionManager.getEntries().length;
     const cli = await deps.loadCli();
+    // Everything session start has for the person goes out in one notify, at the end.
+    const notices: { text: string; warn?: boolean }[] = [];
     // After an update, show what changed, once. Checked only with a UI, so a print-mode
     // run doesn't use up the notice. pi (1.5+) already shows the package's CHANGELOG.md
     // under "Extension Updates", so only omp (on Bun) needs this one.
     if (ctx.hasUI && process.versions.bun) {
       const note = cli?.upgradeNotice?.(cli.VERSION);
-      if (note) ctx.ui.notify(note, "info");
+      if (note) notices.push({ text: note });
     }
     lib = connect(cli);
     // The staleness check runs in a detached CLI process, at most once an hour per project.
@@ -300,31 +317,35 @@ export default function (pi: ExtensionAPI, deps: Deps = { loadCli }) {
     if (!lib) {
       context = "";
       // Installed but nobody signed in: say so, or it looks like it works.
-      if (ctx.hasUI && cli?.NOT_SIGNED_IN)
-        ctx.ui.notify(cli.NOT_SIGNED_IN, "warning");
+      if (cli?.NOT_SIGNED_IN)
+        notices.push({ text: cli.NOT_SIGNED_IN, warn: true });
+      notifyAll(ctx, notices);
       return;
     }
     // Older bundles have only sessionStartContext.
     if (!lib.cli.sessionStart) {
       context =
         (await lib.cli.sessionStartContext(lib.client, ctx.cwd, opts)) ?? "";
+      notifyAll(ctx, notices);
       return;
     }
     const start = await lib.cli.sessionStart(lib.client, ctx.cwd, opts);
-    notifyChanges(ctx, start?.changes);
     context = start?.context ?? "";
     given = start?.count ?? 0;
     if (given > 0) {
       // Memories went in: a footer count, updated as prompts find more.
       showGiven(ctx);
-      return;
+    } else {
+      // Nothing yet: one line saying this repo can't be saved, or memories are on their way.
+      const notice = ctx.hasUI
+        ? lib.cli.sessionStartNotice(start, lib.cli.loadConfig().url)
+        : null;
+      if (notice)
+        notices.push({ text: notice, warn: start?.reachable === false });
     }
-    // Nothing yet: one line saying this repo can't be saved, or memories are on their way.
-    const notice = ctx.hasUI
-      ? lib.cli.sessionStartNotice(start, lib.cli.loadConfig().url)
-      : null;
-    if (notice)
-      ctx.ui.notify(notice, start?.reachable === false ? "warning" : "info");
+    for (const line of changeLines(ctx, start?.changes))
+      notices.push({ text: line });
+    notifyAll(ctx, notices);
   });
 
   pi.on("before_agent_start", async (event, ctx) => {
@@ -362,7 +383,10 @@ export default function (pi: ExtensionAPI, deps: Deps = { loadCli }) {
           ])
         : null;
     // A late answer shows nothing and leaves the cursor, so its changes show next time.
-    notifyChanges(ctx, result?.changes);
+    notifyAll(
+      ctx,
+      changeLines(ctx, result?.changes).map((text) => ({ text })),
+    );
     const found = (result?.context ?? "")
       .split("\n")
       .filter((l: string) => l.startsWith("- ") && !seen.has(l));

@@ -25,18 +25,19 @@ Request: `POST /search` and the session-start request accept `changesSince`: a c
 
 Response: both add `changes: { items, more, cursor }`:
 - `items`: up to 3, oldest first: `{ kind: "saved" | "updated" | "retired", content, previous?, file?, files?, commit? }`. `file` is the first file the check saw change, `files` how many it saw (`file` included), `commit` the full sha; the client shortens it.
-- `more`: how many more changes after those 3.
-- `cursor`: the newest matching event, the ones counted in `more` included, so the "…and N more" line covers them and they don't show again. For `"now"`, the latest event's cursor (or the request time when there is none).
+- `more`: how many more changes after those 3, counted up to 100 so the query reads at most 103 rows; 100 means 100 or more, and the client prints "…and 99+ more".
+- `cursor`: the newest matching event, the ones counted in `more` included, so the "…and N more" line covers them and they don't show again. Past the count cap, one more query finds the newest. For `"now"`, the latest event's cursor (or the request time when there is none).
+- The changes query runs beside the search or session-start work, in its own transaction with a 300 ms statement timeout and a 300 ms race. When it doesn't finish in time or fails, the response leaves `changes` out; the memories never wait on it longer than that.
 
-Selected events: `principal` is the caller; `actor` is extraction or the check; kinds `extracted`, `merged`, `superseded` from extraction, and `rewritten`, `retired` from the check; not `kept`; not undone; the event's session, when it has one, is not a backfill session; the memory is in the request's project, or is the caller's own practice, and the caller can still see it. `saved` is `extracted`; `updated` is `merged` (previous = detail.before), `superseded` (previous = the replaced memory) or `rewritten` (previous = detail.before, file and commit from detail); `retired` takes file and commit from detail.
+Selected events: `principal` is the caller; `actor` is extraction or the check; kinds `extracted`, `merged`, `superseded` from extraction, and `rewritten`, `retired` from the check; not `kept`; not undone; the event's session, when it has one, is not a backfill session; the memory is in the request's project, or is the caller's own practice, and the caller can still see it. `saved` is `extracted`; `updated` is `merged` (previous = detail.before), `superseded` (previous = the replaced memory) or `rewritten` (content = the stored replacement memory, detail.replacement, which the caller must also be able to see or the change is left out; previous = detail.before; file and commit from detail); `retired` takes file and commit from detail. A practice (user scope, no project) has no repo, so its change is returned only in the repo of the extraction session that made it; the staleness check records no repo, so a practice's check events are left out.
 
 Client:
 - Cursor file: `~/.config/impression/changes/<project hash>`, holding the cursor.
-- Lines: built from `changes` per AC3 and AC5.
+- Lines: built from `changes` per AC3 and AC5. Memory text, previous text and file names have every whitespace run (newlines too) collapsed to one space before the cut to 100 characters, so one change is one line.
 - Claude Code and Codex: the lines go in `systemMessage`, after the existing "found N" line when there is one, for both session start and prompt; never in `additionalContext`.
-- pi: `ctx.ui.notify` with the lines, at session start and before each prompt; never in the injected message.
-- Prompt path: the CLI prompt hook races its request against 2 s, as pi does.
-- Off switch: `"showChanges": false` in the saved config, or `IMPRESSION_SHOW_CHANGES=0`, read the way `sendInstructions` is. Off, the client sends no `changesSince` (the server then runs no query) and deletes the repo's cursor file, so turning it back on starts from `"now"`. The README's configuration section documents it beside `sendInstructions`.
+- pi: `ctx.ui.notify` with the lines, at session start and before each prompt; never in the injected message. One notify per moment: at session start the change lines join any other notice in a single message, since pi replaces a notice still waiting to render with the next one.
+- Prompt path: the CLI prompt hook has one 2-second budget from its start; reading stdin spends from it and the request races what is left, as pi races its 2 s.
+- Off switch: `"showChanges": false` in the saved config, or `IMPRESSION_SHOW_CHANGES=0`, read the way `sendInstructions` is. Off, the client sends no `changesSince` (the server then runs no query) and deletes every repo's cursor file (the whole `changes` folder), so turning it back on starts from `"now"` in each repo. The README's configuration section documents it beside `sendInstructions`.
 
 ## Invariants
 

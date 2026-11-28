@@ -126,6 +126,28 @@ export async function promptOutput(
 }
 
 /**
+ * The prompt hook from its start: reading stdin and the search share one
+ * PROMPT_TIMEOUT_MS budget (agents/I2), so the search gets only what reading left.
+ */
+export async function promptHook(
+  agent: Agent,
+  read: (ms: number) => Promise<string>,
+  client: ApiClient,
+  config: { showChanges?: boolean },
+  budgetMs = PROMPT_TIMEOUT_MS,
+): Promise<string | null> {
+  const deadline = Date.now() + budgetMs;
+  const stdin = await read(budgetMs);
+  return promptOutput(
+    agent,
+    stdin,
+    client,
+    config,
+    Math.max(0, deadline - Date.now()),
+  );
+}
+
+/**
  * `impression hook <sub> --agent <agent>`. A hook without `--agent` was written by an
  * older setup; it does nothing, so it can't run alongside a plugin's hook. Neither does
  * a hook running inside an agent it wasn't written for.
@@ -168,12 +190,7 @@ export async function runHook(
   }
 
   if (sub === "prompt") {
-    const out = await promptOutput(
-      agent,
-      await readStdin(2000),
-      client(),
-      config,
-    );
+    const out = await promptHook(agent, readStdin, client(), config);
     if (out) process.stdout.write(`${out}\n`);
     return;
   }
