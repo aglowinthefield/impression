@@ -589,6 +589,7 @@ async function prepareItems(
         .insert(proposals)
         .values({
           projectId,
+          projectKey: p.target.key,
           sessionId: input.sessionId,
           content: p.content,
           scope: p.practice ? "user" : "project",

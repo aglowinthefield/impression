@@ -166,11 +166,15 @@ export function evalRoutes(db: Db) {
   app.get("/memories", async (c) => {
     const owner = c.get("principal");
     const key = c.req.query("project");
+    // A key with sessions but no memories has no project row; its practices still count.
+    if (key && !canReach(c.get("access"), key)) return c.json({ items: [] });
     const project = key ? await findProject(db, c.get("access"), key) : null;
-    if (key && !project) return c.json({ items: [] });
     const visible = await memoryVisible(db, c.get("access"), owner);
-    const scope = project
-      ? or(eq(memories.projectId, project.id), eq(memories.scope, "user"))
+    const scope = key
+      ? or(
+          project ? eq(memories.projectId, project.id) : undefined,
+          eq(memories.scope, "user"),
+        )
       : undefined;
     const mems = await db
       .select({
@@ -185,7 +189,7 @@ export function evalRoutes(db: Db) {
       .where(
         and(
           eq(evalTurns.owner, owner),
-          project ? eq(evalTurns.projectKey, project.key) : undefined,
+          key ? eq(evalTurns.projectKey, key) : undefined,
         ),
       );
     const stats = new Map<

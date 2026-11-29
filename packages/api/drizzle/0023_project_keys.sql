@@ -12,6 +12,15 @@ ALTER TABLE "sessions" DROP CONSTRAINT "sessions_project_id_projects_id_fk";
 DROP INDEX "eval_turns_project_idx";--> statement-breakpoint
 DROP INDEX "sessions_backfill_piece_idx";--> statement-breakpoint
 ALTER TABLE "proposals" ALTER COLUMN "project_id" DROP NOT NULL;--> statement-breakpoint
+-- A proposal keeps the repo extraction picked, so a retry of one whose project
+-- didn't exist yet files it there rather than guessing from its session.
+ALTER TABLE "proposals" ADD COLUMN "project_key" text;--> statement-breakpoint
+UPDATE "proposals" SET "project_key" = "projects"."key" FROM "projects" WHERE "projects"."id" = "proposals"."project_id";--> statement-breakpoint
+-- A proposal names its project only once the project holds a memory, as new ones
+-- do; its key stays. Otherwise a practice's proposal would keep a project alive.
+UPDATE "proposals" SET "project_id" = NULL
+WHERE "project_id" IS NOT NULL
+  AND NOT EXISTS (SELECT 1 FROM "memories" WHERE "memories"."project_id" = "proposals"."project_id");--> statement-breakpoint
 CREATE INDEX "eval_turns_owner_project_key_idx" ON "eval_turns" USING btree ("owner","project_key");--> statement-breakpoint
 CREATE INDEX "sessions_owner_project_key_idx" ON "sessions" USING btree ("owner","project_key","created_at");--> statement-breakpoint
 CREATE UNIQUE INDEX "sessions_backfill_piece_idx" ON "sessions" USING btree ("owner","project_key","piece_hash") WHERE "sessions"."source" = 'backfill';--> statement-breakpoint

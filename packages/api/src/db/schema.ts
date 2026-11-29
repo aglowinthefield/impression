@@ -224,10 +224,17 @@ export const proposals = pgTable(
   {
     id: uuid().primaryKey().defaultRandom(),
     /**
-     * Where the proposal would be filed. Null for a practice from a session whose
-     * project doesn't exist, since practices follow the person and make no project.
+     * Where the proposal would be filed. Null while that project doesn't exist:
+     * practices follow the person and make none, and a project proposal whose
+     * first write failed hasn't made it yet.
      */
     projectId: uuid().references(() => projects.id, { onDelete: "cascade" }),
+    /**
+     * The repo extraction picked for it, or for a practice the session's. It
+     * outlives a first write that failed before its project existed, so a retry
+     * files it where it was meant.
+     */
+    projectKey: text(),
     sessionId: uuid().references(() => sessions.id, { onDelete: "set null" }),
     content: text().notNull(),
     /** User for practices (they follow the person), project for everything else. */

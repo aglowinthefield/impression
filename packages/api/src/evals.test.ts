@@ -232,3 +232,37 @@ test("a memory injected twice in one turn is listed once", async () => {
   const item = res.items.find((i) => i.prompt === "prompt 7");
   expect(item?.injected.map((i) => i.text)).toEqual(["Dup memory", "Other"]);
 });
+
+test("AC4: practice stats for a key with no project count its turns", async () => {
+  const key = "github.com/acme/practices-only";
+  const practice = "Write the failing test before the fix";
+  const made = await call(alice, "POST", "/memories", {
+    scope: "user",
+    tags: ["practice"],
+    content: practice,
+  });
+  expect(made.status).toBe(201);
+  await call(alice, "POST", "/evals/turns", {
+    turns: [
+      {
+        ...turn(0, [practice]),
+        project: { key },
+        agentSessionId: "practices-only",
+      },
+    ],
+  });
+  const res = (await (
+    await call(
+      alice,
+      "GET",
+      `/evals/memories?project=${encodeURIComponent(key)}`,
+    )
+  ).json()) as {
+    items: { content: string; injected: number }[];
+    turns: number;
+  };
+  expect(res.turns).toBe(1);
+  expect(res.items.find((i) => i.content === practice)).toMatchObject({
+    injected: 1,
+  });
+});

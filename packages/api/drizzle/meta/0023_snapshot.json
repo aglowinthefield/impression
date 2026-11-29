@@ -1461,6 +1461,12 @@
           "primaryKey": false,
           "notNull": false
         },
+        "project_key": {
+          "name": "project_key",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
         "session_id": {
           "name": "session_id",
           "type": "uuid",

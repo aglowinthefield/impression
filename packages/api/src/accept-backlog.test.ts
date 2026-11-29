@@ -76,6 +76,7 @@ test("accepts pending proposals above each owner's floor and drops the rest", as
   ) =>
     t.db.insert(proposals).values({
       projectId,
+      projectKey: "github.com/acme/backlog",
       sessionId,
       content,
       confidence,
@@ -156,6 +157,7 @@ async function backlog(key: string, owner = "carol") {
       .insert(proposals)
       .values({
         projectId,
+        projectKey: key,
         sessionId: session?.id,
         content,
         confidence: 0.9,

@@ -28,6 +28,7 @@ What this domain refuses. Each id is written in full as `memories/I1` elsewhere.
 
 - A new project and its first memory commit together, or neither persists. `planMemory` and extraction's prepare step write no project row; `storeMemory` makes it in the transaction that inserts the memory (`packages/api/src/memories.ts:528`), and a practice moved back into a project makes it in the transaction that moves the memory (`packages/api/src/memories.ts:868`).
 - An owned session's path-key operations must not depend on another person's project at that key. `POST /backfill/undo` without a project the caller can see acts on the caller's own sessions under the key (`packages/api/src/backfill.ts:390`).
+- A retry keeps and reauthorizes the proposal's chosen repo; it never infers the repo from the session. The backlog reads the proposal's own `project_key` (`packages/api/src/accept-backlog.ts:70`) and stores it with the owner's repo access as it is now (`packages/api/src/accept-backlog.ts:122`).
 
 ## Standing questions
 

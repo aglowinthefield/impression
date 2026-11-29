@@ -536,7 +536,7 @@ describe("AC8: eval turns make no project", () => {
 });
 
 describe("AC7: the migration", () => {
-  test("keeps sessions under their key and deletes projects that held only sessions", async () => {
+  test("keeps sessions and proposals under their key and deletes projects that held no memory", async () => {
     // Migrate a fresh database to just before 0023, add data in the old shape,
     // then run the rest.
     const adminUrl = process.env.DATABASE_URL ?? DEFAULT_DATABASE_URL;
@@ -569,27 +569,41 @@ describe("AC7: the migration", () => {
         await sql`INSERT INTO projects (key, name) VALUES ('github.com/acme/kept', 'kept') RETURNING id`;
       const [served] =
         await sql`INSERT INTO projects (key, name) VALUES ('github.com/acme/practices', 'practices') RETURNING id`;
-      for (const p of [root, garden, kept])
+      for (const p of [root, garden, kept, served])
         await sql`INSERT INTO sessions (project_id, owner, transcript) VALUES (${p?.id}, 'tom', 'old session')`;
       await sql`INSERT INTO eval_turns (owner, project_id, agent_session_id, turn_index, prompt, reply) VALUES ('tom', ${garden?.id}, 'a', 0, 'p', 'r')`;
       await sql`INSERT INTO memories (scope, project_id, owner, content, author) VALUES ('project', ${kept?.id}, 'tom', 'kept fact', 'tom')`;
-      // A practice's proposal names the project it came from, so that row stays.
+      // A practice's proposal named the session's project. It no longer keeps
+      // that project, which holds no memory, but remembers its key.
       await sql`INSERT INTO proposals (project_id, content, scope, confidence) VALUES (${served?.id}, 'a practice', 'user', 0.9)`;
+      await sql`INSERT INTO proposals (project_id, content, scope, confidence) VALUES (${kept?.id}, 'a fact', 'project', 0.9)`;
 
       await migrate(db, { migrationsFolder: MIGRATIONS_DIR });
 
       const keys = (await db.select({ key: projects.key }).from(projects))
         .map((p) => p.key)
         .sort();
-      expect(keys).toEqual([
-        "github.com/acme/kept",
-        "github.com/acme/practices",
+      expect(keys).toEqual(["github.com/acme/kept"]);
+      const props =
+        await sql`SELECT content, project_id, project_key FROM proposals ORDER BY content`;
+      expect(props).toEqual([
+        {
+          content: "a fact",
+          project_id: kept?.id,
+          project_key: "github.com/acme/kept",
+        },
+        {
+          content: "a practice",
+          project_id: null,
+          project_key: "github.com/acme/practices",
+        },
       ]);
       const rows = await db
         .select({ key: sessions.projectKey, transcript: sessions.transcript })
         .from(sessions);
       expect(rows.map((r) => r.key).sort()).toEqual([
         "github.com/acme/kept",
+        "github.com/acme/practices",
         "path:/",
         "path:/home/tom/somewhere.garden",
       ]);
@@ -791,41 +805,85 @@ describe("memories/I2: a practice's fit reads only its owner's sessions", () => 
   });
 });
 
-describe("a stuck first-memory proposal recovers", () => {
-  test("the backlog takes the key from the proposal's session and makes the project as its owner", async () => {
-    const key = "path:/home/carol/stuck";
+describe("memories/I7: a stuck first-memory proposal recovers into its own repo", () => {
+  /** A session of carol's at `sessionKey`, and what a failed first write leaves:
+   * a pending project proposal naming no project, only the repo extraction picked. */
+  const stuck = async (sessionKey: string, projectKey: string) => {
     const up = await call(
       "POST",
       "/sessions",
-      { project: { key }, transcript: "a session whose first write failed" },
+      {
+        project: { key: sessionKey },
+        transcript: `a session in ${sessionKey}`,
+      },
       carol,
     );
     expect(up.status).toBe(201);
-    // What a failed first write leaves: a pending project proposal naming no project.
     const [prop] = await t.db
       .insert(proposals)
       .values({
         projectId: null,
+        projectKey,
         sessionId: up.body.id,
-        content: "Stuck proposals land once the backlog runs",
+        content: `Stuck proposals for ${projectKey} land once the backlog runs`,
         scope: "project",
         confidence: 0.99,
       })
       .returning();
+    return prop?.id as string;
+  };
+  const proposal = async (id: string) =>
+    (await t.db.select().from(proposals).where(eq(proposals.id, id)))[0];
+  const reaching = (...keys: string[]) => ({
+    reposFor: async () => new Set(keys),
+  });
+
+  test("the backlog makes the project as its owner", async () => {
+    const key = "path:/home/carol/stuck";
+    const id = await stuck(key, key);
     const summary = await acceptBacklog(t.db, providers);
-    expect(summary).toMatchObject({ created: 1, failed: 0 });
+    expect(summary).toMatchObject({ created: 1, failed: 0, noAccess: 0 });
     const p = await projectRow(key);
     expect(p).toMatchObject({ key, name: "stuck", createdBy: carolId });
-    const [after] = await t.db
-      .select()
-      .from(proposals)
-      .where(eq(proposals.id, prop?.id as string));
+    const after = await proposal(id);
     expect(after?.status).toBe("accepted");
     const [m] = await t.db
       .select()
       .from(memories)
       .where(eq(memories.id, after?.memoryId as string));
     expect(m).toMatchObject({ projectId: p?.id, owner: "carol" });
+  });
+
+  test("a proposal extraction filed under another repo lands there, not in the session's", async () => {
+    const sessionKey = "path:/home/carol/repo-a";
+    const picked = "github.com/acme/repo-b";
+    const id = await stuck(sessionKey, picked);
+    const summary = await acceptBacklog(t.db, providers, {
+      repoAccess: reaching(picked),
+    });
+    expect(summary).toMatchObject({ created: 1, noAccess: 0 });
+    expect(await projectRow(sessionKey)).toBeUndefined();
+    const b = await projectRow(picked);
+    expect(b).toBeDefined();
+    const [m] = await t.db
+      .select()
+      .from(memories)
+      .where(eq(memories.id, (await proposal(id))?.memoryId as string));
+    expect(m?.projectId).toBe(b?.id);
+  });
+
+  test("an owner who lost access to the repo is skipped and counted", async () => {
+    const lost = "github.com/acme/repo-lost";
+    const id = await stuck("path:/home/carol/repo-c", lost);
+    const summary = await acceptBacklog(t.db, providers, {
+      repoAccess: reaching(),
+    });
+    expect(summary).toMatchObject({ created: 0, noAccess: 1, failed: 0 });
+    expect(await projectRow(lost)).toBeUndefined();
+    expect(await proposal(id)).toMatchObject({
+      status: "rejected",
+      memoryId: null,
+    });
   });
 });
 
