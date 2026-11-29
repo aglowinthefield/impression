@@ -457,7 +457,10 @@ async function prepareItems(
     try {
       vec = (await providers.embeddings.embed([clean.text]))[0] ?? null;
       checked();
-      if (vec && (await isRepeat(db, input.owner, projectId, practice, vec))) {
+      if (
+        vec &&
+        (await isRepeat(db, input.owner, target.key, projectId, practice, vec))
+      ) {
         summary.skippedRepeats++;
         continue;
       }
@@ -695,10 +698,13 @@ function proposalMemory(
  * Whether the candidate is something the owner already turned down: a proposal
  * a person rejected in review, or an extracted memory they retired. Facts are
  * checked within the project; practices follow the user, so across projects.
+ * A rejection is matched by its project's key, which outlives the project: a
+ * project with no memory is deleted, and made again by its next memory.
  */
 async function isRepeat(
   db: Queryer,
   owner: string,
+  projectKey: string,
   projectId: string | null,
   practice: boolean,
   vec: number[],
@@ -709,7 +715,7 @@ async function isRepeat(
   // Rejections from the old review queue still say "don't keep this".
   const rejected = await db.execute(sql`
     SELECT 1 FROM proposals
-    WHERE ${practice ? sql`TRUE` : sql`project_id = ${projectId}`}
+    WHERE ${practice ? sql`TRUE` : sql`project_key = ${projectKey}`}
       AND session_id IN (SELECT id FROM sessions WHERE owner = ${owner})
       AND status = 'rejected'
       AND reviewed_at IS NOT NULL

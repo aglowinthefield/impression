@@ -27,8 +27,9 @@ What this domain refuses. Each id is written in full as `memories/I1` elsewhere.
 ## Proposed invariants
 
 - A new project and its first memory commit together, or neither persists. `planMemory` and extraction's prepare step write no project row; `storeMemory` makes it in the transaction that inserts the memory (`packages/api/src/memories.ts:536`), and a practice moved back into a project makes it in the transaction that moves the memory (`packages/api/src/memories.ts:876`).
-- An owned session's path-key operations must not depend on another person's project at that key. `POST /backfill/undo` without a project the caller can see acts on the caller's own sessions under the key (`packages/api/src/backfill.ts:390`).
-- A retry keeps and reauthorizes the proposal's chosen repo; it never infers the repo from the session. The backlog reads the proposal's own `project_key` (`packages/api/src/accept-backlog.ts:70`) and stores it with the owner's repo access as it is now (`packages/api/src/accept-backlog.ts:122`).
+- Undoing a backfill and storing practices from an owned session at a path key don't depend on another person's project at that key. `POST /backfill/undo` without a project the caller can see acts on the caller's own sessions under the key (`packages/api/src/backfill.ts:390`).
+- A retry keeps and reauthorizes the proposal's chosen repo; it never infers the repo from the session. The backlog reads the proposal's own `project_key` (`packages/api/src/accept-backlog.ts:74`) and stores it with the owner's repo access as it is now (`packages/api/src/accept-backlog.ts:150`).
+- A reviewed rejection follows its project key across project deletion and recreation. Extraction's repeat check matches reviewed rejections by `proposals.project_key`, not the project id 0023 clears (`packages/api/src/extract.ts:718`).
 
 ## Standing questions
 

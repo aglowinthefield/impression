@@ -24,11 +24,13 @@ export interface BacklogSummary {
   empty: number;
   /** Its session is gone, so there is no owner to accept it for. Left pending. */
   noOwner: number;
-  /**
-   * Its owner can't reach its repo now. Rejected, or left pending when their
-   * GitHub sign-in has lapsed and their access can't be checked.
-   */
+  /** Its owner's repo access was checked and doesn't reach its repo. Rejected. */
   noAccess: number;
+  /**
+   * Its repo access couldn't be checked: GitHub isn't configured, or its owner's
+   * sign-in has lapsed. Left pending.
+   */
+  unchecked: number;
   /** Dry run only: at or above the floor, would go through acceptance. */
   toAccept: number;
   /** Errored, including when dedup couldn't run. Put back to pending. */
@@ -50,7 +52,9 @@ export interface BacklogSummary {
  *
  * Each is filed under the repo extraction picked for it, and only if its owner
  * can reach that repo now: `repoAccess` gives a GitHub owner's repos, as for
- * their requests. Without it a GitHub owner reaches only their `path:` projects.
+ * their requests. A practice and a `path:` proposal need no repo access. When
+ * a GitHub owner's repos can't be read (no `repoAccess`, or a lapsed sign-in),
+ * their repo proposals stay pending and count as unchecked.
  */
 export async function acceptBacklog(
   db: Db,
@@ -68,6 +72,7 @@ export async function acceptBacklog(
       sessionId: proposals.sessionId,
       owner: sessions.owner,
       projectKey: proposals.projectKey,
+      scope: proposals.scope,
       // The GitHub user behind the owner, whose repo access the proposal needs.
       ownerUserId: sql<
         string | null
@@ -89,6 +94,7 @@ export async function acceptBacklog(
     empty: 0,
     noOwner: 0,
     noAccess: 0,
+    unchecked: 0,
     toAccept: 0,
     failed: 0,
     aborted: false,
@@ -120,18 +126,26 @@ export async function acceptBacklog(
         continue;
       }
       // Stored as the owner would store it now: a repo they lost is out of reach.
+      // A practice names no repo, and a `path:` key needs none of GitHub's.
       let access = ADMIN_ACCESS();
       if (r.ownerUserId) {
-        try {
-          const repos = opts.repoAccess
-            ? await opts.repoAccess.reposFor(r.ownerUserId)
-            : new Set<string>();
-          access = new Access(false, r.ownerUserId, repos);
-        } catch (err) {
-          if (!(err instanceof ReauthRequired)) throw err;
-          summary.noAccess++;
-          continue;
+        const needsRepos =
+          r.scope !== "user" && !r.projectKey?.startsWith("path:");
+        let repos = new Set<string>();
+        if (needsRepos) {
+          if (!opts.repoAccess) {
+            summary.unchecked++;
+            continue;
+          }
+          try {
+            repos = await opts.repoAccess.reposFor(r.ownerUserId);
+          } catch (err) {
+            if (!(err instanceof ReauthRequired)) throw err;
+            summary.unchecked++;
+            continue;
+          }
         }
+        access = new Access(false, r.ownerUserId, repos);
       }
       const outcome = await acceptProposal(db, providers, r.id, r.owner, {
         projectKey: r.projectKey,

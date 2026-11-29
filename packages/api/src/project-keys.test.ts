@@ -16,6 +16,7 @@ import { createDb, DEFAULT_DATABASE_URL } from "./db/client.js";
 import { MIGRATIONS_DIR } from "./db/migrate.js";
 import { memories, projects, proposals, sessions, users } from "./db/schema.js";
 import { planMemory, storeMemory } from "./memories.js";
+import { ReauthRequired } from "./repo-access.js";
 import { createTestDb } from "./test-db.js";
 import { fakeProviders } from "./test-providers.js";
 
@@ -790,6 +791,50 @@ describe("AC4: undo by key doesn't depend on another person's project", () => {
   });
 });
 
+describe("a reviewed rejection follows its project key", () => {
+  test("a rejected fact stays out after its project is deleted and made again", async () => {
+    const key = "github.com/acme/rejected-then-recreated";
+    const content = "Releases are cut from the release branch";
+    const first = await upload(key, "makes the project");
+    reply = JSON.stringify({ memories: [{ ...fact, content: "warm up" }] });
+    expect(
+      (await call("POST", `/sessions/${first}/extract`, {})).body,
+    ).toMatchObject({ accepted: 1 });
+    const old = await projectRow(key);
+    await t.db.insert(proposals).values({
+      projectId: old?.id,
+      projectKey: key,
+      sessionId: first,
+      content,
+      confidence: 0.9,
+      embedding: (await providers.embeddings.embed([content]))[0],
+      status: "rejected",
+      reviewedAt: new Date(),
+    });
+    // As 0023 does for a project with no memory: proposals keep only its key.
+    await t.db
+      .update(proposals)
+      .set({ projectId: null })
+      .where(eq(proposals.projectId, old?.id as string));
+    await t.db
+      .delete(memories)
+      .where(eq(memories.projectId, old?.id as string));
+    await t.db.delete(projects).where(eq(projects.id, old?.id as string));
+
+    const again = await upload(key, "makes it again");
+    reply = JSON.stringify({
+      memories: [
+        { ...fact, content: "warm up again" },
+        { ...fact, content },
+      ],
+    });
+    expect(
+      (await call("POST", `/sessions/${again}/extract`, {})).body,
+    ).toMatchObject({ accepted: 1, skippedRepeats: 1 });
+    expect((await projectRow(key))?.id).not.toBe(old?.id);
+  });
+});
+
 describe("memories/I2: a practice's fit reads only its owner's sessions", () => {
   test("citing someone else's session doesn't reveal that session's key", async () => {
     const key = "path:/home/bob/secret-project";
@@ -891,6 +936,51 @@ describe("memories/I7: a stuck first-memory proposal recovers into its own repo"
       status: "rejected",
       memoryId: null,
     });
+  });
+
+  test("without GitHub configured, a repo's proposal waits unchecked rather than being rejected", async () => {
+    const repo = "github.com/acme/repo-unconfigured";
+    const id = await stuck("path:/home/carol/repo-d", repo);
+    try {
+      const summary = await acceptBacklog(t.db, providers);
+      expect(summary).toMatchObject({ created: 0, noAccess: 0, unchecked: 1 });
+      expect(await proposal(id)).toMatchObject({ status: "pending" });
+    } finally {
+      await t.db.delete(proposals).where(eq(proposals.id, id));
+    }
+  });
+
+  test("a lapsed sign-in leaves a repo's proposal unchecked and still accepts a practice", async () => {
+    const repo = "github.com/acme/repo-lapsed";
+    const factId = await stuck("path:/home/carol/repo-e", repo);
+    const [prop] = await t.db
+      .insert(proposals)
+      .values({
+        projectId: null,
+        projectKey: repo,
+        sessionId: (await proposal(factId))?.sessionId,
+        content: "Write PR bodies for reviewers, not for the author",
+        scope: "user",
+        tags: ["practice"],
+        confidence: 0.99,
+      })
+      .returning();
+    const practiceId = prop?.id as string;
+    try {
+      const summary = await acceptBacklog(t.db, providers, {
+        repoAccess: {
+          reposFor: async () => {
+            throw new ReauthRequired();
+          },
+        },
+      });
+      expect(summary).toMatchObject({ created: 1, noAccess: 0, unchecked: 1 });
+      expect(await proposal(factId)).toMatchObject({ status: "pending" });
+      expect(await proposal(practiceId)).toMatchObject({ status: "accepted" });
+      expect(await projectRow(repo)).toBeUndefined();
+    } finally {
+      await t.db.delete(proposals).where(eq(proposals.id, factId));
+    }
   });
 });
 

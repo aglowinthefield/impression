@@ -372,6 +372,23 @@ describe("changesSince on session start and search", () => {
     ]);
   });
 
+  test("a practice citing another person's session doesn't show in that session's repo", async () => {
+    const me = await person();
+    const other = await person();
+    const secret = "github.com/acme/someone-elses-repo";
+    const theirs = await session(other.name, "hook", secret);
+    const start = (await core(me.tok, "now", secret))?.cursor as string;
+    // A caller may name any session id when they add a memory.
+    await add(me.tok, "Probe for a session's repo", {
+      scope: "user",
+      project: undefined,
+      tags: ["practice"],
+      agent: "extraction",
+      sessionId: theirs,
+    });
+    expect((await core(me.tok, start, secret))?.items).toEqual([]);
+  });
+
   test("a rewrite whose replacement the person can't see, or that is gone, shows nothing", async () => {
     const { name, tok } = await person();
     const other = await person();

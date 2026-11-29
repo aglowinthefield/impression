@@ -195,6 +195,7 @@ describe("extraction floor", () => {
     const [p] = await t.db.select().from(proposals).limit(1);
     await t.db.insert(proposals).values({
       projectId: p?.projectId as string,
+      projectKey: p?.projectKey,
       sessionId: p?.sessionId,
       content,
       confidence: 0.8,

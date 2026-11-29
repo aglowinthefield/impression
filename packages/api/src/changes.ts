@@ -125,9 +125,10 @@ export async function changesFor(
   const practice = sql`(m.scope = 'user' AND m.owner = ${principal} AND ${PRACTICE_TAG} = ANY(m.tags))`;
   // A practice belongs to no repo, and each repo keeps its own cursor, so its change
   // shows only in the repo of the session that made it. The staleness check records
-  // no repo, so a practice's check events stay out.
+  // no repo, so a practice's check events stay out. Only the owner's own session
+  // counts: a caller may cite any session id, which mustn't reveal its key.
   const inScope = project
-    ? sql`(${project.id ? sql`m.project_id = ${project.id}` : sql`false`} OR (${practice} AND e.actor = 'extraction' AND s.project_key = ${project.key}))`
+    ? sql`(${project.id ? sql`m.project_id = ${project.id}` : sql`false`} OR (${practice} AND e.actor = 'extraction' AND s.owner = m.owner AND s.project_key = ${project.key}))`
     : sql`false`;
   const from = sql`
     FROM memory_events e

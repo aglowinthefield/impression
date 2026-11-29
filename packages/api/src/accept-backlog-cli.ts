@@ -30,7 +30,7 @@ try {
   console.log(
     dryRun
       ? `dry run: ${r.toAccept} to accept, ${r.belowFloor} below floor, ${r.noOwner} without an owner`
-      : `created ${r.created}, superseded older memories with ${r.superseded}, ${r.duplicates} duplicates, ${r.merged} merged, ${r.belowFloor} below floor, ${r.empty} empty after scrubbing, ${r.noOwner} left pending without an owner, ${r.noAccess} out of their owner's reach, ${r.failed} failed and left pending`,
+      : `created ${r.created}, superseded older memories with ${r.superseded}, ${r.duplicates} duplicates, ${r.merged} merged, ${r.belowFloor} below floor, ${r.empty} empty after scrubbing, ${r.noOwner} left pending without an owner, ${r.noAccess} out of their owner's reach, ${r.unchecked} left pending with their owner's repo access unchecked, ${r.failed} failed and left pending`,
   );
   if (r.aborted) {
     console.error(
