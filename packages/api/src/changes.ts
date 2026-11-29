@@ -83,6 +83,15 @@ const atText = (col: string) =>
 const str = (v: unknown) => (typeof v === "string" ? v : undefined);
 
 /**
+ * The repo a request asks about, as the change notices need it: its key, and its
+ * project's id once a memory has made one.
+ */
+export interface ChangesProject {
+  id: string | null;
+  key: string;
+}
+
+/**
  * What Impression's extraction and staleness check changed in the caller's memories
  * since `since`, for the change notices. Only the caller's own changes (an
  * automation event's principal is the memory's owner), never a person's edits or
@@ -93,7 +102,7 @@ export async function changesFor(
   db: Queryer,
   access: Access,
   principal: string,
-  projectId: string | null,
+  project: ChangesProject | null,
   since: string,
 ): Promise<Changes> {
   if (since === "now") {
@@ -116,9 +125,10 @@ export async function changesFor(
   const practice = sql`(m.scope = 'user' AND m.owner = ${principal} AND ${PRACTICE_TAG} = ANY(m.tags))`;
   // A practice belongs to no repo, and each repo keeps its own cursor, so its change
   // shows only in the repo of the session that made it. The staleness check records
-  // no repo, so a practice's check events stay out.
-  const inScope = projectId
-    ? sql`(m.project_id = ${projectId} OR (${practice} AND e.actor = 'extraction' AND s.project_id = ${projectId}))`
+  // no repo, so a practice's check events stay out. Only the owner's own session
+  // counts: a caller may cite any session id, which mustn't reveal its key.
+  const inScope = project
+    ? sql`(${project.id ? sql`m.project_id = ${project.id}` : sql`false`} OR (${practice} AND e.actor = 'extraction' AND s.owner = m.owner AND s.project_key = ${project.key}))`
     : sql`false`;
   const from = sql`
     FROM memory_events e
@@ -236,7 +246,7 @@ export async function changesField(
   db: Db,
   access: Access,
   principal: string,
-  projectId: string | null,
+  project: ChangesProject | null,
   since: string | undefined,
   timeoutMs = CHANGES_TIMEOUT_MS,
 ): Promise<{ changes?: Changes }> {
@@ -253,7 +263,7 @@ export async function changesField(
       await tx.execute(
         sql.raw(`SET LOCAL statement_timeout = ${Math.ceil(timeoutMs)}`),
       );
-      return changesFor(tx, access, principal, projectId, since);
+      return changesFor(tx, access, principal, project, since);
     })
     .catch(failed);
   let timer: ReturnType<typeof setTimeout> | undefined;

@@ -1,12 +1,7 @@
 import { and, desc, eq, inArray, or, sql } from "drizzle-orm";
 import { Hono } from "hono";
 import { z } from "zod";
-import {
-  findProject,
-  memoryVisible,
-  projectIdCond,
-  upsertProject,
-} from "./access.js";
+import { canReach, findProject, memoryVisible } from "./access.js";
 import type { AuthEnv } from "./auth.js";
 import type { Db } from "./db/client.js";
 import { evalTurns, memories, memoryRatings, sessions } from "./db/schema.js";
@@ -53,21 +48,17 @@ export function evalRoutes(db: Db) {
     if (!parsed.success)
       return c.json({ error: z.prettifyError(parsed.error) }, 400);
     const owner = c.get("principal");
-    const projectIds = new Map<string, string>();
-    for (const t of parsed.data.turns) {
-      const key = t.project.key;
-      if (projectIds.has(key)) continue;
-      const p = await upsertProject(db, c.get("access"), t.project);
-      if (!p) return c.json({ error: "project not found" }, 404);
-      projectIds.set(key, p.id);
-    }
+    // Turns keep their project key and make no project: that waits for a memory.
+    for (const t of parsed.data.turns)
+      if (!canReach(c.get("access"), t.project.key))
+        return c.json({ error: "project not found" }, 404);
     let stored = 0;
     for (const t of parsed.data.turns) {
       await db
         .insert(evalTurns)
         .values({
           owner,
-          projectId: projectIds.get(t.project.key),
+          projectKey: t.project.key,
           agentSessionId: t.agentSessionId,
           turnIndex: t.turnIndex,
           prompt: scrub(t.prompt).text,
@@ -98,16 +89,9 @@ export function evalRoutes(db: Db) {
       return c.json({ error: z.prettifyError(parsed.error) }, 400);
     const q = parsed.data;
     const where = [eq(evalTurns.owner, c.get("principal"))];
-    const visible = await projectIdCond(
-      db,
-      c.get("access"),
-      evalTurns.projectId,
-    );
+    const visible = c.get("access").keyCond(evalTurns.projectKey);
     if (visible) where.push(visible);
-    if (q.project) {
-      const p = await findProject(db, c.get("access"), q.project);
-      where.push(p ? eq(evalTurns.projectId, p.id) : sql`false`);
-    }
+    if (q.project) where.push(eq(evalTurns.projectKey, q.project));
     if (q.injectedOnly === "true")
       where.push(sql`jsonb_array_length(${evalTurns.injected}) > 0`);
     if (q.unrated === "true")
@@ -182,11 +166,15 @@ export function evalRoutes(db: Db) {
   app.get("/memories", async (c) => {
     const owner = c.get("principal");
     const key = c.req.query("project");
+    // A key with sessions but no memories has no project row; its practices still count.
+    if (key && !canReach(c.get("access"), key)) return c.json({ items: [] });
     const project = key ? await findProject(db, c.get("access"), key) : null;
-    if (key && !project) return c.json({ items: [] });
     const visible = await memoryVisible(db, c.get("access"), owner);
-    const scope = project
-      ? or(eq(memories.projectId, project.id), eq(memories.scope, "user"))
+    const scope = key
+      ? or(
+          project ? eq(memories.projectId, project.id) : undefined,
+          eq(memories.scope, "user"),
+        )
       : undefined;
     const mems = await db
       .select({
@@ -201,7 +189,7 @@ export function evalRoutes(db: Db) {
       .where(
         and(
           eq(evalTurns.owner, owner),
-          project ? eq(evalTurns.projectId, project.id) : undefined,
+          key ? eq(evalTurns.projectKey, key) : undefined,
         ),
       );
     const stats = new Map<

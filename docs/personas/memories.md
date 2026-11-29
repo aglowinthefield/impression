@@ -24,6 +24,13 @@ What this domain refuses. Each id is written in full as `memories/I1` elsewhere.
 | I8 | Every model call records its operation, tokens and cost. | [usage.ts](https://github.com/aglowinthefield/impression/blob/main/packages/api/src/usage.ts) |
 | I9 | Searches a person makes in the dashboard are not logged as serves, so serve counts reflect what agents were given. | [search.ts](https://github.com/aglowinthefield/impression/blob/main/packages/api/src/search.ts) |
 
+## Proposed invariants
+
+- A new project and its first memory commit together, or neither persists. `planMemory` and extraction's prepare step write no project row; `storeMemory` makes it in the transaction that inserts the memory (`packages/api/src/memories.ts:536`), and a practice moved back into a project makes it in the transaction that moves the memory (`packages/api/src/memories.ts:876`).
+- Undoing a backfill and storing practices from an owned session at a path key don't depend on another person's project at that key. `POST /backfill/undo` without a project the caller can see acts on the caller's own sessions under the key (`packages/api/src/backfill.ts:390`), and extraction stores a practice without looking up the session's project (`packages/api/src/extract.ts:441`). Project facts from that session are still dropped when another person owns the path project.
+- A retry keeps and reauthorizes the proposal's chosen repo; it never infers the repo from the session. The backlog reads the proposal's own `project_key` (`packages/api/src/accept-backlog.ts:74`) and stores it with the owner's repo access as `RepoAccess` reports it now (`packages/api/src/accept-backlog.ts:132`), which can lag a revocation by its cache.
+- A reviewed rejection follows its project key when 0023 detaches it from a project that held no memories. Extraction's repeat check matches reviewed rejections by `proposals.project_key`, not the project id 0023 clears (`packages/api/src/extract.ts:718`). Deleting a project that still holds proposals cascades them, as before.
+
 ## Standing questions
 
 - Can a person see what the automation did to this memory, and undo it?

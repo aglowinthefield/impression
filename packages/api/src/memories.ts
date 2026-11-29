@@ -16,9 +16,10 @@ import { Hono } from "hono";
 import { z } from "zod";
 import {
   type Access,
+  ensureProject,
   findProject,
   memoryVisible,
-  upsertProject,
+  projectFor,
 } from "./access.js";
 import type { AuthEnv } from "./auth.js";
 import type { Db, Queryer } from "./db/client.js";
@@ -221,6 +222,16 @@ export function toDto(m: MemoryRow, projectKey: string | null) {
 const bad = (message: string) => ({ error: message });
 
 /**
+ * How close a memory stored under a project made while this one was being
+ * planned must be to count as the same fact. The write can't ask the model, so
+ * only near-copies are caught.
+ */
+const RACED_DUPLICATE_MIN_SIMILARITY = 0.95;
+
+/** A memory being edited was deleted before the edit's write. */
+class MemoryGone extends Error {}
+
+/**
  * Embeds a memory's content and stores the vector with its model and dimension.
  * Failure is logged, not thrown: the memory is already saved and stays findable
  * by full text, and a later re-embed can fill the vector in.
@@ -280,7 +291,13 @@ export interface CreateOptions {
  * call done, so `storeMemory` only touches the database.
  */
 export interface MemoryPlan {
+  /** Null for a user memory, or for a project memory whose project doesn't exist yet. */
   projectId: string | null;
+  /**
+   * The project to make with this memory, in the transaction that writes it, so a
+   * project and its first memory commit together. Null when there is none to make.
+   */
+  newProject: { key: string; access?: Access } | null;
   /** The input, its content scrubbed. */
   b: CreateInput;
   redactions: Redaction[];
@@ -301,8 +318,9 @@ export interface MemoryPlan {
 
 /**
  * Works out what storing a memory will do: resolve the project, scrub, embed,
- * and run the dedup check. Writes nothing but a missing project row, and holds
- * no transaction, so the model and embedding calls never wait inside one.
+ * and run the dedup check. Writes nothing, not even a missing project row, which
+ * `storeMemory` makes with the memory, and holds no transaction, so the model
+ * and embedding calls never wait inside one.
  */
 export async function planMemory(
   db: Queryer,
@@ -315,29 +333,23 @@ export async function planMemory(
   { plan: MemoryPlan } | { status: 404 | 422; body: ReturnType<typeof bad> }
 > {
   let projectId: string | null = null;
+  let newProject: MemoryPlan["newProject"] = null;
   if (b.project) {
-    if (access) {
-      const p = await upsertProject(db, access, b.project);
-      if (!p) return { status: 404 as const, body: bad("project not found") };
-      projectId = p.id;
-    } else {
-      const name =
-        b.project.name ?? b.project.key.split("/").pop() ?? b.project.key;
-      // Not DO UPDATE: that locks the project row exclusively, and inside a
-      // backfill's write transaction two pieces of one repo would deadlock.
-      const [p] = await db
-        .insert(projects)
-        .values({ key: b.project.key, name })
-        .onConflictDoNothing({ target: projects.key })
-        .returning({ id: projects.id });
-      const [had] = p
-        ? [p]
-        : await db
-            .select({ id: projects.id })
-            .from(projects)
-            .where(eq(projects.key, b.project.key));
-      projectId = had?.id ?? null;
-    }
+    const p = access
+      ? await projectFor(db, access, b.project.key)
+      : {
+          id:
+            (
+              await db
+                .select({ id: projects.id })
+                .from(projects)
+                .where(eq(projects.key, b.project.key))
+            )[0]?.id ?? null,
+        };
+    if (!p) return { status: 404 as const, body: bad("project not found") };
+    projectId = p.id;
+    if (!projectId)
+      newProject = { key: b.project.key, ...(access ? { access } : {}) };
   }
 
   const clean = scrub(b.content);
@@ -377,6 +389,7 @@ export async function planMemory(
   const plan = (verdict: MemoryPlan["verdict"]): { plan: MemoryPlan } => ({
     plan: {
       projectId,
+      newProject,
       b,
       redactions: clean.redactions,
       event,
@@ -446,7 +459,7 @@ export async function storeMemory(
   principal: string,
   plan: MemoryPlan,
 ) {
-  const { b, projectId, event, vector } = plan;
+  const { b, event, vector } = plan;
   let { verdict } = plan;
   if (verdict.action === "duplicate") {
     const dup = verdict;
@@ -516,6 +529,31 @@ export async function storeMemory(
   const { supersedes } = verdict;
 
   const created = await db.transaction(async (tx) => {
+    // A new project is made here, with its first memory, so neither commits alone.
+    const projectId =
+      plan.projectId ??
+      (plan.newProject
+        ? await ensureProject(tx, plan.newProject.key, plan.newProject.access)
+        : null);
+    if (plan.newProject && !projectId) return null;
+    if (plan.newProject && projectId && b.dedup && vector) {
+      // The plan found no project, so its dedup check saw nothing. Another write
+      // may have made the project and its first memory since: the insert above
+      // waited for it to commit, so its memories show now. A near-copy from
+      // another session is a duplicate; this session's own earlier memories
+      // were already weighed against this one before the write.
+      const [twin] = await tx.execute<{ id: string; content: string }>(sql`
+        SELECT m.id, m.content FROM memories m
+        WHERE m.scope = ${b.scope} AND m.owner = ${principal}
+          AND m.project_id = ${projectId}
+          AND m.status IN ('active', 'possibly_stale')
+          AND m.embedding IS NOT NULL
+          ${b.sessionId ? sql`AND m.session_id IS DISTINCT FROM ${b.sessionId}` : sql``}
+          AND 1 - (m.embedding <=> ${JSON.stringify(vector)}::vector) >= ${RACED_DUPLICATE_MIN_SIMILARITY}
+        ORDER BY m.embedding <=> ${JSON.stringify(vector)}::vector
+        LIMIT 1`);
+      if (twin) return { twin, projectId };
+    }
     const [m] = await tx
       .insert(memories)
       .values({
@@ -578,6 +616,21 @@ export async function storeMemory(
     }
     return row;
   });
+  // Someone else's `path:` project took the key since the plan was made.
+  if (!created) return { status: 404 as const, body: bad("project not found") };
+  if ("twin" in created)
+    return storeMemory(db, providers, principal, {
+      ...plan,
+      projectId: created.projectId,
+      newProject: null,
+      verdict: {
+        action: "duplicate",
+        id: created.twin.id,
+        before: created.twin.content,
+        merged: null,
+        mergedVector: null,
+      },
+    });
   const [createdDto] = await withAnchors(db, [
     toDto(created, b.project?.key ?? null),
   ]);
@@ -811,49 +864,67 @@ export function memoryRoutes(db: Db, providers: Providers) {
           400,
         );
       }
-      const p = await upsertProject(db, c.get("access"), b.project);
+      const p = await projectFor(db, c.get("access"), b.project.key);
       if (!p) return c.json(bad("project not found"), 404);
       move = { scope: "project", projectId: p.id };
     }
     const { project: _p, ...fields } = b;
-    const m = await db.transaction(async (tx) => {
-      const [m] = await tx
-        .update(memories)
-        .set({
-          ...fields,
-          // A path prefix is a place in one repo, meaningless once a memory applies everywhere.
-          ...(move?.scope === "user" ? { pathPrefix: null } : {}),
-          ...move,
-          ...(b.tags ? { tags: [...new Set(b.tags)] } : {}),
-          updatedAt: new Date(),
-          // Rewriting a flagged memory is the "update" review outcome.
-          ...(contentChanged && existing.status === "possibly_stale"
-            ? { status: "active" as const, staleReason: null }
-            : {}),
-          // The old vector describes the old text. Clear it so search never ranks on stale meaning.
-          ...(contentChanged
-            ? { embedding: null, embeddingModel: null, embeddingDim: null }
-            : {}),
-        })
-        .where(eq(memories.id, id))
-        .returning();
-      if (contentChanged)
-        await logEvent(
-          tx,
-          id,
-          "edited",
-          { actor: "person", principal },
-          {
-            before: existing.content,
-            after: b.content,
-            previous: {
-              status: existing.status,
-              staleReason: existing.staleReason,
+    const m = await db
+      .transaction(async (tx) => {
+        // A project the move names is made here, with the memory it gains.
+        if (move?.scope === "project" && !move.projectId && b.project) {
+          move.projectId = await ensureProject(
+            tx,
+            b.project.key,
+            c.get("access"),
+          );
+          if (!move.projectId) return null;
+        }
+        const [m] = await tx
+          .update(memories)
+          .set({
+            ...fields,
+            // A path prefix is a place in one repo, meaningless once a memory applies everywhere.
+            ...(move?.scope === "user" ? { pathPrefix: null } : {}),
+            ...move,
+            ...(b.tags ? { tags: [...new Set(b.tags)] } : {}),
+            updatedAt: new Date(),
+            // Rewriting a flagged memory is the "update" review outcome.
+            ...(contentChanged && existing.status === "possibly_stale"
+              ? { status: "active" as const, staleReason: null }
+              : {}),
+            // The old vector describes the old text. Clear it so search never ranks on stale meaning.
+            ...(contentChanged
+              ? { embedding: null, embeddingModel: null, embeddingDim: null }
+              : {}),
+          })
+          .where(eq(memories.id, id))
+          .returning();
+        // Deleted since it was read: roll back, so a project made above goes too.
+        if (!m) throw new MemoryGone();
+        if (contentChanged)
+          await logEvent(
+            tx,
+            id,
+            "edited",
+            { actor: "person", principal },
+            {
+              before: existing.content,
+              after: b.content,
+              previous: {
+                status: existing.status,
+                staleReason: existing.staleReason,
+              },
             },
-          },
-        );
-      return m;
-    });
+          );
+        return m;
+      })
+      .catch((err) => {
+        if (err instanceof MemoryGone) return undefined;
+        throw err;
+      });
+    if (m === null) return c.json(bad("project not found"), 404);
+    if (!m) return c.json(bad("not found"), 404);
     let row = m as MemoryRow;
     if (contentChanged) {
       await embedMemory(db, providers, id, row.content);

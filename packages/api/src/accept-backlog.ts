@@ -1,8 +1,10 @@
-import { asc, eq } from "drizzle-orm";
+import { asc, eq, sql } from "drizzle-orm";
+import { ADMIN_ACCESS, Access } from "./access.js";
 import type { Db } from "./db/client.js";
-import { projects, proposals, sessions } from "./db/schema.js";
+import { apiTokens, proposals, sessions } from "./db/schema.js";
 import { acceptProposal } from "./extract.js";
 import type { Providers } from "./providers/index.js";
+import { ReauthRequired, type RepoAccess } from "./repo-access.js";
 import { getExtractionFloor } from "./settings.js";
 
 /** Consecutive failures after which the run stops: the providers are likely down. */
@@ -22,6 +24,13 @@ export interface BacklogSummary {
   empty: number;
   /** Its session is gone, so there is no owner to accept it for. Left pending. */
   noOwner: number;
+  /** Its owner's repo access was checked and doesn't reach its repo. Rejected. */
+  noAccess: number;
+  /**
+   * Its repo access couldn't be checked: GitHub isn't configured, or its owner's
+   * sign-in has lapsed. Left pending.
+   */
+  unchecked: number;
   /** Dry run only: at or above the floor, would go through acceptance. */
   toAccept: number;
   /** Errored, including when dedup couldn't run. Put back to pending. */
@@ -40,11 +49,21 @@ export interface BacklogSummary {
  * A proposal is never added unchecked: if the embedding or the dedup LLM call
  * fails, it goes back to pending and counts as failed. The run stops after
  * MAX_CONSECUTIVE_FAILURES in a row. `limit` takes only the oldest N pending.
+ *
+ * Each is filed under the repo extraction picked for it, and only if its owner
+ * can reach that repo now: `repoAccess` gives a GitHub owner's repos, as for
+ * their requests. A practice and a `path:` proposal need no repo access. When
+ * a GitHub owner's repos can't be read (no `repoAccess`, or a lapsed sign-in),
+ * their repo proposals stay pending and count as unchecked.
  */
 export async function acceptBacklog(
   db: Db,
   providers: Providers,
-  opts: { dryRun?: boolean; limit?: number } = {},
+  opts: {
+    dryRun?: boolean;
+    limit?: number;
+    repoAccess?: Pick<RepoAccess, "reposFor">;
+  } = {},
 ): Promise<BacklogSummary> {
   const query = db
     .select({
@@ -52,10 +71,14 @@ export async function acceptBacklog(
       confidence: proposals.confidence,
       sessionId: proposals.sessionId,
       owner: sessions.owner,
-      projectKey: projects.key,
+      projectKey: proposals.projectKey,
+      scope: proposals.scope,
+      // The GitHub user behind the owner, whose repo access the proposal needs.
+      ownerUserId: sql<
+        string | null
+      >`(SELECT ${apiTokens.userId} FROM ${apiTokens} WHERE ${apiTokens.name} = ${sessions.owner} AND ${apiTokens.userId} IS NOT NULL LIMIT 1)`,
     })
     .from(proposals)
-    .innerJoin(projects, eq(projects.id, proposals.projectId))
     .leftJoin(sessions, eq(sessions.id, proposals.sessionId))
     .where(eq(proposals.status, "pending"))
     .orderBy(asc(proposals.createdAt), asc(proposals.id));
@@ -70,6 +93,8 @@ export async function acceptBacklog(
     belowFloor: 0,
     empty: 0,
     noOwner: 0,
+    noAccess: 0,
+    unchecked: 0,
     toAccept: 0,
     failed: 0,
     aborted: false,
@@ -100,10 +125,33 @@ export async function acceptBacklog(
         summary.toAccept++;
         continue;
       }
+      // Stored as the owner would store it now: a repo they lost is out of reach.
+      // A practice names no repo, and a `path:` key needs none of GitHub's.
+      let access = ADMIN_ACCESS();
+      if (r.ownerUserId) {
+        const needsRepos =
+          r.scope !== "user" && !r.projectKey?.startsWith("path:");
+        let repos = new Set<string>();
+        if (needsRepos) {
+          if (!opts.repoAccess) {
+            summary.unchecked++;
+            continue;
+          }
+          try {
+            repos = await opts.repoAccess.reposFor(r.ownerUserId);
+          } catch (err) {
+            if (!(err instanceof ReauthRequired)) throw err;
+            summary.unchecked++;
+            continue;
+          }
+        }
+        access = new Access(false, r.ownerUserId, repos);
+      }
       const outcome = await acceptProposal(db, providers, r.id, r.owner, {
         projectKey: r.projectKey,
         sessionId: r.sessionId,
         requireDedup: true,
+        access,
       });
       failedInARow = 0;
       if (outcome === "created") summary.created++;
@@ -111,6 +159,7 @@ export async function acceptBacklog(
       else if (outcome === "duplicate") summary.duplicates++;
       else if (outcome === "merged") summary.merged++;
       else if (outcome === "empty") summary.empty++;
+      else if (outcome === "noAccess") summary.noAccess++;
     } catch (err) {
       console.error(
         `proposal ${r.id} failed:`,

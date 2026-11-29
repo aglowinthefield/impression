@@ -1,8 +1,8 @@
 import { and, eq, sql } from "drizzle-orm";
 import { z } from "zod";
-import { type Access, upsertProject } from "./access.js";
+import { type Access, projectFor } from "./access.js";
 import type { Db, Queryer } from "./db/client.js";
-import { proposals } from "./db/schema.js";
+import { memories, proposals } from "./db/schema.js";
 import {
   anchorInput,
   type CreateInput,
@@ -149,7 +149,12 @@ export const REPROPOSAL_MIN_SIMILARITY = 0.9;
 
 export interface ExtractInput {
   sessionId: string;
-  projectId: string;
+  /**
+   * The session's project, or null when it doesn't exist yet. Extraction makes
+   * it with the first project memory that lands there; practices record it only
+   * if it exists.
+   */
+  projectId: string | null;
   projectKey: string;
   owner: string;
   commitSha: string | null;
@@ -196,13 +201,15 @@ const WRITE_ATTEMPTS = 3;
 /** A repo a memory can be filed under. The session's own project comes first. */
 interface Target {
   key: string;
-  name: string;
   headSha: string | null;
   edits: number;
   reads: number;
   files: string[];
-  /** Resolved lazily; null when the person can't reach the repo. */
-  projectId?: string | null;
+  /**
+   * Resolved lazily: null when the person can't reach the repo, `id: null` when
+   * it has no project yet, which its first memory makes as it is written.
+   */
+  project?: { id: string | null } | null;
 }
 
 /**
@@ -218,7 +225,6 @@ export function projectTargets(input: ExtractInput): Target[] {
     seen.add(k);
     others.push({
       key: c.key,
-      name: c.name ?? c.key.split("/").pop() ?? c.key,
       headSha: c.headSha ?? null,
       edits: c.edits,
       reads: c.reads,
@@ -232,12 +238,11 @@ export function projectTargets(input: ExtractInput): Target[] {
   return [
     {
       key: input.projectKey,
-      name: own?.name ?? input.projectKey.split("/").pop() ?? input.projectKey,
       headSha: input.commitSha ?? own?.headSha ?? null,
       edits: own?.edits ?? 0,
       reads: own?.reads ?? 0,
       files: own?.files ?? [],
-      projectId: input.projectId,
+      ...(input.projectId ? { project: { id: input.projectId } } : {}),
     },
     ...others,
   ];
@@ -323,12 +328,11 @@ export async function extractProposals(
   const floor = await getExtractionFloor(db, input.owner);
   const session: Target = targets[0] ?? {
     key: input.projectKey,
-    name: input.projectKey,
     headSha: input.commitSha,
     edits: 0,
     reads: 0,
     files: [],
-    projectId: input.projectId,
+    ...(input.projectId ? { project: { id: input.projectId } } : {}),
   };
 
   const items = parseExtraction(reply);
@@ -372,7 +376,11 @@ const cosine = (a: number[], b: number[]) => {
 interface Prepared {
   /** What the dedup check calls this item's memory before it exists. */
   key: string;
-  projectId: string;
+  /**
+   * Null for a practice from a session whose project doesn't exist, or for a
+   * memory whose project its first memory makes as it is written.
+   */
+  projectId: string | null;
   target: Target;
   practice: boolean;
   content: string;
@@ -414,7 +422,7 @@ async function prepareItems(
   // Merged memories' new vectors, which their stored embeddings don't have yet.
   const moved = new Map<
     string,
-    { vec: number[]; practice: boolean; projectId: string }
+    { vec: number[]; practice: boolean; project: string }
   >();
   const checked = () => input.signal?.throwIfAborted();
   for (const [i, item] of items.entries()) {
@@ -428,29 +436,31 @@ async function prepareItems(
       continue;
     }
     const practice = item.kind === "practice";
-    // Practices are user-scoped, so the session's project only records where they came from.
+    // Practices are user-scoped, so the session's project only records where
+    // they came from, and only when it exists: a practice never makes one.
     const target = practice
       ? session
       : (pickTarget(targets, item.project) ?? session);
-    if (target.projectId === undefined) {
-      const p = input.access
-        ? await upsertProject(db, input.access, {
-            key: target.key,
-            name: target.name,
-          })
+    if (!practice && target.project === undefined) {
+      // Nothing is written here: the first project memory for a repo makes its
+      // project when it is stored, so an abort before then leaves no project.
+      target.project = input.access
+        ? await projectFor(db, input.access, target.key)
         : null;
-      target.projectId = p?.id ?? null;
     }
-    const projectId = target.projectId;
-    if (!projectId) {
+    if (!practice && !target.project) {
       summary.skippedNoAccess++;
       continue;
     }
+    const projectId = target.project?.id ?? null;
     let vec: number[] | null = null;
     try {
       vec = (await providers.embeddings.embed([clean.text]))[0] ?? null;
       checked();
-      if (vec && (await isRepeat(db, input.owner, projectId, practice, vec))) {
+      if (
+        vec &&
+        (await isRepeat(db, input.owner, target.key, projectId, practice, vec))
+      ) {
         summary.skippedRepeats++;
         continue;
       }
@@ -496,7 +506,8 @@ async function prepareItems(
       providers,
       input.owner,
       memoryInput,
-      undefined,
+      // Checks the project again and, for a new one, makes it as its owner would.
+      practice ? undefined : input.access,
       {
         embedding: vec,
         ...(input.signal ? { signal: input.signal } : {}),
@@ -515,7 +526,7 @@ async function prepareItems(
                 p.planned.plan.verdict.action !== "add" ||
                 gone.has(p.key) ||
                 p.practice !== practice ||
-                (!practice && p.projectId !== projectId)
+                (!practice && p.target.key !== target.key)
               )
                 return [];
               const pv = moved.get(p.key)?.vec ?? p.planned.plan.vector;
@@ -528,7 +539,7 @@ async function prepareItems(
               !id.startsWith("new-") &&
               !gone.has(id) &&
               m.practice === practice &&
-              (practice || m.projectId === projectId)
+              (practice || m.project === target.key)
                 ? [
                     {
                       id,
@@ -549,7 +560,11 @@ async function prepareItems(
       else if (v.merged) {
         text.set(v.id, v.merged);
         if (v.mergedVector)
-          moved.set(v.id, { vec: v.mergedVector, practice, projectId });
+          moved.set(v.id, {
+            vec: v.mergedVector,
+            practice,
+            project: target.key,
+          });
       }
     }
     prepared.push({
@@ -569,11 +584,15 @@ async function prepareItems(
   async function store(wdb: Queryer) {
     // The memory each earlier item wrote, by the key later dedup checks knew it by.
     const written = new Map<string, string>();
+    // Projects made by this run's memories, by key.
+    const made = new Map<string, string>();
     for (const p of prepared) {
+      const projectId = p.projectId ?? made.get(p.target.key) ?? null;
       const [proposal] = await wdb
         .insert(proposals)
         .values({
-          projectId: p.projectId,
+          projectId,
+          projectKey: p.target.key,
           sessionId: input.sessionId,
           content: p.content,
           scope: p.practice ? "user" : "project",
@@ -600,7 +619,22 @@ async function prepareItems(
           onMemory: (id) => written.set(p.key, id),
         },
       );
+      if (!projectId && !p.practice && written.has(p.key)) {
+        // Its memory made the project, so the proposal can name it now.
+        const [m] = await wdb
+          .select({ projectId: memories.projectId })
+          .from(memories)
+          .where(eq(memories.id, written.get(p.key) as string));
+        if (m?.projectId) {
+          made.set(p.target.key, m.projectId);
+          await wdb
+            .update(proposals)
+            .set({ projectId: m.projectId })
+            .where(eq(proposals.id, proposal.id));
+        }
+      }
       if (outcome === "created" || outcome === "superseded") summary.accepted++;
+      else if (outcome === "noAccess") summary.skippedNoAccess++;
       else if (outcome === "duplicate" || outcome === "merged")
         summary.skippedDuplicates++;
       else if (outcome === "empty") summary.skippedEmpty++;
@@ -639,13 +673,16 @@ function proposalMemory(
     anchors: unknown;
     sessionId: string | null;
   },
-  opts: { projectKey: string; sessionId?: string | null },
+  opts: { projectKey: string | null; sessionId?: string | null },
 ): CreateInput {
   const user = p.scope === "user";
+  // Only a practice's proposal may name no project.
+  if (!user && !opts.projectKey)
+    throw new Error("a project memory needs a project");
   return {
     scope: user ? "user" : "project",
     // A user-scoped memory follows the person, so it carries no project.
-    project: user ? undefined : { key: opts.projectKey },
+    project: user || !opts.projectKey ? undefined : { key: opts.projectKey },
     tags: p.tags,
     content: p.content,
     confidence: p.confidence,
@@ -661,11 +698,14 @@ function proposalMemory(
  * Whether the candidate is something the owner already turned down: a proposal
  * a person rejected in review, or an extracted memory they retired. Facts are
  * checked within the project; practices follow the user, so across projects.
+ * A rejection is matched by its project's key, which outlives the project: a
+ * project with no memory is deleted, and made again by its next memory.
  */
 async function isRepeat(
   db: Queryer,
   owner: string,
-  projectId: string,
+  projectKey: string,
+  projectId: string | null,
   practice: boolean,
   vec: number[],
 ): Promise<boolean> {
@@ -675,7 +715,7 @@ async function isRepeat(
   // Rejections from the old review queue still say "don't keep this".
   const rejected = await db.execute(sql`
     SELECT 1 FROM proposals
-    WHERE ${practice ? sql`TRUE` : sql`project_id = ${projectId}`}
+    WHERE ${practice ? sql`TRUE` : sql`project_key = ${projectKey}`}
       AND session_id IN (SELECT id FROM sessions WHERE owner = ${owner})
       AND status = 'rejected'
       AND reviewed_at IS NOT NULL
@@ -698,7 +738,9 @@ export type AcceptOutcome =
   | "superseded"
   | "duplicate"
   | "merged"
-  | "empty";
+  | "empty"
+  /** The project it names is one the person may not use. */
+  | "noAccess";
 
 /**
  * Turns a pending proposal into a memory. Goes through the normal create path,
@@ -713,7 +755,8 @@ export async function acceptProposal(
   id: string,
   principal: string,
   opts: {
-    projectKey: string;
+    /** Null only for a practice from a session whose project doesn't exist. */
+    projectKey: string | null;
     sessionId?: string | null;
     /** Throw rather than add when the dedup check can't run. */
     requireDedup?: boolean;
@@ -723,6 +766,8 @@ export async function acceptProposal(
     planned?: Awaited<ReturnType<typeof planMemory>>;
     /** Told the memory the proposal was stored as. */
     onMemory?: (id: string) => void;
+    /** Whom a project the memory makes belongs to; see `planMemory`. */
+    access?: Access;
   },
 ): Promise<AcceptOutcome | null> {
   const [claimed] = await db
@@ -740,7 +785,7 @@ export async function acceptProposal(
           providers,
           principal,
           proposalMemory(claimed, opts),
-          undefined,
+          opts.access,
           { requireDedup: opts.requireDedup, embedding: opts.embedding },
         )
       : "plan" in planned
@@ -759,6 +804,13 @@ export async function acceptProposal(
       .set({ status: "rejected" })
       .where(eq(proposals.id, id));
     return "empty";
+  }
+  if (result.status === 404) {
+    await db
+      .update(proposals)
+      .set({ status: "rejected" })
+      .where(eq(proposals.id, id));
+    return "noAccess";
   }
   const body = result.body as { id: string; outcome?: string };
   opts.onMemory?.(body.id);

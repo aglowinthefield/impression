@@ -29,7 +29,7 @@ export async function renameOwner(db: Db, from: string, to: string) {
         (f.extracted_at IS NOT NULL AND t.extracted_at IS NULL) AS "keepFrom"
       FROM sessions f JOIN sessions t
         ON t.owner = ${to} AND t.source = 'backfill'
-        AND t.project_id = f.project_id AND t.piece_hash = f.piece_hash
+        AND t.project_key = f.project_key AND t.piece_hash = f.piece_hash
       WHERE f.owner = ${from} AND f.source = 'backfill'`);
     for (const p of pairs) {
       const [keep, drop] = p.keepFrom ? [p.fid, p.tid] : [p.tid, p.fid];

@@ -1,6 +1,6 @@
 import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
-import { Access } from "./access.js";
+import { ADMIN_ACCESS, Access, findProject } from "./access.js";
 import { createApp } from "./app.js";
 import { createToken } from "./auth.js";
 import { memories, projects, proposals, sessions } from "./db/schema.js";
@@ -118,11 +118,7 @@ describe("project attribution", () => {
     const id = await upload([silk, ownCandidate, docs]);
     const [row] = await t.db.select().from(sessions).where(eq(sessions.id, id));
     // The session itself stays with the project it ran in.
-    const [own] = await t.db
-      .select()
-      .from(projects)
-      .where(eq(projects.id, row?.projectId as string));
-    expect(own?.key).toBe(home.key);
+    expect(row?.projectKey).toBe(home.key);
     expect(row?.candidates).toEqual([
       silk,
       { ...ownCandidate, files: [] },
@@ -213,7 +209,6 @@ describe("project attribution", () => {
 
   test("a fact about a repo the person can't reach is dropped", async () => {
     const id = await upload([silk]);
-    const [s] = await t.db.select().from(sessions).where(eq(sessions.id, id));
     reply = JSON.stringify({
       memories: [
         { content: "Secret repo fact", confidence: 0.9, project: docs.key },
@@ -222,7 +217,8 @@ describe("project attribution", () => {
     });
     const summary = await extractProposals(t.db, providers, {
       sessionId: id,
-      projectId: s?.projectId as string,
+      projectId:
+        (await findProject(t.db, ADMIN_ACCESS(), home.key))?.id ?? null,
       projectKey: home.key,
       owner: "alice",
       commitSha: "abc1234",
@@ -289,13 +285,13 @@ describe("project attribution", () => {
 
     test("when the person can't reach that repo, the fact is dropped and the practice kept", async () => {
       const id = await upload([silk]);
-      const [s] = await t.db.select().from(sessions).where(eq(sessions.id, id));
       const p = { ...practice, content: `${practice.content}, always` };
       const f = { ...ports, content: `${ports.content}, as of now` };
       reply = JSON.stringify({ memories: [p, f] });
       const summary = await extractProposals(t.db, providers, {
         sessionId: id,
-        projectId: s?.projectId as string,
+        projectId:
+          (await findProject(t.db, ADMIN_ACCESS(), home.key))?.id ?? null,
         projectKey: home.key,
         owner: "alice",
         commitSha: "abc1234",

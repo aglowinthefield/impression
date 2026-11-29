@@ -1,9 +1,9 @@
 import { eq, inArray, sql } from "drizzle-orm";
 import { Hono } from "hono";
 import { z } from "zod";
-import { findProject, memoryVisible } from "./access.js";
+import { canReach, findProject, memoryVisible } from "./access.js";
 import type { AuthEnv } from "./auth.js";
-import { changesField, changesSince } from "./changes.js";
+import { type ChangesProject, changesField, changesSince } from "./changes.js";
 import type { Db } from "./db/client.js";
 import { memories, projects } from "./db/schema.js";
 import { toDto, withAnchors } from "./memories.js";
@@ -74,10 +74,12 @@ export function searchRoutes(db: Db, providers: Providers) {
     ];
     if (q.scope) conds.push(sql`m.scope = ${q.scope}`);
     if (q.tag) conds.push(sql`${q.tag} = ANY(m.tags)`);
-    let projectId: string | null = null;
+    let changesProject: ChangesProject | null = null;
     if (q.project) {
       const p = await findProject(db, c.get("access"), q.project);
-      projectId = p?.id ?? null;
+      // A repo whose sessions left only practices has no project, but its practices' changes show.
+      if (p || canReach(c.get("access"), q.project))
+        changesProject = { id: p?.id ?? null, key: q.project };
       conds.push(p ? sql`m.project_id = ${p.id}` : sql`false`);
     }
     // What session start already gave this session is in its context; don't repeat it.
@@ -101,7 +103,7 @@ export function searchRoutes(db: Db, providers: Providers) {
       db,
       c.get("access"),
       principal,
-      projectId,
+      changesProject,
       q.changesSince,
     );
 
@@ -193,7 +195,7 @@ export function searchRoutes(db: Db, providers: Providers) {
           source: q.source,
           principal,
           access: c.get("access"),
-          projectId,
+          projectId: changesProject?.id ?? null,
           sessionKey: q.session,
           agent: q.agent,
         },

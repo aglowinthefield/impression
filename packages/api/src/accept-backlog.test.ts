@@ -35,11 +35,19 @@ test("accepts pending proposals above each owner's floor and drops the rest", as
   const projectId = project?.id as string;
   const [alice] = await t.db
     .insert(sessions)
-    .values({ projectId, owner: "alice", transcript: "a" })
+    .values({
+      projectKey: "github.com/acme/backlog",
+      owner: "alice",
+      transcript: "a",
+    })
     .returning();
   const [bob] = await t.db
     .insert(sessions)
-    .values({ projectId, owner: "bob", transcript: "b" })
+    .values({
+      projectKey: "github.com/acme/backlog",
+      owner: "bob",
+      transcript: "b",
+    })
     .returning();
   // Bob keeps more than the default.
   await t.db
@@ -68,6 +76,7 @@ test("accepts pending proposals above each owner's floor and drops the rest", as
   ) =>
     t.db.insert(proposals).values({
       projectId,
+      projectKey: "github.com/acme/backlog",
       sessionId,
       content,
       confidence,
@@ -137,7 +146,7 @@ async function backlog(key: string, owner = "carol") {
   const projectId = project?.id as string;
   const [session] = await t.db
     .insert(sessions)
-    .values({ projectId, owner, transcript: "t" })
+    .values({ projectKey: key, owner, transcript: "t" })
     .returning();
   let n = 0;
   const add = async (
@@ -148,6 +157,7 @@ async function backlog(key: string, owner = "carol") {
       .insert(proposals)
       .values({
         projectId,
+        projectKey: key,
         sessionId: session?.id,
         content,
         confidence: 0.9,

@@ -173,9 +173,11 @@ export const sessions = pgTable(
   "sessions",
   {
     id: uuid().primaryKey().defaultRandom(),
-    projectId: uuid()
-      .notNull()
-      .references(() => projects.id, { onDelete: "cascade" }),
+    /**
+     * The project key the session was uploaded for. Not a reference: a project row
+     * is made only when a memory lands in it, so a session may come first.
+     */
+    projectKey: text().notNull(),
     /** Who ended the session. Sessions are visible only to their owner. */
     owner: text().notNull(),
     agent: text(),
@@ -202,8 +204,13 @@ export const sessions = pgTable(
   },
   (t) => [
     index("sessions_session_key_idx").on(t.sessionKey),
+    index("sessions_owner_project_key_idx").on(
+      t.owner,
+      t.projectKey,
+      t.createdAt,
+    ),
     uniqueIndex("sessions_backfill_piece_idx")
-      .on(t.owner, t.projectId, t.pieceHash)
+      .on(t.owner, t.projectKey, t.pieceHash)
       .where(sql`${t.source} = 'backfill'`),
   ],
 );
@@ -216,9 +223,18 @@ export const proposals = pgTable(
   "proposals",
   {
     id: uuid().primaryKey().defaultRandom(),
-    projectId: uuid()
-      .notNull()
-      .references(() => projects.id, { onDelete: "cascade" }),
+    /**
+     * Where the proposal would be filed. Null while that project doesn't exist:
+     * practices follow the person and make none, and a project proposal whose
+     * first write failed hasn't made it yet.
+     */
+    projectId: uuid().references(() => projects.id, { onDelete: "cascade" }),
+    /**
+     * The repo extraction picked for it, or for a practice the session's. It
+     * outlives a first write that failed before its project existed, so a retry
+     * files it where it was meant.
+     */
+    projectKey: text(),
     sessionId: uuid().references(() => sessions.id, { onDelete: "set null" }),
     content: text().notNull(),
     /** User for practices (they follow the person), project for everything else. */
@@ -291,7 +307,8 @@ export const evalTurns = pgTable(
   {
     id: uuid().primaryKey().defaultRandom(),
     owner: text().notNull(),
-    projectId: uuid().references(() => projects.id, { onDelete: "cascade" }),
+    /** The project key the turns were pushed for. Not a reference, as for sessions. */
+    projectKey: text(),
     /** The agent's own session id, so a re-push updates the same rows. */
     agentSessionId: text().notNull(),
     turnIndex: integer().notNull(),
@@ -310,7 +327,7 @@ export const evalTurns = pgTable(
       t.agentSessionId,
       t.turnIndex,
     ),
-    index("eval_turns_project_idx").on(t.projectId),
+    index("eval_turns_owner_project_key_idx").on(t.owner, t.projectKey),
   ],
 );
 

@@ -1,4 +1,13 @@
-import { and, eq, inArray, or, type SQL, sql } from "drizzle-orm";
+import { projectNameFromKey } from "@impression/shared";
+import {
+  and,
+  eq,
+  inArray,
+  or,
+  type SQL,
+  type SQLWrapper,
+  sql,
+} from "drizzle-orm";
 import type { Db, Queryer } from "./db/client.js";
 import { projects } from "./db/schema.js";
 
@@ -44,6 +53,21 @@ export class Access {
       : byRepo;
   }
 
+  /**
+   * SQL for "this project key column is visible", for rows that keep a key
+   * rather than a project, such as sessions. A `path:` key needs a signed-in
+   * person; callers also limit those rows to their owner. Undefined means no limit.
+   */
+  keyCond(col: SQLWrapper): SQL | undefined {
+    if (this.admin) return undefined;
+    const byRepo = this.repos.size
+      ? inArray(sql`lower(${col})`, [...this.repos])
+      : sql`false`;
+    return this.userId
+      ? (or(byRepo, sql`${col} LIKE 'path:%'`) as SQL)
+      : byRepo;
+  }
+
   canSeeKey(key: string, createdBy: string | null): boolean {
     if (this.admin) return true;
     if (key.startsWith("path:"))
@@ -70,29 +94,48 @@ export async function findProject(db: Queryer, a: Access, key: string) {
   return p && a.canSeeKey(p.key, p.createdBy) ? p : null;
 }
 
-/** Creates the project if needed. Returns null if this request may not use that project. */
-export async function upsertProject(
+/**
+ * The project `key` names, as this request may use it: its id, `id: null` when it
+ * doesn't exist yet and this request may make it, or null when it may not use it.
+ * Writes nothing, so a caller makes the project with its first memory (`ensureProject`).
+ */
+export async function projectFor(
   db: Queryer,
   a: Access,
-  ref: { key: string; name?: string },
-) {
-  const name = ref.name ?? ref.key.split("/").pop() ?? ref.key;
-  if (
-    !a.admin &&
-    !ref.key.startsWith("path:") &&
-    !a.repos.has(ref.key.toLowerCase())
-  ) {
-    return null;
-  }
+  key: string,
+): Promise<{ id: string | null } | null> {
+  const [p] = await db.select().from(projects).where(eq(projects.key, key));
+  if (p) return a.canSeeKey(p.key, p.createdBy) ? { id: p.id } : null;
+  return canReach(a, key) ? { id: null } : null;
+}
+
+/**
+ * Makes the project if it doesn't exist and returns its id, or null if this
+ * request may not use it (another person's `path:` project took the key). Call it
+ * in the transaction that writes the project's first memory, so the two commit
+ * together. Without `a` the caller has checked access; the project is made with
+ * no owner. The name always comes from the key, as the CLI names it; a name a
+ * client sends is ignored.
+ */
+export async function ensureProject(
+  db: Queryer,
+  key: string,
+  a?: Access,
+): Promise<string | null> {
+  if (a && !canReach(a, key)) return null;
+  // Not DO UPDATE: that locks the project row exclusively, and inside a
+  // backfill's write transaction two pieces of one repo would deadlock.
   await db
     .insert(projects)
     .values({
-      key: ref.key,
-      name,
-      createdBy: ref.key.startsWith("path:") ? a.userId : null,
+      key,
+      name: projectNameFromKey(key),
+      createdBy: a && key.startsWith("path:") ? a.userId : null,
     })
     .onConflictDoNothing({ target: projects.key });
-  return findProject(db, a, ref.key);
+  const [p] = await db.select().from(projects).where(eq(projects.key, key));
+  if (!p) return null;
+  return !a || a.canSeeKey(p.key, p.createdBy) ? p.id : null;
 }
 
 /**

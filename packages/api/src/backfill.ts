@@ -1,16 +1,10 @@
 import { and, eq, exists, inArray, isNull, lte, or, sql } from "drizzle-orm";
 import { Hono } from "hono";
 import { z } from "zod";
-import { type Access, findProject } from "./access.js";
+import { type Access, canReach, findProject } from "./access.js";
 import type { AuthEnv } from "./auth.js";
 import type { Db, Queryer } from "./db/client.js";
-import {
-  memories,
-  projects,
-  proposals,
-  sessions,
-  usageEvents,
-} from "./db/schema.js";
+import { memories, proposals, sessions, usageEvents } from "./db/schema.js";
 import { logEvent } from "./events.js";
 import {
   MAX_PROMPT_CHARS,
@@ -321,20 +315,16 @@ export function backfillRoutes(
     const { project: key, pieces } = parsed.data;
     const owner = c.get("principal");
 
-    const [p] = await db
-      .select({ id: projects.id })
-      .from(projects)
-      .where(eq(projects.key, key));
     const hashes = [...new Set(pieces.map((x) => x.hash))];
     const done = new Set<string>();
-    if (p && hashes.length) {
+    if (hashes.length) {
       const rows = await db
         .select({ hash: sessions.pieceHash })
         .from(sessions)
         .where(
           and(
             eq(sessions.owner, owner),
-            eq(sessions.projectId, p.id),
+            eq(sessions.projectKey, key),
             eq(sessions.source, "backfill"),
             inArray(sessions.pieceHash, hashes),
             sql`${sessions.extractedAt} IS NOT NULL`,
@@ -393,8 +383,23 @@ export function backfillRoutes(
     if (!key) return c.json({ error: "project is required" }, 400);
     const owner = c.get("principal");
     // Someone who lost access to the repo can't change memories others there see.
-    const p = await findProject(db, c.get("access"), key);
-    if (!p) return c.json({ error: "project not found" }, 404);
+    // Without a project the caller can see (its sessions left only practices, or
+    // the `path:` key's project is someone else's), it is undone by key, as long
+    // as the caller could upload sessions there and did.
+    const access = c.get("access");
+    const p = await findProject(db, access, key);
+    if (
+      !p &&
+      (!canReach(access, key) ||
+        (
+          await db
+            .select({ id: sessions.id })
+            .from(sessions)
+            .where(and(eq(sessions.owner, owner), eq(sessions.projectKey, key)))
+            .limit(1)
+        ).length === 0)
+    )
+      return c.json({ error: "project not found" }, 404);
     const retired = await db.transaction(async (tx) => {
       const rows = await tx
         .select({
@@ -410,13 +415,13 @@ export function backfillRoutes(
           and(
             eq(memories.owner, owner),
             eq(sessions.owner, owner),
-            eq(sessions.projectId, p.id),
+            eq(sessions.projectKey, key),
             eq(sessions.source, "backfill"),
             inArray(memories.status, ["active", "possibly_stale"]),
             // Only memories filed in this repo, or the person's own practices;
             // never ones extraction filed in another repo the session touched.
             or(
-              eq(memories.projectId, p.id),
+              p ? eq(memories.projectId, p.id) : undefined,
               and(eq(memories.scope, "user"), isNull(memories.projectId)),
             ),
             // Only memories extraction wrote from this session, not a manual

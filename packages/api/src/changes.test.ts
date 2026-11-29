@@ -2,7 +2,7 @@ import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { createApp } from "./app.js";
 import { createToken } from "./auth.js";
-import { memoryEvents, projects, sessions, users } from "./db/schema.js";
+import { memoryEvents, sessions, users } from "./db/schema.js";
 import { type EventActor, type EventKind, logEvent } from "./events.js";
 import type { RepoAccess } from "./repo-access.js";
 import { MORE_CAP } from "./changes.js";
@@ -105,11 +105,10 @@ const session = async (
   source: "hook" | "backfill",
   key = project.key,
 ) => {
-  const [p] = await t.db.select().from(projects).where(eq(projects.key, key));
   const [s] = await t.db
     .insert(sessions)
     .values({
-      projectId: p?.id as string,
+      projectKey: key,
       owner,
       transcript: "",
       source,
@@ -349,6 +348,45 @@ describe("changesSince on session start and search", () => {
       { kind: "saved", content: "About another repo" },
       { kind: "saved", content: "Squash before merging" },
     ]);
+  });
+
+  test("a practice from a session in a repo with no project shows there", async () => {
+    const { name, tok } = await person();
+    const bare = "github.com/acme/practices-only-changes";
+    const start = (await core(tok, "now", bare))?.cursor as string;
+    const made = await add(tok, "Rebase before opening a PR", {
+      scope: "user",
+      project: undefined,
+      tags: ["practice"],
+    });
+    await event(
+      made,
+      "extracted",
+      "extraction",
+      name,
+      {},
+      await session(name, "hook", bare),
+    );
+    expect((await core(tok, start, bare))?.items).toEqual([
+      { kind: "saved", content: "Rebase before opening a PR" },
+    ]);
+  });
+
+  test("a practice citing another person's session doesn't show in that session's repo", async () => {
+    const me = await person();
+    const other = await person();
+    const secret = "github.com/acme/someone-elses-repo";
+    const theirs = await session(other.name, "hook", secret);
+    const start = (await core(me.tok, "now", secret))?.cursor as string;
+    // A caller may name any session id when they add a memory.
+    await add(me.tok, "Probe for a session's repo", {
+      scope: "user",
+      project: undefined,
+      tags: ["practice"],
+      agent: "extraction",
+      sessionId: theirs,
+    });
+    expect((await core(me.tok, start, secret))?.items).toEqual([]);
   });
 
   test("a rewrite whose replacement the person can't see, or that is gone, shows nothing", async () => {
