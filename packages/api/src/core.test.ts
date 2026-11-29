@@ -156,7 +156,8 @@ describe("practices", () => {
     for (let i = 0; i < 201; i++)
       await practiceFrom(key, `crowd practice ${i}`);
     expect(split(await coreAs(key, 200)).others).toBe(1);
-  });
+    // 402 sequential requests take 3-4 s alone, past the 5 s default under load.
+  }, 20_000);
 
   test("only those learned in a session in this project are served", async () => {
     const here = "github.com/acme/here";
