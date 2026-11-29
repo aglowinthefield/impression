@@ -3,7 +3,7 @@ import { Hono } from "hono";
 import { z } from "zod";
 import { canReach, findProject, memoryVisible } from "./access.js";
 import type { AuthEnv } from "./auth.js";
-import { changesField, changesSince } from "./changes.js";
+import { type ChangesProject, changesField, changesSince } from "./changes.js";
 import type { Db } from "./db/client.js";
 import { memories, sessions } from "./db/schema.js";
 import { PRACTICE_TAG } from "./extract.js";
@@ -118,10 +118,12 @@ export function coreRoutes(db: Db) {
       eq(memories.status, "active"),
       await memoryVisible(db, c.get("access"), principal),
     ];
-    let projectId: string | null = null;
+    let changesProject: ChangesProject | null = null;
     if (q.project) {
       const p = await findProject(db, c.get("access"), q.project);
-      projectId = p?.id ?? null;
+      // A repo whose sessions left only practices has no project, but its practices' changes show.
+      if (p || canReach(c.get("access"), q.project))
+        changesProject = { id: p?.id ?? null, key: q.project };
       // User memories without a project still apply everywhere.
       where.push(
         p
@@ -143,7 +145,13 @@ export function coreRoutes(db: Db) {
 
     const [{ items, tokens: used }, changes] = await Promise.all([
       coreSet(db, where, q.budget),
-      changesField(db, c.get("access"), principal, projectId, q.changesSince),
+      changesField(
+        db,
+        c.get("access"),
+        principal,
+        changesProject,
+        q.changesSince,
+      ),
     ]);
     await logServes(
       db,
@@ -152,7 +160,7 @@ export function coreRoutes(db: Db) {
         source: "core",
         principal,
         access: c.get("access"),
-        projectId,
+        projectId: changesProject?.id ?? null,
         sessionKey: q.session,
         agent: q.agent,
       },

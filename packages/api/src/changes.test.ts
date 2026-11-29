@@ -2,7 +2,7 @@ import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { createApp } from "./app.js";
 import { createToken } from "./auth.js";
-import { memoryEvents, projects, sessions, users } from "./db/schema.js";
+import { memoryEvents, sessions, users } from "./db/schema.js";
 import { type EventActor, type EventKind, logEvent } from "./events.js";
 import type { RepoAccess } from "./repo-access.js";
 import { MORE_CAP } from "./changes.js";
@@ -105,11 +105,10 @@ const session = async (
   source: "hook" | "backfill",
   key = project.key,
 ) => {
-  const [p] = await t.db.select().from(projects).where(eq(projects.key, key));
   const [s] = await t.db
     .insert(sessions)
     .values({
-      projectId: p?.id as string,
+      projectKey: key,
       owner,
       transcript: "",
       source,
@@ -348,6 +347,28 @@ describe("changesSince on session start and search", () => {
     expect((await core(tok, otherStart, other))?.items).toEqual([
       { kind: "saved", content: "About another repo" },
       { kind: "saved", content: "Squash before merging" },
+    ]);
+  });
+
+  test("a practice from a session in a repo with no project shows there", async () => {
+    const { name, tok } = await person();
+    const bare = "github.com/acme/practices-only-changes";
+    const start = (await core(tok, "now", bare))?.cursor as string;
+    const made = await add(tok, "Rebase before opening a PR", {
+      scope: "user",
+      project: undefined,
+      tags: ["practice"],
+    });
+    await event(
+      made,
+      "extracted",
+      "extraction",
+      name,
+      {},
+      await session(name, "hook", bare),
+    );
+    expect((await core(tok, start, bare))?.items).toEqual([
+      { kind: "saved", content: "Rebase before opening a PR" },
     ]);
   });
 
