@@ -577,6 +577,11 @@ describe("AC7: the migration", () => {
       // that project, which holds no memory, but remembers its key.
       await sql`INSERT INTO proposals (project_id, content, scope, confidence) VALUES (${served?.id}, 'a practice', 'user', 0.9)`;
       await sql`INSERT INTO proposals (project_id, content, scope, confidence) VALUES (${kept?.id}, 'a fact', 'project', 0.9)`;
+      // A practice served at session start in / logged that project. The serve
+      // stays, without it.
+      const [practice] =
+        await sql`INSERT INTO memories (scope, owner, content, author, tags) VALUES ('user', 'tom', 'a served practice', 'tom', '{practice}') RETURNING id`;
+      await sql`INSERT INTO memory_serves (memory_id, project_id, principal, source) VALUES (${practice?.id}, ${root?.id}, 'tom', 'core')`;
 
       await migrate(db, { migrationsFolder: MIGRATIONS_DIR });
 
@@ -607,6 +612,8 @@ describe("AC7: the migration", () => {
         "path:/",
         "path:/home/tom/somewhere.garden",
       ]);
+      const serves = await sql`SELECT memory_id, project_id FROM memory_serves`;
+      expect(serves).toEqual([{ memory_id: practice?.id, project_id: null }]);
       const turns = await sql`SELECT project_key FROM eval_turns`;
       expect(turns.map((r) => r.project_key)).toEqual([
         "path:/home/tom/somewhere.garden",

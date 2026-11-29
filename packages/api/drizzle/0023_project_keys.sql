@@ -21,6 +21,12 @@ UPDATE "proposals" SET "project_key" = "projects"."key" FROM "projects" WHERE "p
 UPDATE "proposals" SET "project_id" = NULL
 WHERE "project_id" IS NOT NULL
   AND NOT EXISTS (SELECT 1 FROM "memories" WHERE "memories"."project_id" = "proposals"."project_id");--> statement-breakpoint
+-- A serve logged at session start in a folder with no memories (a practice
+-- served in ~ or /tmp) named that folder's project. Nothing reads a serve's
+-- project, so drop it rather than keep the project alive.
+UPDATE "memory_serves" SET "project_id" = NULL
+WHERE "project_id" IS NOT NULL
+  AND NOT EXISTS (SELECT 1 FROM "memories" WHERE "memories"."project_id" = "memory_serves"."project_id");--> statement-breakpoint
 CREATE INDEX "eval_turns_owner_project_key_idx" ON "eval_turns" USING btree ("owner","project_key");--> statement-breakpoint
 CREATE INDEX "sessions_owner_project_key_idx" ON "sessions" USING btree ("owner","project_key","created_at");--> statement-breakpoint
 CREATE UNIQUE INDEX "sessions_backfill_piece_idx" ON "sessions" USING btree ("owner","project_key","piece_hash") WHERE "sessions"."source" = 'backfill';--> statement-breakpoint
