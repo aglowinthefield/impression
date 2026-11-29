@@ -140,7 +140,8 @@ export default function (pi: ExtensionAPI, deps: Deps = { loadCli }) {
     });
 
   // /impression lists what the footer counts. It reads the memories from the session's
-  // own entries, so a resumed session shows what it was given before.
+  // own entries, so a resumed session shows what it was given before. Session-start
+  // memories go in with the first prompt, so until then it lists those as waiting.
   if (typeof pi.registerCommand === "function")
     pi.registerCommand("impression", {
       description: "Show the memories Impression gave this session",
@@ -153,10 +154,17 @@ export default function (pi: ExtensionAPI, deps: Deps = { loadCli }) {
               ? m.content.split("\n").filter((l) => l.startsWith("- "))
               : [];
           });
+          const waiting = injected
+            ? []
+            : context.split("\n").filter((l) => l.startsWith("- "));
+          const count = (n: number) =>
+            `${n} ${n === 1 ? "memory" : "memories"}`;
           ctx.ui.notify(
             lines.length
-              ? `Impression gave this session ${lines.length} ${lines.length === 1 ? "memory" : "memories"}:\n${lines.join("\n")}`
-              : "Impression hasn't given this session any memories.",
+              ? `Impression gave this session ${count(lines.length)}:\n${lines.join("\n")}`
+              : waiting.length
+                ? `Impression will give this session ${count(waiting.length)} with your first prompt:\n${waiting.join("\n")}`
+                : "Impression hasn't given this session any memories.",
             "info",
           );
         } catch {}
