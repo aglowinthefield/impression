@@ -1,5 +1,5 @@
 import { type ReactNode, useCallback, useEffect, useState } from "react";
-import { api } from "./api";
+import { api, type Project } from "./api";
 import { Memories } from "./Memories";
 import { ago } from "./time";
 
@@ -22,9 +22,11 @@ interface LastRun {
 /** The Memories tab: your concepts in the project on the left, their memories on the right. */
 export function MemoriesPage({
   project,
+  projects,
   filter,
 }: {
   project: string;
+  projects?: Project[];
   filter?: ReactNode;
 }) {
   const [concepts, setConcepts] = useState<Concept[] | null>(null);
@@ -159,7 +161,12 @@ export function MemoriesPage({
             )}
           </header>
         )}
-        <Memories project={project} concept={selected} filter={filter} />
+        <Memories
+          project={project}
+          projects={projects}
+          concept={selected}
+          filter={filter}
+        />
       </div>
     </div>
   );

@@ -1,5 +1,5 @@
 import { type ReactNode, useCallback, useEffect, useState } from "react";
-import { api } from "./api";
+import { api, type Project } from "./api";
 import { Markdown } from "./Markdown";
 import { ago } from "./time";
 
@@ -31,11 +31,14 @@ export function usage(m: Pick<Memory, "uses" | "lastUsedAt">): string | null {
 function Row({
   m,
   project,
+  projectName,
   knownTags,
   onChange,
 }: {
   m: Memory;
   project: string;
+  /** The memory's project as the API names it, shown when listing every project. */
+  projectName?: string;
   knownTags: string[];
   onChange: () => void;
 }) {
@@ -160,7 +163,7 @@ function Row({
         )}
       </div>
       <small>
-        {!project && m.project ? `${m.project.split("/").pop()} · ` : ""}
+        {!project && m.project ? `${projectName ?? m.project} · ` : ""}
         {m.scope}
         {m.pathPrefix ? ` · ${m.pathPrefix}` : ""}
         {m.status !== "active" ? ` · ${m.status.replace("_", " ")}` : ""}
@@ -195,10 +198,13 @@ function Row({
  */
 export function Memories({
   project,
+  projects = [],
   concept = "",
   filter,
 }: {
   project: string;
+  /** Every project you can see, for naming each memory's project when `project` is empty. */
+  projects?: Project[];
   concept?: string;
   filter?: ReactNode;
 }) {
@@ -308,6 +314,7 @@ export function Memories({
             key={m.id}
             m={m}
             project={project}
+            projectName={projects.find((p) => p.key === m.project)?.name}
             knownTags={knownTags}
             onChange={load}
           />

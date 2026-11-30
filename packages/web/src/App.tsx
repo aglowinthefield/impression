@@ -240,7 +240,7 @@ function Shell({ onSignOut }: { onSignOut: () => void }) {
         {tab === "Memories" && firstRun && setup ? (
           <Welcome status={setup} />
         ) : tab === "Memories" ? (
-          <MemoriesPage project={project} filter={filter} />
+          <MemoriesPage project={project} projects={projects} filter={filter} />
         ) : tab === "Settings" ? (
           <Settings projects={projects} />
         ) : tab === "Debug" ? (
