@@ -534,7 +534,8 @@ export function activityRoutes(db: Db, providers: Providers) {
           e.ev.memoryId,
           "undone",
           { actor: "person", principal },
-          { kind: e.ev.kind },
+          // The text before the undo, for a webhook's `previous`.
+          { kind: e.ev.kind, contentBefore: e.m.content },
         );
         await tx
           .update(memoryEvents)
