@@ -1033,14 +1033,21 @@ export function memoryRoutes(db: Db, providers: Providers) {
           sql`SELECT pg_advisory_xact_lock(${memoryLockKey(id)})`,
         );
         const [gone] = await tx
-          .delete(memories)
-          .where(eq(memories.id, id))
-          .returning({
+          .select({
             owner: memories.owner,
             projectId: memories.projectId,
             tags: memories.tags,
-          });
-        if (gone) await queueDeliveries(tx, "deleted", gone, { memoryId: id });
+          })
+          .from(memories)
+          .where(eq(memories.id, id))
+          .for("update");
+        if (!gone) return;
+        // Webhooks before their delivery rows, the order deleting a webhook
+        // takes them in: queue the `deleted` deliveries (which lock their
+        // webhooks) before the delete cascades to the memory's other
+        // deliveries. They carry `memory_id`, no foreign key, so they stay.
+        await queueDeliveries(tx, "deleted", gone, { memoryId: id });
+        await tx.delete(memories).where(eq(memories.id, id));
       });
       return c.body(null, 204);
     }

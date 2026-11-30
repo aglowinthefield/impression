@@ -125,6 +125,11 @@ describe("delivery state machine", () => {
       state: "cancelled",
       attempts: 2,
     });
+    // A 2xx is delivered: the receiver got it, whatever happened meanwhile.
+    for (const webhookActive of [true, false])
+      expect(
+        nextDelivery(stopped, { type: "answered", ok: true, webhookActive }),
+      ).toEqual({ state: "delivered", attempts: 2 });
     // No path from a stopped attempt reaches pending.
     const back = edges.filter(
       ([from, , to]) =>

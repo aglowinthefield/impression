@@ -1312,17 +1312,37 @@ describe("who owns an attempt (AC5, AC8, AC12, AC14, AC15)", () => {
     expect(w?.state).toBe("active");
   });
 
-  test("an attempt that errs before its POST is given back uncounted", async () => {
-    await addHook(alice);
-    await remember(alice, "a memory whose payload can't be read this time");
-    vi.spyOn(hooks, "payload").mockRejectedValueOnce(new Error("db hiccup"));
+  test("an error before the POST counts as a failed attempt, so one that always recurs fails at 8", async () => {
+    const h = await addHook(alice);
+    await remember(alice, "a memory whose payload can never be read");
+    vi.spyOn(hooks, "payload").mockRejectedValue(new Error("db hiccup"));
     const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    const before = Date.now();
     expect(await hooks.sweep()).toBe(1);
     expect(err).toHaveBeenCalled();
+    const [d1] = await deliveries();
+    expect(d1).toMatchObject({
+      state: "pending",
+      attempts: 1,
+      lastError: "not sent: the delivery couldn't be prepared",
+    });
+    // On the normal retry schedule, not straight back into the next sweep.
+    const wait =
+      (d1 as { nextAttemptAt: Date }).nextAttemptAt.getTime() - before;
+    expect(wait).toBeGreaterThan(23_000);
+    // Capped: a loop that gave attempts back would run all 20 sweeps.
+    for (let i = 0; i < 20; i++) {
+      await t.db.execute(
+        sql`UPDATE webhook_deliveries SET next_attempt_at = now() WHERE state = 'pending'`,
+      );
+      if ((await hooks.sweep()) === 0) break;
+    }
     expect(rx.hits).toEqual([]);
     expect(await deliveries()).toMatchObject([
-      { state: "pending", attempts: 0 },
+      { state: "failed", attempts: 8 },
     ]);
+    const [w] = await t.db.select().from(webhooks).where(eq(webhooks.id, h.id));
+    expect(w).toMatchObject({ state: "disabled", disabledReason: "failing" });
   });
 
   test("a late answer from a lost lease doesn't overwrite the new owner's result", async () => {
@@ -1458,6 +1478,36 @@ describe("who owns an attempt (AC5, AC8, AC12, AC14, AC15)", () => {
     expect(rx.hits).toEqual([]);
   });
 
+  test("disabled while a POST is held, a 2xx answer is delivered: the receiver got it", async () => {
+    const h = await addHook(alice);
+    const held = gate();
+    const one = arrivals(1);
+    rx.answer(async () => {
+      one.tick();
+      await held.promise;
+      return { status: 204 };
+    });
+    await remember(alice, "a memory delivered while its webhook goes off");
+    const sweep = hooks.sweep();
+    await one.promise;
+    await json(
+      call(alice, "PATCH", `/settings/webhooks/${h.id}`, { enabled: false }),
+      200,
+    );
+    held.open();
+    await sweep;
+    expect(await deliveries()).toMatchObject([
+      { state: "delivered", attempts: 1, lastStatus: 204 },
+    ]);
+    rx.reset();
+    await json(
+      call(alice, "PATCH", `/settings/webhooks/${h.id}`, { enabled: true }),
+      200,
+    );
+    await drain();
+    expect(rx.hits).toEqual([]);
+  });
+
   test("disable then re-enable between claim and POST: nothing is sent, and it is cancelled", async () => {
     const h = await addHook(alice);
     await remember(alice, "a memory claimed just before its webhook goes off");
@@ -1517,7 +1567,60 @@ describe("webhook changes racing memory changes", () => {
     }
     expect(statuses.filter((s) => s >= 500)).toEqual([]);
     expect(statuses).toHaveLength(400);
-  });
+    // 100 rounds of real races: seconds of work, more on a loaded machine.
+  }, 60_000);
+});
+
+/** Resolves once `n` sessions on this database wait on a lock. */
+async function lockWaiters(n: number) {
+  for (;;) {
+    const [r] = await t.db.execute<{ n: number }>(sql`
+      SELECT count(DISTINCT l.pid)::int AS n FROM pg_locks l
+      JOIN pg_stat_activity a ON a.pid = l.pid
+      WHERE NOT l.granted AND a.datname = current_database()`);
+    if ((r?.n ?? 0) >= n) return;
+    await new Promise((r) => setImmediate(r));
+  }
+}
+
+describe("lock order: webhooks before their delivery rows", () => {
+  for (const first of ["hard delete", "webhook delete"] as const)
+    test(`a hard delete and a webhook delete held at a shared delivery row, the ${first} first, both finish`, async () => {
+      const gone = await addHook(alice);
+      const kept = await addHook(alice, {
+        url: rx.url("/second"),
+        events: ["saved", "deleted"],
+      });
+      const m = await remember(alice, "a memory deleted with its webhook");
+      const [shared] = (await deliveries()).filter(
+        (d) => d.webhookId === gone.id,
+      );
+      // The barrier: a row lock both deletes need, held until both wait.
+      const locked = gate();
+      const release = gate();
+      const holder = t.db.transaction(async (tx) => {
+        await tx.execute(
+          sql`SELECT 1 FROM webhook_deliveries WHERE id = ${shared?.id} FOR UPDATE`,
+        );
+        locked.open();
+        await release.promise;
+      });
+      await locked.promise;
+      const hard = () => call(alice, "DELETE", `/memories/${m.id}?hard=true`);
+      const hook = () => call(alice, "DELETE", `/settings/webhooks/${gone.id}`);
+      const a = first === "hard delete" ? hard() : hook();
+      await lockWaiters(1);
+      const b = first === "hard delete" ? hook() : hard();
+      await lockWaiters(2);
+      release.open();
+      await holder;
+      const statuses = (await Promise.all([a, b])).map((r) => r.status);
+      expect(statuses).toEqual([204, 204]);
+      const left = await deliveries();
+      expect(left.map((d) => [d.webhookId, d.type, d.memoryId])).toEqual([
+        [kept.id, "memory.deleted", m.id],
+      ]);
+    });
 });
 
 describe("pruning and metrics (AC17, AC18)", () => {
@@ -1560,6 +1663,27 @@ describe("pruning and metrics (AC17, AC18)", () => {
       'impression_webhook_deliveries_total{outcome="delivered"} 1',
     );
     expect(text).toContain('impression_webhook_sweeps_total{result="ok"}');
+  });
+
+  test("a lease that ran out below 8 attempts is counted as expired when reclaimed", async () => {
+    const metered = sender();
+    await addHook(alice);
+    await remember(alice, "a memory whose first sender dies");
+    expect((await sender().claim())?.attempts).toBe(1); // ...and never sends.
+    await t.db.execute(
+      sql`UPDATE webhook_deliveries SET lease_until = now() - interval '1 second'`,
+    );
+    while ((await metered.sweep()) > 0);
+    const text = metered.metrics.render();
+    expect(text).toContain(
+      'impression_webhook_deliveries_total{outcome="expired"} 1',
+    );
+    expect(text).toContain(
+      'impression_webhook_deliveries_total{outcome="delivered"} 1',
+    );
+    expect(await deliveries()).toMatchObject([
+      { state: "delivered", attempts: 2 },
+    ]);
   });
 
   test("the stalled-sweep alert fires when a waiting delivery is 15 minutes overdue", async () => {

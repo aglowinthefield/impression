@@ -49,13 +49,19 @@ export type DeliveryState =
 export type DeliveryEvent =
   /** A sweep claims it: the attempt counts now, so a crash still uses one up. */
   | { type: "claim" }
-  /** The attempt finished. `webhookActive` is false once the webhook was disabled or deleted. */
+  /**
+   * The attempt finished: answered, failed to connect, or erred before its
+   * POST (a failure that counts like any other). `webhookActive` is false once
+   * the webhook was disabled or deleted. A 2xx is delivered even if stopped:
+   * the receiver got it.
+   */
   | { type: "answered"; ok: boolean; webhookActive: boolean }
   /** The claimer died: its lease ran out before it recorded a result. */
   | { type: "leaseExpired" }
   /**
    * The webhook was disabled or deleted. What waits is cancelled; an attempt
-   * under way is marked stopped, so it ends cancelled whatever happens next.
+   * under way is marked stopped, so it ends delivered on a 2xx and cancelled
+   * otherwise, never retried.
    */
   | { type: "webhookStopped" }
   /** A finished delivery is old enough to remove. */
@@ -386,12 +392,9 @@ export class Webhooks {
    * `own` checks it again just before it.
    */
   async claim(skip: string[] = []): Promise<Claimed | null> {
-    const [c] = await this.db.execute<Claimed>(sql`
-      UPDATE webhook_deliveries
-      SET state = 'sending', attempts = attempts + 1,
-        lease_until = clock_timestamp() + ${this.leaseMs} * interval '1 millisecond'
-      WHERE id = (
-        SELECT d.id FROM webhook_deliveries d
+    const [c] = await this.db.execute<Claimed & { reclaimed: boolean }>(sql`
+      WITH due AS (
+        SELECT d.id, d.state = 'sending' AS reclaimed FROM webhook_deliveries d
         JOIN webhooks w ON w.id = d.webhook_id
         WHERE w.state = 'active' AND d.attempts < ${MAX_ATTEMPTS} AND NOT d.stopped AND (
           (d.state = 'pending' AND d.next_attempt_at <= now())
@@ -407,14 +410,25 @@ export class Webhooks {
         ORDER BY d.next_attempt_at, d.id
         LIMIT 1
         FOR UPDATE OF d SKIP LOCKED)
-      RETURNING id, webhook_id, event_id, memory_id, type, attempts, created_at`);
-    return c ?? null;
+      UPDATE webhook_deliveries u
+      SET state = 'sending', attempts = u.attempts + 1,
+        lease_until = clock_timestamp() + ${this.leaseMs} * interval '1 millisecond'
+      FROM due WHERE u.id = due.id
+      RETURNING u.id, u.webhook_id, u.event_id, u.memory_id, u.type, u.attempts,
+        u.created_at, due.reclaimed`);
+    if (!c) return null;
+    // A claimer died mid-attempt: its attempt counted, and ends here.
+    if (c.reclaimed) this.count("expired");
+    const { reclaimed: _, ...claimed } = c;
+    return claimed;
   }
 
   /**
-   * Sends one claimed attempt and records its result. An error before the POST
-   * gives the attempt back uncounted, so only a claim that reaches its POST, or
-   * dies, uses one up.
+   * Sends one claimed attempt and records its result. Every claim uses up an
+   * attempt: an error before the POST is recorded as a failed one, retried on
+   * the normal schedule, so an error that keeps recurring still ends at 8.
+   * Only a claim that stands down (another sweep took the row, or it is gone)
+   * records nothing.
    */
   async attempt(c: Claimed) {
     let posted = false;
@@ -427,18 +441,14 @@ export class Webhooks {
         `webhook delivery ${c.id} (webhook ${c.webhook_id}) failed to send:`,
         err instanceof Error ? err.message : err,
       );
-      if (!posted) await this.giveBack(c).catch(() => {});
+      // After the POST, a failed record leaves the lease to run out instead.
+      if (!posted)
+        await this.finish(c, {
+          status: null,
+          error: "not sent: the delivery couldn't be prepared",
+          blocked: false,
+        }).catch(() => {});
     }
-  }
-
-  /** An attempt that never reached its POST: pending again, the count undone, tried next sweep. */
-  private async giveBack(c: Claimed) {
-    await this.db.execute(sql`
-      UPDATE webhook_deliveries
-      SET state = 'pending', attempts = attempts - 1, lease_until = NULL,
-        next_attempt_at = clock_timestamp() + ${SWEEP_MS} * interval '1 millisecond'
-      WHERE id = ${c.id} AND state = 'sending' AND attempts = ${c.attempts}
-        AND NOT stopped`);
   }
 
   private async send(c: Claimed, posting: () => void) {

@@ -36,11 +36,10 @@ stateDiagram-v2
   pending --> sending: a free worker claims it (attempts + 1, lease)
   sending --> sending: owner check passes, lease renewed, POST
   sending --> sending: lease ran out, another sweep reclaims it (attempts + 1)
-  sending --> delivered: 2xx
-  sending --> pending: failed, attempts < 8
-  sending --> pending: error before the POST, attempt given back
-  sending --> failed: failed, or lease ran out, at attempts = 8
-  sending --> cancelled: stopped, or webhook not active
+  sending --> delivered: 2xx, stopped or not
+  sending --> pending: failed or erred before the POST, attempts < 8, not stopped
+  sending --> failed: failed, erred, or lease ran out, at attempts = 8
+  sending --> cancelled: failed or lease ran out while stopped, or webhook not active
   pending --> cancelled: webhook disabled or deleted
   delivered --> [*]: pruned after 30 days
   failed --> [*]: pruned after 30 days
@@ -53,10 +52,10 @@ stateDiagram-v2
 - Claim: each of a sweep's 4 workers claims one due row only when it is free to send it, so a lease starts just before its own POST. The claim counts the attempt and sets a 40 s lease (the 10 s timeout and 30 s to record). Caps per sweep: 50 attempts, 10 per webhook. A due row is `pending` past `next_attempt_at`, or `sending` with its lease run out, attempts < 8 and not stopped.
 - Owner check, just before the POST: the row is still `sending` with the claim's attempts count (the claim's token), not stopped, and its webhook is active. It then renews the lease past the timeout. If the check fails, nothing is sent: a stopped row or inactive webhook is cancelled, a row another sweep took is left to it. Only the owner records a result.
 - `sending → delivered` on 2xx; `sending → pending` on failure with attempts < 8 (next time from AC6's schedule, ±20 % jitter); `sending → failed` at 8, which may disable the webhook (below).
-- An error before the POST gives the attempt back: `pending`, attempts − 1, tried next sweep. A crash leaves the lease to run out: the next sweep reclaims the row with the attempt counted (AC13), fails it if that was the 8th, or cancels it if stopped.
-- Disabling or deleting the webhook cancels `pending` rows and marks `sending` rows stopped (AC14). A stopped row ends `cancelled` whatever its POST answers, even if the webhook is enabled again first.
-- Hard delete: the sender holds a shared session advisory lock on each memory it reads (`webhook-memory:<id>`), from before it reads them until its POST ends, on one connection per send. The hard delete takes the same lock exclusive in its transaction before deleting, so it waits for POSTs under way, and a POST that starts after it commits reads the memory gone.
-- Never: a delivery for a memory its webhook's owner doesn't own; attempts above 8; two leases on one row. Eventually: every row is `delivered`, `failed` or `cancelled`.
+- Every claim uses up an attempt. An error before the POST (the payload can't be read, say) is recorded as a failed attempt with its error and follows the same schedule, so an error that keeps recurring still fails the row at 8. Only a claim that stands down records nothing: another sweep took the row, which counted its own attempt, or the row is gone. A crash leaves the lease to run out: the next sweep reclaims the row with the attempt counted (AC13) and counts the outcome `expired`, fails it if that was the 8th, or cancels it if stopped.
+- Disabling or deleting the webhook cancels `pending` rows and marks `sending` rows stopped (AC14). A stopped row is never retried, even if the webhook is enabled again first: a 2xx answer makes it `delivered`, since the receiver got it, and any other result, or its lease running out, makes it `cancelled`.
+- Hard delete: the sender holds a shared session advisory lock on each memory it reads (`webhook-memory:<id>`), from before it reads them until its POST ends, on one connection per send. The hard delete takes the same lock exclusive in its transaction before deleting, so it waits for POSTs under way, and a POST that starts after it commits reads the memory gone. It then queues the `deleted` deliveries before it deletes the row, so it locks webhooks before delivery rows, the order deleting a webhook takes them in.
+- Never: a delivery for a memory its webhook's owner doesn't own; attempts above 8; two leases on one row. Eventually: every row is `delivered`, `failed` or `cancelled`, within 8 claims, since every claim counts one attempt; a stopped row never goes back to `pending`.
 
 Webhook state: `active ↔ disabled`. Auto-disable (`failing`, AC8) happens in the same transaction that marks a delivery `failed`, when `last_success_at` is older than that delivery's `created_at`. An unreadable secret or URL (the GitHub client secret was rotated) disables it with `secret_unreadable`. Enabling sets `active` and nothing is replayed.
 
@@ -78,7 +77,7 @@ Routes under `/settings/webhooks`, owner-only:
 
 Pruning runs in the sweep: delete finished rows older than 30 days, 1,000 per sweep.
 
-Observability: counters `impression_webhook_deliveries_total{outcome}` (`delivered`, `retry`, `failed`, `cancelled`, `blocked`) and `impression_webhook_sweeps_total{result}` on the existing metrics class. One alert in `ops/grafana/alerts.json`, querying Postgres: a `pending` delivery whose `next_attempt_at` is more than 15 minutes old, which means the sweep has stalled. A person's failing URL is theirs to fix and has no alert.
+Observability: counters `impression_webhook_deliveries_total{outcome}` (`delivered`, `retry`, `failed`, `cancelled`, `blocked`, `expired` for a crashed attempt whose lease ran out) and `impression_webhook_sweeps_total{result}` on the existing metrics class. One alert in `ops/grafana/alerts.json`, querying Postgres: a `pending` delivery whose `next_attempt_at` is more than 15 minutes old, which means the sweep has stalled. A person's failing URL is theirs to fix and has no alert.
 
 ## Invariants
 
