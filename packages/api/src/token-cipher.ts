@@ -5,14 +5,21 @@ import {
   randomBytes,
 } from "node:crypto";
 
+/** What a cipher seals. Each gets its own key, derived from the same secret. */
+export type CipherContext = "github-user-tokens" | "webhooks";
+
 /**
- * Seals GitHub user tokens at rest with AES-256-GCM. The key comes from the GitHub
- * client secret, so there is no second secret to manage. Rotating the secret makes
- * stored tokens unreadable, and people sign in again.
+ * Seals values at rest with AES-256-GCM: GitHub user tokens, and webhook URLs and
+ * secrets. The key comes from the GitHub client secret and `context`, so there is
+ * no second secret to manage. Rotating the secret makes sealed values unreadable:
+ * people sign in again, and webhooks disable themselves until re-added.
  */
-export function tokenCipher(secret: string) {
+export function tokenCipher(
+  secret: string,
+  context: CipherContext = "github-user-tokens",
+) {
   const key = Buffer.from(
-    hkdfSync("sha256", secret, "impression", "github-user-tokens", 32),
+    hkdfSync("sha256", secret, "impression", context, 32),
   );
   return {
     seal(plain: string): string {
