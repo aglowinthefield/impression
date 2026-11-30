@@ -14,6 +14,11 @@ const fake = {
   stripe: "sk_live_" + "abcdefghijklmnop1234",
   slack: "xoxb-" + "1234567890-abcdefghij",
   google: "AIza" + "SyA1234567890abcdefghijklmnopqrstuv",
+  grafanaServiceAccount:
+    "glsa_" + "Ab3dEf5hIj7lMn9pQr1tUv3xYz5bCd7f" + "_0a1b2c3d",
+  grafanaCloud:
+    "glc_" +
+    "eyJvIjoiMTIzNDU2NyIsIm4iOiJzdGFjay0xMjM0NTY3LXRva2VuIiwiayI6IkFCQ0RFRkdIIn0=",
   jwt:
     "eyJhbGciOiJIUzI1NiJ9." +
     "eyJzdWIiOiIxMjM0NTY3ODkwIn0." +
@@ -146,4 +151,51 @@ test("patch scrubs too", async () => {
   expect(
     (await call("PATCH", `/${m.id}`, { content: fake.slack })).status,
   ).toBe(422);
+});
+
+// Seeded, so a run is reproducible.
+function randomBase62(n: number, seed: number): string {
+  const a = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+  let x = seed;
+  let out = "";
+  for (let i = 0; i < n; i++) {
+    x = (x * 1103515245 + 12345) % 2 ** 31;
+    out += a[Math.floor((x / 2 ** 31) * 62)];
+  }
+  return out;
+}
+
+test.each([
+  ["npm", "npm_" + "a8Kd02LqPz7XvB3nT5wYcR1mJ4uE6sGh9Q"],
+  ["Hugging Face", "hf_" + "xQ3vB7nK2pL9mR4tW8yZ1cF6hJ5dS0aGeU"],
+  ["DigitalOcean", "dop_v1_" + "Zk4R9qW2xT7mB3nP8vL5cY1hF6jD0sGa"],
+  ["GitLab", "glpat-" + "Xy7Kq2Lm9Pz4Rt8Vb3Nc6Wd1Fh5Js0Gq"],
+])("redacts a %s token by its shape, keeping the prefix", (_n, secret) => {
+  const r = scrub(`token ${secret} pasted`);
+  expect(r.text).not.toContain(secret.slice(-20));
+  expect(r.text).toMatch(
+    /^token [a-z0-9_-]+\[REDACTED:prefixed-token\] pasted$/,
+  );
+});
+
+test("redacts nearly every random prefixed token", () => {
+  const tokens = Array.from(
+    { length: 500 },
+    (_, i) => "tok_" + randomBase62(32, i + 1),
+  );
+  const missed = tokens.filter((t) => scrub(t).text === t);
+  expect(missed.length).toBeLessThan(tokens.length * 0.03);
+});
+
+test("leaves prefixed identifiers, hashes and ids alone", () => {
+  const text = [
+    "snake_case_identifier_that_is_quite_long_indeed",
+    "my_handleWebhookDeliveryStateTransitionV2",
+    "use_XMLHttpRequestUploadProgressEvent2",
+    "test_createMemoryEventsWithReplacementIds",
+    "sha_" + "3b5442d0f396fe5ed04682a8960eb0f90c51fe73",
+    "id_123e4567-e89b-12d3-a456-426614174000",
+    "packages/api/node_modules/drizzle-orm/pg-core/columns",
+  ].join("\n");
+  expect(scrub(text)).toEqual({ text, redactions: [] });
 });

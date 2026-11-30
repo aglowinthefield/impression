@@ -32,6 +32,24 @@ function luhn(digits: string): boolean {
   return sum % 10 === 0;
 }
 
+const charClass = (c: string) =>
+  /[a-z]/.test(c) ? 0 : /[A-Z]/.test(c) ? 1 : /\d/.test(c) ? 2 : 3;
+
+/**
+ * Random base62 switches between lowercase, uppercase and digits on about 60%
+ * of characters; camelCase words switch once or twice per word. So a tail that
+ * mixes all three and switches often is a token, not an identifier.
+ */
+function looksRandom(tail: string): boolean {
+  if (!/[a-z]/.test(tail) || !/[A-Z]/.test(tail) || !/\d/.test(tail))
+    return false;
+  let switches = 0;
+  for (let i = 1; i < tail.length; i++)
+    if (charClass(tail[i] as string) !== charClass(tail[i - 1] as string))
+      switches++;
+  return switches / (tail.length - 1) >= 0.4;
+}
+
 // Modeled on gitleaks' rules for the providers developers most often paste.
 const RULES: Rule[] = [
   {
@@ -54,8 +72,22 @@ const RULES: Rule[] = [
   { type: "google-api-key", pattern: /\bAIza[0-9A-Za-z_-]{35}\b/g },
   { type: "impression-token", pattern: /\bimp_[A-Za-z0-9_-]{40,}/g },
   {
+    type: "grafana-token",
+    pattern:
+      /\b(?:glsa_[A-Za-z0-9]{32}_[A-Fa-f0-9]{8}|glc_[A-Za-z0-9+/]{32,}={0,2})/g,
+  },
+  {
     type: "jwt",
     pattern: /\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g,
+  },
+  {
+    // Most providers' tokens are a short prefix and a long random tail
+    // (npm_, hf_, dop_v1_, glpat-): catches the ones with no rule above.
+    type: "prefixed-token",
+    pattern:
+      /\b[a-z][a-z0-9]{1,9}[_-](?:[a-z0-9]{1,4}[_-])?([A-Za-z0-9]{30,})\b/g,
+    group: 1,
+    verify: looksRandom,
   },
   {
     type: "url-credentials",
