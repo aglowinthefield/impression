@@ -23,6 +23,8 @@ import { settingsRoutes } from "./settings.js";
 import { setupStatusRoutes } from "./setup-status.js";
 import { tokenRoutes } from "./tokens.js";
 import { usageContext } from "./usage.js";
+import { webhookRoutes } from "./webhook-routes.js";
+import { Webhooks } from "./webhook-sender.js";
 
 export function createApp(
   db: Db,
@@ -40,6 +42,12 @@ export function createApp(
     backfillBudgetUsd?: number;
     /** How long a backfill extraction's model call may take. Tests shorten it. */
     backfillDeadlineMs?: number;
+    /**
+     * Sends webhooks; index.ts shares it with the sweep, tests with their
+     * receiver. Made from the GitHub client secret when left out. Without
+     * GitHub sign-in there is no key to seal URLs with, so no webhook routes.
+     */
+    webhooks?: Webhooks;
   } = {},
 ) {
   const backfillBudgetUsd = opts.backfillBudgetUsd ?? BACKFILL_BUDGET_USD;
@@ -98,6 +106,14 @@ export function createApp(
   api.route("/evals", evalRoutes(db));
   api.route("/dream", dreamRoutes(db, providers));
   api.route("/activity", activityRoutes(db, providers));
+  if (opts.github)
+    api.route(
+      "/settings/webhooks",
+      webhookRoutes(
+        db,
+        opts.webhooks ?? new Webhooks(db, opts.github.clientSecret),
+      ),
+    );
   api.route("/settings", settingsRoutes(db));
   api.route("/tokens", tokenRoutes(db));
   api.route("/setup", setupStatusRoutes(db));

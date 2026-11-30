@@ -16,6 +16,8 @@ export async function createTestDb() {
   const ctx = createDb(url.toString());
   return {
     ...ctx,
+    /** For a second connection, as another API process would have. */
+    url: url.toString(),
     async drop() {
       await ctx.close();
       const a = postgres(adminUrl);

@@ -31,7 +31,12 @@ import {
   memoryServes,
   projects,
 } from "./db/schema.js";
-import { type EventSource, logEvent } from "./events.js";
+import {
+  type EventSource,
+  logEvent,
+  memoryLockKey,
+  queueDeliveries,
+} from "./events.js";
 import type { Providers } from "./providers/index.js";
 import {
   decide,
@@ -1019,7 +1024,31 @@ export function memoryRoutes(db: Db, providers: Providers) {
     }
 
     if (c.req.query("hard") === "true") {
-      await db.delete(memories).where(eq(memories.id, id));
+      // Its events go with it, and their unsent deliveries with them. What is
+      // queued instead carries the id alone, so no text leaves after the delete.
+      await db.transaction(async (tx) => {
+        // Waits for webhook POSTs already carrying its text; any that start
+        // after this commits read it gone.
+        await tx.execute(
+          sql`SELECT pg_advisory_xact_lock(${memoryLockKey(id)})`,
+        );
+        const [gone] = await tx
+          .select({
+            owner: memories.owner,
+            projectId: memories.projectId,
+            tags: memories.tags,
+          })
+          .from(memories)
+          .where(eq(memories.id, id))
+          .for("update");
+        if (!gone) return;
+        // Webhooks before their delivery rows, the order deleting a webhook
+        // takes them in: queue the `deleted` deliveries (which lock their
+        // webhooks) before the delete cascades to the memory's other
+        // deliveries. They carry `memory_id`, no foreign key, so they stay.
+        await queueDeliveries(tx, "deleted", gone, { memoryId: id });
+        await tx.delete(memories).where(eq(memories.id, id));
+      });
       return c.body(null, 204);
     }
     const m = await db.transaction(async (tx) => {

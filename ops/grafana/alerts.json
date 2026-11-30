@@ -112,6 +112,60 @@
           }
         }
       ]
+    },
+    {
+      "uid": "webhook-sweep-stalled",
+      "title": "Webhook deliveries stalled",
+      "folderUID": "impression",
+      "ruleGroup": "webhooks",
+      "condition": "C",
+      "for": "0s",
+      "noDataState": "OK",
+      "execErrState": "Error",
+      "labels": {
+        "severity": "warning"
+      },
+      "annotations": {
+        "summary": "A webhook delivery has waited more than 15 minutes past its due time, so the delivery sweep has stopped. Check the API's logs for \"webhook sweep failed\"."
+      },
+      "data": [
+        {
+          "refId": "A",
+          "relativeTimeRange": {
+            "from": 3600,
+            "to": 0
+          },
+          "datasourceUid": "impression-pg",
+          "model": {
+            "refId": "A",
+            "format": "table",
+            "rawQuery": true,
+            "editorMode": "code",
+            "rawSql": "select case when count(*) > 0 then 1.0 else 0.0 end as value from webhook_deliveries where (state = 'pending' and next_attempt_at < now() - interval '15 minutes') or (state = 'sending' and lease_until < now() - interval '15 minutes')"
+          }
+        },
+        {
+          "refId": "C",
+          "relativeTimeRange": {
+            "from": 0,
+            "to": 0
+          },
+          "datasourceUid": "__expr__",
+          "model": {
+            "refId": "C",
+            "type": "threshold",
+            "expression": "A",
+            "conditions": [
+              {
+                "evaluator": {
+                  "type": "gt",
+                  "params": [0]
+                }
+              }
+            ]
+          }
+        }
+      ]
     }
   ]
 }

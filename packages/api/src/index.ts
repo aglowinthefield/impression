@@ -7,6 +7,7 @@ import { createDb } from "./db/client.js";
 import { DREAM_EVERY, startDreamSchedule } from "./dream-schedule.js";
 import { createProviders } from "./providers/index.js";
 import { UsageRecorder } from "./usage.js";
+import { Webhooks } from "./webhook-sender.js";
 
 const config = loadConfig();
 // The built web UI, if present (`pnpm --filter @impression/web build`).
@@ -16,9 +17,16 @@ const webDir =
 const { db } = createDb(config.databaseUrl);
 const usage = new UsageRecorder(db);
 const providers = createProviders(process.env, undefined, usage.record);
+// Webhook URLs and secrets are sealed with a key from the GitHub client secret,
+// so without GitHub sign-in there are no webhooks.
+const webhooks = config.github
+  ? new Webhooks(db, config.github.clientSecret, { metrics: usage.metrics })
+  : undefined;
+webhooks?.start();
 serve({
   fetch: createApp(db, providers, {
     github: config.github,
+    webhooks,
     backfillBudgetUsd: config.backfillBudgetUsd,
     webDir: existsSync(webDir) ? webDir : undefined,
   }).fetch,

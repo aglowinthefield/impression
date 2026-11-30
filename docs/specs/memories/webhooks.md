@@ -67,7 +67,7 @@ flowchart LR
 - AC11: A memory change and its deliveries commit together. A change that rolls back sends nothing, and a committed change has a delivery for every webhook AC3 picks, even one that commits after changes that started later than it.
 - AC12: With two API processes running at once, one delivery is never being sent by both; each attempt is one POST.
 - AC13: A process that dies mid-attempt leaves the delivery to be tried again after its lease runs out, with the same `webhook-id`, and that attempt counts toward the 8.
-- AC14: Deleting or disabling a webhook cancels its waiting deliveries. An attempt already under way finishes and its result is recorded, but it is not retried.
+- AC14: Deleting or disabling a webhook cancels its waiting deliveries. An attempt already under way finishes and is not retried. On a disabled webhook its result is recorded; a deleted webhook's deliveries, and that result, go with it.
 - AC15: Hard-deleting a memory drops its other unsent deliveries, so none of them is sent afterwards, and queues one `deleted` delivery for each webhook AC3 picks, in the same transaction as the delete.
 - AC16: Renaming an owner keeps their webhooks with them.
 - AC17: Finished deliveries (delivered, failed or cancelled) older than 30 days are removed.

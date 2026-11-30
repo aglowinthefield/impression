@@ -61,6 +61,11 @@ export async function renameOwner(db: Db, from: string, to: string) {
       ratings: await n(
         sql`UPDATE memory_ratings SET owner = ${to} WHERE owner = ${from}`,
       ),
+      // Webhooks follow the person. Merging two names can leave more than the
+      // limit of five; adding another is refused until some are deleted.
+      webhooks: await n(
+        sql`UPDATE webhooks SET owner = ${to} WHERE owner = ${from}`,
+      ),
       concepts,
     };
   });

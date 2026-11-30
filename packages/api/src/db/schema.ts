@@ -2,6 +2,7 @@ import { sql } from "drizzle-orm";
 import {
   type AnyPgColumn,
   bigint,
+  boolean,
   customType,
   doublePrecision,
   index,
@@ -491,5 +492,89 @@ export const dreamRuns = pgTable(
   },
   (t) => [
     index("dream_runs_project_owner_idx").on(t.projectId, t.owner, t.startedAt),
+  ],
+);
+
+export const webhookStateEnum = pgEnum("webhook_state", ["active", "disabled"]);
+export const webhookDeliveryStateEnum = pgEnum("webhook_delivery_state", [
+  "pending",
+  "sending",
+  "delivered",
+  "failed",
+  "cancelled",
+]);
+
+/**
+ * A URL a person registered to hear about changes to their memories. The URL and
+ * secret are sealed with `tokenCipher(…, "webhooks")`; only the host is plain, so
+ * Settings can name it.
+ */
+export const webhooks = pgTable(
+  "webhooks",
+  {
+    id: uuid().primaryKey().defaultRandom(),
+    owner: text().notNull(),
+    urlSealed: text().notNull(),
+    urlHost: text().notNull(),
+    secretSealed: text().notNull(),
+    /** Of saved, updated, retired, superseded, deleted. */
+    events: text().array().notNull(),
+    /** Only this project's memories, and never practices. Null for all of the owner's. */
+    projectId: uuid().references(() => projects.id, { onDelete: "cascade" }),
+    state: webhookStateEnum().notNull().default("active"),
+    /** Why it is disabled: failing, by_you or secret_unreadable. */
+    disabledReason: text(),
+    lastSuccessAt: timestamp({ withTimezone: true }),
+    lastFailureAt: timestamp({ withTimezone: true }),
+    lastStatus: integer(),
+    lastError: text(),
+    createdAt: timestamp({ withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("webhooks_owner_state_idx").on(t.owner, t.state)],
+);
+
+/**
+ * One memory change to send to one webhook. Written in the change's transaction
+ * (`logEvent`), sent by the sweep in `webhook-sender.ts`. `id` is the `webhook-id`.
+ */
+export const webhookDeliveries = pgTable(
+  "webhook_deliveries",
+  {
+    id: uuid().primaryKey().defaultRandom(),
+    webhookId: uuid()
+      .notNull()
+      .references(() => webhooks.id, { onDelete: "cascade" }),
+    /** The change. A hard delete cascades it away, so unsent deliveries go with it. Null for `deleted`. */
+    eventId: uuid().references(() => memoryEvents.id, { onDelete: "cascade" }),
+    /** Set only for `memory.deleted`: the memory and its events are gone. */
+    memoryId: uuid(),
+    /** memory.saved, memory.updated, memory.retired, memory.superseded or memory.deleted. */
+    type: text().notNull(),
+    state: webhookDeliveryStateEnum().notNull().default("pending"),
+    /** Attempts claimed so far, a crashed one included. At most 8. */
+    attempts: integer().notNull().default(0),
+    nextAttemptAt: timestamp({ withTimezone: true }).notNull().defaultNow(),
+    /** While `sending`: when another sweep may claim it again. */
+    leaseUntil: timestamp({ withTimezone: true }),
+    /**
+     * Its webhook was disabled while this was `sending`. The attempt under way
+     * may finish and is recorded, but the row is cancelled then, never retried,
+     * even if the webhook was enabled again meanwhile.
+     */
+    stopped: boolean().notNull().default(false),
+    lastStatus: integer(),
+    lastError: text(),
+    createdAt: timestamp({ withTimezone: true }).notNull().defaultNow(),
+    finishedAt: timestamp({ withTimezone: true }),
+  },
+  (t) => [
+    index("webhook_deliveries_due_idx")
+      .on(t.nextAttemptAt)
+      .where(sql`${t.state} in ('pending', 'sending')`),
+    index("webhook_deliveries_webhook_idx").on(t.webhookId, t.state),
+    index("webhook_deliveries_event_idx").on(t.eventId),
+    index("webhook_deliveries_finished_idx")
+      .on(t.finishedAt)
+      .where(sql`${t.finishedAt} is not null`),
   ],
 );
