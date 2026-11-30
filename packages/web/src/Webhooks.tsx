@@ -1,4 +1,10 @@
-import { type FormEvent, useCallback, useEffect, useState } from "react";
+import {
+  type FormEvent,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 import { ApiError, api, type Project } from "./api";
 import { Command } from "./Start";
 import { ago } from "./time";
@@ -42,18 +48,25 @@ export function Webhooks({ projects }: { projects: Project[] }) {
   const [url, setUrl] = useState("");
   const [events, setEvents] = useState<string[]>(EVENTS);
   const [project, setProject] = useState("");
-  const [secret, setSecret] = useState<{ host: string; secret: string } | null>(
-    null,
-  );
+  /** The secret just made or rotated, shown until Done or its webhook is deleted. */
+  const [secret, setSecret] = useState<{
+    id: string;
+    host: string;
+    secret: string;
+  } | null>(null);
   const [tests, setTests] = useState<Record<string, TestResult | "sending">>(
     {},
   );
 
+  /** Counts loads, so only the latest one's answer lands. */
+  const loads = useRef(0);
   const load = useCallback(async () => {
+    const n = ++loads.current;
     try {
       const r = await api<{ items: Webhook[] }>("/settings/webhooks");
-      setHooks(r.items);
+      if (n === loads.current) setHooks(r.items);
     } catch (e) {
+      if (n !== loads.current) return;
       if (e instanceof ApiError && e.status === 404) setHidden(true);
       else setError((e as Error).message);
     }
@@ -80,7 +93,7 @@ export function Webhooks({ projects }: { projects: Project[] }) {
         method: "POST",
         body: { url, events, ...(project ? { project } : {}) },
       });
-      setSecret({ host: w.host, secret: w.secret });
+      setSecret({ id: w.id, host: w.host, secret: w.secret });
       setUrl("");
     });
   };
@@ -97,7 +110,7 @@ export function Webhooks({ projects }: { projects: Project[] }) {
         `/settings/webhooks/${w.id}/rotate`,
         { method: "POST" },
       );
-      setSecret({ host: w.host, secret: r.secret });
+      setSecret({ id: w.id, host: w.host, secret: r.secret });
     });
   };
 
@@ -105,6 +118,9 @@ export function Webhooks({ projects }: { projects: Project[] }) {
     if (!confirm(`Delete the webhook to ${w.host}?`)) return;
     return act(async () => {
       await api(`/settings/webhooks/${w.id}`, { method: "DELETE" });
+      // Gone whatever the reload says: its row and any secret shown for it.
+      setHooks((h) => h && h.filter((x) => x.id !== w.id));
+      setSecret((s) => (s?.id === w.id ? null : s));
     });
   };
 
