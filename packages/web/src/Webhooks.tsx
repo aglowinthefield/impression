@@ -57,6 +57,15 @@ export function Webhooks({ projects }: { projects: Project[] }) {
   const [tests, setTests] = useState<Record<string, TestResult | "sending">>(
     {},
   );
+  /** True while a create is in flight, so Add can't send a second one. */
+  const [adding, setAdding] = useState(false);
+  /** Rows with an action in flight; each row runs one at a time. */
+  const [busy, setBusy] = useState<Record<string, true>>({});
+  /** The list as last rendered, for answers that land after it changed. */
+  const listed = useRef(hooks);
+  useEffect(() => {
+    listed.current = hooks;
+  }, [hooks]);
 
   /** Counts loads, so only the latest one's answer lands. */
   const loads = useRef(0);
@@ -86,16 +95,39 @@ export function Webhooks({ projects }: { projects: Project[] }) {
     }
   };
 
-  const add = (e: FormEvent) => {
+  /** Runs one action on a row, with the row's other actions off meanwhile. */
+  const onRow = async (id: string, f: () => Promise<void>) => {
+    setBusy((b) => ({ ...b, [id]: true }));
+    try {
+      await f();
+    } finally {
+      setBusy(({ [id]: _, ...b }) => b);
+    }
+  };
+
+  /** Puts a webhook the server just answered with into the list. */
+  const put = (w: Webhook) =>
+    setHooks((h) => h && h.map((x) => (x.id === w.id ? w : x)));
+
+  const add = async (e: FormEvent) => {
     e.preventDefault();
-    return act(async () => {
-      const w = await api<Webhook & { secret: string }>("/settings/webhooks", {
-        method: "POST",
-        body: { url, events, ...(project ? { project } : {}) },
+    if (adding) return;
+    setAdding(true);
+    try {
+      await act(async () => {
+        const w = await api<Webhook & { secret: string }>(
+          "/settings/webhooks",
+          {
+            method: "POST",
+            body: { url, events, ...(project ? { project } : {}) },
+          },
+        );
+        setSecret({ id: w.id, host: w.host, secret: w.secret });
+        setUrl("");
       });
-      setSecret({ id: w.id, host: w.host, secret: w.secret });
-      setUrl("");
-    });
+    } finally {
+      setAdding(false);
+    }
   };
 
   const rotate = (w: Webhook) => {
@@ -105,34 +137,47 @@ export function Webhooks({ projects }: { projects: Project[] }) {
       )
     )
       return;
-    return act(async () => {
-      const r = await api<{ secret: string }>(
-        `/settings/webhooks/${w.id}/rotate`,
-        { method: "POST" },
-      );
-      setSecret({ id: w.id, host: w.host, secret: r.secret });
-    });
+    return onRow(w.id, () =>
+      act(async () => {
+        const { secret, ...dto } = await api<Webhook & { secret: string }>(
+          `/settings/webhooks/${w.id}/rotate`,
+          { method: "POST" },
+        );
+        // Deleted while the rotate was out: its secret is no use to anyone.
+        if (!listed.current?.some((x) => x.id === w.id)) return;
+        put(dto);
+        setSecret({ id: w.id, host: w.host, secret });
+      }),
+    );
   };
 
   const remove = (w: Webhook) => {
     if (!confirm(`Delete the webhook to ${w.host}?`)) return;
-    return act(async () => {
-      await api(`/settings/webhooks/${w.id}`, { method: "DELETE" });
-      // Gone whatever the reload says: its row and any secret shown for it.
-      setHooks((h) => h && h.filter((x) => x.id !== w.id));
-      setSecret((s) => (s?.id === w.id ? null : s));
-    });
+    return onRow(w.id, () =>
+      act(async () => {
+        await api(`/settings/webhooks/${w.id}`, { method: "DELETE" });
+        // Gone whatever the reload says: its row and any secret shown for it.
+        setHooks((h) => h && h.filter((x) => x.id !== w.id));
+        setSecret((s) => (s?.id === w.id ? null : s));
+      }),
+    );
   };
 
   const toggle = (w: Webhook) =>
-    act(async () => {
-      await api(`/settings/webhooks/${w.id}`, {
-        method: "PATCH",
-        body: { enabled: !w.enabled },
-      });
-    });
+    onRow(w.id, () =>
+      act(async () => {
+        // Its new state shows whatever the reload says.
+        put(
+          await api<Webhook>(`/settings/webhooks/${w.id}`, {
+            method: "PATCH",
+            body: { enabled: !w.enabled },
+          }),
+        );
+      }),
+    );
 
-  const test = async (w: Webhook) => {
+  const test = (w: Webhook) => onRow(w.id, () => sendTest(w));
+  const sendTest = async (w: Webhook) => {
     setTests((t) => ({ ...t, [w.id]: "sending" }));
     try {
       const r = await api<TestResult>(`/settings/webhooks/${w.id}/test`, {
@@ -214,7 +259,7 @@ export function Webhooks({ projects }: { projects: Project[] }) {
         <button
           className="btn btn-sm btn-primary"
           type="submit"
-          disabled={url.trim() === "" || events.length === 0}
+          disabled={adding || url.trim() === "" || events.length === 0}
         >
           Add
         </button>
@@ -249,6 +294,7 @@ export function Webhooks({ projects }: { projects: Project[] }) {
           <tbody>
             {hooks.map((w) => {
               const t = tests[w.id];
+              const off = busy[w.id] === true;
               return (
                 <tr key={w.id}>
                   <td>
@@ -279,7 +325,7 @@ export function Webhooks({ projects }: { projects: Project[] }) {
                       <button
                         type="button"
                         className="btn btn-xs btn-outline"
-                        disabled={t === "sending"}
+                        disabled={off}
                         onClick={() => test(w)}
                       >
                         Send test
@@ -287,6 +333,7 @@ export function Webhooks({ projects }: { projects: Project[] }) {
                       <button
                         type="button"
                         className="btn btn-xs btn-outline"
+                        disabled={off}
                         onClick={() => toggle(w)}
                       >
                         {w.enabled ? "Disable" : "Enable"}
@@ -294,6 +341,7 @@ export function Webhooks({ projects }: { projects: Project[] }) {
                       <button
                         type="button"
                         className="btn btn-xs btn-outline"
+                        disabled={off}
                         onClick={() => rotate(w)}
                       >
                         Rotate secret
@@ -301,6 +349,7 @@ export function Webhooks({ projects }: { projects: Project[] }) {
                       <button
                         type="button"
                         className="btn btn-xs btn-outline"
+                        disabled={off}
                         onClick={() => remove(w)}
                       >
                         Delete

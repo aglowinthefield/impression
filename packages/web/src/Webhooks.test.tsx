@@ -40,7 +40,7 @@ let calls: { url: string; method: string; body?: unknown }[] = [];
 let answer: (
   url: string,
   method: string,
-) => Response | Promise<Response> | null = () => null;
+) => Response | Promise<Response | null> | null = () => null;
 let confirmed = true;
 const json = (b: unknown, status = 200) =>
   new Response(JSON.stringify(b), { status });
@@ -374,4 +374,109 @@ test("shows the latest reload's list when reloads answer out of order", async ()
   });
   expect(screen.getAllByText("Off: you turned it off")).toHaveLength(2);
   expect(screen.queryByRole("button", { name: "Disable" })).toBeNull();
+});
+
+test("sends one create when Add is pressed twice", async () => {
+  let release = () => {};
+  answer = (url, method) =>
+    url === "/api/settings/webhooks" && method === "POST"
+      ? new Promise<null>((resolve) => {
+          release = () => resolve(null);
+        })
+      : null;
+  render(<Webhooks projects={projects} />);
+  await screen.findByText("Webhooks");
+  fireEvent.change(screen.getByPlaceholderText("https://"), {
+    target: { value: "https://hooks.example.com/in" },
+  });
+  const add = screen.getByRole("button", { name: "Add" });
+  fireEvent.click(add);
+  await waitFor(() => expect(add).toHaveProperty("disabled", true));
+  fireEvent.submit(add.closest("form")!);
+  await act(async () => release());
+  expect(await screen.findByText("whsec_first")).toBeTruthy();
+  expect(calls.filter((c) => c.method === "POST")).toHaveLength(1);
+});
+
+test("runs one action per row, and drops a rotate answer for a webhook gone from the list", async () => {
+  items = [hook(), hook({ id: W2, host: "chat.example.org" })];
+  let release = () => {};
+  // The rotate succeeds, but its answer lands only after the reload.
+  answer = (url) =>
+    url.endsWith("/rotate")
+      ? new Promise<Response>((resolve) => {
+          release = () => resolve(json({ ...hook(), secret: "whsec_new" }));
+        })
+      : null;
+  render(<Webhooks projects={projects} />);
+  const [rotate] = await screen.findAllByRole("button", {
+    name: "Rotate secret",
+  });
+  fireEvent.click(rotate as HTMLElement);
+  await waitFor(() =>
+    expect(sent("POST", `/api/settings/webhooks/${W1}/rotate`)).toBeTruthy(),
+  );
+  // The first row's other actions are off; the second row's are not.
+  const [del1, del2] = screen.getAllByRole("button", { name: "Delete" });
+  expect(del1).toHaveProperty("disabled", true);
+  expect(screen.getAllByRole("button", { name: "Disable" })[0]).toHaveProperty(
+    "disabled",
+    true,
+  );
+  expect(
+    screen.getAllByRole("button", { name: "Send test" })[0],
+  ).toHaveProperty("disabled", true);
+  expect(del2).toHaveProperty("disabled", false);
+
+  // Deleted elsewhere: the next reload no longer lists it.
+  items = items.filter((x) => x.id !== W1);
+  fireEvent.click(screen.getAllByRole("button", { name: "Disable" })[1]!);
+  await waitFor(() =>
+    expect(screen.queryByText("hooks.example.com")).toBeNull(),
+  );
+  await act(async () => release());
+  await act(async () => {
+    await new Promise((r) => setTimeout(r, 0));
+  });
+  expect(screen.queryByText("whsec_new")).toBeNull();
+  expect(screen.queryByText(/Signing secret/)).toBeNull();
+});
+
+test("shows a toggled webhook's new state even when the reload fails", async () => {
+  items = [hook()];
+  let patched = false;
+  answer = (_url, method) => {
+    if (method === "PATCH") patched = true;
+    return patched && method === "GET"
+      ? json({ error: "database unavailable" }, 500)
+      : null;
+  };
+  render(<Webhooks projects={projects} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Disable" }));
+  expect((await screen.findByRole("alert")).textContent).toBe(
+    "database unavailable",
+  );
+  expect(screen.getByText("Off: you turned it off")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Enable" })).toBeTruthy();
+});
+
+test("shows a rotated webhook's answer even when the reload fails", async () => {
+  items = [hook({ lastStatus: 500 })];
+  let rotated = false;
+  answer = (url, method) => {
+    if (url.endsWith("/rotate")) {
+      rotated = true;
+      return json({ ...hook({ lastStatus: 204 }), secret: "whsec_new" });
+    }
+    return rotated && method === "GET"
+      ? json({ error: "database unavailable" }, 500)
+      : null;
+  };
+  render(<Webhooks projects={projects} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Rotate secret" }));
+  expect((await screen.findByRole("alert")).textContent).toBe(
+    "database unavailable",
+  );
+  expect(screen.getByText("whsec_new")).toBeTruthy();
+  expect(screen.getByText("204")).toBeTruthy();
 });
