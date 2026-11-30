@@ -67,26 +67,38 @@ export function Webhooks({ projects }: { projects: Project[] }) {
   /**
    * Runs one change and applies its answer, then reloads the list, all under
    * the lock. An error shows under the list; a change that failed skips the
-   * reload. A list without the shown secret's webhook clears the secret.
+   * reload. A row action that gets 404 found its webhook deleted elsewhere:
+   * its row goes and the list still reloads. A list without the shown
+   * secret's webhook clears the secret.
    */
-  const run = useCallback(async (change?: () => Promise<void>) => {
-    if (lock.current) return;
-    lock.current = true;
-    setBusy(true);
-    setError(null);
-    try {
-      await change?.();
-      const { items } = await api<{ items: Webhook[] }>("/settings/webhooks");
-      setHooks(items);
-      setSecret((s) => (s && items.some((x) => x.id === s.id) ? s : null));
-    } catch (e) {
-      if (!change && e instanceof ApiError && e.status === 404) setHidden(true);
-      else setError((e as Error).message);
-    } finally {
-      lock.current = false;
-      setBusy(false);
-    }
-  }, []);
+  const run = useCallback(
+    async (change?: () => Promise<void>, row?: Webhook) => {
+      if (lock.current) return;
+      lock.current = true;
+      setBusy(true);
+      setError(null);
+      try {
+        await change?.().catch((e: unknown) => {
+          if (!(row && e instanceof ApiError && e.status === 404)) throw e;
+          setHooks((h) => h && h.filter((x) => x.id !== row.id));
+          setSecret((s) => (s?.id === row.id ? null : s));
+          setTests(({ [row.id]: _, ...t }) => t);
+          setError(`The webhook to ${row.host} was already deleted.`);
+        });
+        const { items } = await api<{ items: Webhook[] }>("/settings/webhooks");
+        setHooks(items);
+        setSecret((s) => (s && items.some((x) => x.id === s.id) ? s : null));
+      } catch (e) {
+        if (!change && e instanceof ApiError && e.status === 404)
+          setHidden(true);
+        else setError((e as Error).message);
+      } finally {
+        lock.current = false;
+        setBusy(false);
+      }
+    },
+    [],
+  );
   useEffect(() => {
     void run();
   }, [run]);
@@ -97,17 +109,19 @@ export function Webhooks({ projects }: { projects: Project[] }) {
 
   const add = (e: FormEvent) => {
     e.preventDefault();
+    const sent = url;
     return run(async () => {
       const { secret, ...w } = await api<Webhook & { secret: string }>(
         "/settings/webhooks",
         {
           method: "POST",
-          body: { url, events, ...(project ? { project } : {}) },
+          body: { url: sent, events, ...(project ? { project } : {}) },
         },
       );
       setHooks((h) => h && [...h, w]);
       setSecret({ id: w.id, host: w.host, secret });
-      setUrl("");
+      // Keeps a URL typed while Add was waiting.
+      setUrl((now) => (now === sent ? "" : now));
     });
   };
 
@@ -125,7 +139,7 @@ export function Webhooks({ projects }: { projects: Project[] }) {
       );
       put(dto);
       setSecret({ id: w.id, host: w.host, secret });
-    });
+    }, w);
   };
 
   const remove = (w: Webhook) => {
@@ -134,27 +148,48 @@ export function Webhooks({ projects }: { projects: Project[] }) {
       await api(`/settings/webhooks/${w.id}`, { method: "DELETE" });
       setHooks((h) => h && h.filter((x) => x.id !== w.id));
       setSecret((s) => (s?.id === w.id ? null : s));
-    });
+    }, w);
   };
 
   const toggle = (w: Webhook) =>
-    run(async () =>
-      put(
-        await api<Webhook>(`/settings/webhooks/${w.id}`, {
-          method: "PATCH",
-          body: { enabled: !w.enabled },
-        }),
-      ),
+    run(
+      async () =>
+        put(
+          await api<Webhook>(`/settings/webhooks/${w.id}`, {
+            method: "PATCH",
+            body: { enabled: !w.enabled },
+          }),
+        ),
+      w,
     );
 
+  /**
+   * The server records a test's answer as the webhook's last response, so
+   * the row shows it too, even if the reload fails.
+   */
   const test = (w: Webhook) =>
     run(async () => {
       setTests((t) => ({ ...t, [w.id]: "sending" }));
-      const r = await api<TestResult>(`/settings/webhooks/${w.id}/test`, {
-        method: "POST",
-      }).catch((e: Error) => ({ status: null, error: e.message }));
+      let r: TestResult;
+      try {
+        r = await api<TestResult>(`/settings/webhooks/${w.id}/test`, {
+          method: "POST",
+        });
+        setHooks(
+          (h) =>
+            h &&
+            h.map((x) =>
+              x.id === w.id
+                ? { ...x, lastStatus: r.status, lastError: r.error }
+                : x,
+            ),
+        );
+      } catch (e) {
+        if (e instanceof ApiError && e.status === 404) throw e;
+        r = { status: null, error: (e as Error).message };
+      }
       setTests((t) => ({ ...t, [w.id]: r }));
-    });
+    }, w);
 
   if (hidden || (hooks === null && error === null)) return null;
   if (hooks === null)

@@ -404,3 +404,75 @@ test("applies each answer even when the reload fails, and shows why", async () =
   expect(screen.queryByText(/Signing secret/)).toBeNull();
   expect(screen.getByRole("alert").textContent).toBe("database unavailable");
 });
+
+test("shows a test's answer as the row's last response, even when the reload fails", async () => {
+  items = [hook({ lastStatus: 200 })];
+  let tested = false;
+  answer = (url, method) => {
+    if (url.endsWith("/test")) {
+      tested = true;
+      return json({ status: 503, error: "receiver answered 503" });
+    }
+    return tested && method === "GET"
+      ? json({ error: "database unavailable" }, 500)
+      : null;
+  };
+  render(<Webhooks projects={projects} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Send test" }));
+  expect((await screen.findByRole("alert")).textContent).toBe(
+    "database unavailable",
+  );
+  expect(screen.getByText("503")).toBeTruthy();
+  expect(
+    screen.getByText(/receiver answered 503/, { selector: "span" }),
+  ).toBeTruthy();
+  expect(screen.queryByText("200")).toBeNull();
+});
+
+test("drops a row deleted elsewhere when an action on it gets 404, and still reloads", async () => {
+  items = [hook(), hook({ id: W2, host: "chat.example.org" })];
+  render(<Webhooks projects={projects} />);
+  await screen.findByText("hooks.example.com");
+  // Deleted in another tab, and the other webhook changed meanwhile.
+  items = [hook({ id: W2, host: "chat.example.org", lastStatus: 204 })];
+  fireEvent.click(screen.getAllByRole("button", { name: "Disable" })[0]!);
+  expect((await screen.findByRole("alert")).textContent).toBe(
+    "The webhook to hooks.example.com was already deleted.",
+  );
+  expect(screen.queryByText("hooks.example.com")).toBeNull();
+  expect(await screen.findByText("204")).toBeTruthy();
+  expect(calls.filter((c) => c.method === "GET")).toHaveLength(2);
+
+  // A test on a deleted webhook goes the same way, with no secret or result left.
+  items = [];
+  fireEvent.click(screen.getByRole("button", { name: "Send test" }));
+  await waitFor(() =>
+    expect(screen.queryByText("chat.example.org")).toBeNull(),
+  );
+  expect(screen.getByRole("alert").textContent).toBe(
+    "The webhook to chat.example.org was already deleted.",
+  );
+  expect(screen.queryByRole("status")).toBeNull();
+  await waitFor(() =>
+    expect(calls.filter((c) => c.method === "GET")).toHaveLength(3),
+  );
+});
+
+test("keeps a URL typed while Add was waiting", async () => {
+  let release = () => {};
+  answer = (url, method) =>
+    url === "/api/settings/webhooks" && method === "POST"
+      ? new Promise<null>((resolve) => {
+          release = () => resolve(null);
+        })
+      : null;
+  render(<Webhooks projects={projects} />);
+  await screen.findByText("Webhooks");
+  const input = screen.getByPlaceholderText("https://");
+  fireEvent.change(input, { target: { value: "https://new.example.com/in" } });
+  fireEvent.click(screen.getByRole("button", { name: "Add" }));
+  fireEvent.change(input, { target: { value: "https://next.example.com/in" } });
+  await act(async () => release());
+  expect(await screen.findByText("whsec_first")).toBeTruthy();
+  expect(input).toHaveProperty("value", "https://next.example.com/in");
+});
