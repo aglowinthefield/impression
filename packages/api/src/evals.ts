@@ -1,5 +1,6 @@
 import { and, desc, eq, inArray, or, sql } from "drizzle-orm";
 import { Hono } from "hono";
+import { canonicalProjectKey } from "@impression/shared";
 import { z } from "zod";
 import { canReach, findProject, memoryVisible } from "./access.js";
 import type { AuthEnv } from "./auth.js";
@@ -16,7 +17,7 @@ const pushBody = z.object({
     .array(
       z.object({
         project: z.object({
-          key: z.string().min(1),
+          key: z.string().min(1).transform(canonicalProjectKey),
           name: z.string().optional(),
         }),
         agentSessionId: z.string().min(1),
@@ -31,7 +32,10 @@ const pushBody = z.object({
 });
 
 const turnsQuery = z.object({
-  project: z.string().optional(),
+  project: z
+    .string()
+    .optional()
+    .transform((k) => k && canonicalProjectKey(k)),
   /** Only turns that had memories injected. Default true. */
   injectedOnly: z.enum(["true", "false"]).default("true"),
   /** Only turns with at least one memory still unrated. */
@@ -165,7 +169,8 @@ export function evalRoutes(db: Db) {
   /** Per memory: how often it was injected and how it was rated. */
   app.get("/memories", async (c) => {
     const owner = c.get("principal");
-    const key = c.req.query("project");
+    const given = c.req.query("project");
+    const key = given && canonicalProjectKey(given);
     // A key with sessions but no memories has no project row; its practices still count.
     if (key && !canReach(c.get("access"), key)) return c.json({ items: [] });
     const project = key ? await findProject(db, c.get("access"), key) : null;

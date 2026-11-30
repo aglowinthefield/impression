@@ -1,5 +1,6 @@
 import { and, eq, exists, inArray, isNull, lte, or, sql } from "drizzle-orm";
 import { Hono } from "hono";
+import { canonicalProjectKey } from "@impression/shared";
 import { z } from "zod";
 import { type Access, canReach, findProject } from "./access.js";
 import type { AuthEnv } from "./auth.js";
@@ -278,10 +279,12 @@ export async function releasePiece(db: Db, id: string, claim: string) {
 
 const planBody = z.object({
   /** The project key, or `{ key }` as sessions take it. */
-  project: z.union([
-    z.string().min(1),
-    z.object({ key: z.string().min(1) }).transform((p) => p.key),
-  ]),
+  project: z
+    .union([
+      z.string().min(1),
+      z.object({ key: z.string().min(1) }).transform((p) => p.key),
+    ])
+    .transform(canonicalProjectKey),
   pieces: z
     .array(
       z.object({
@@ -379,8 +382,9 @@ export function backfillRoutes(
    * can't see, as the other project routes answer.
    */
   app.post("/undo", async (c) => {
-    const key = c.req.query("project");
-    if (!key) return c.json({ error: "project is required" }, 400);
+    const project = c.req.query("project");
+    if (!project) return c.json({ error: "project is required" }, 400);
+    const key = canonicalProjectKey(project);
     const owner = c.get("principal");
     // Someone who lost access to the repo can't change memories others there see.
     // Without a project the caller can see (its sessions left only practices, or

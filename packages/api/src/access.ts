@@ -1,4 +1,4 @@
-import { projectNameFromKey } from "@impression/shared";
+import { canonicalProjectKey, projectNameFromKey } from "@impression/shared";
 import {
   and,
   eq,
@@ -89,7 +89,8 @@ export async function projectIdCond(
 }
 
 /** Finds a project by key if this request may see it. */
-export async function findProject(db: Queryer, a: Access, key: string) {
+export async function findProject(db: Queryer, a: Access, given: string) {
+  const key = canonicalProjectKey(given);
   const [p] = await db.select().from(projects).where(eq(projects.key, key));
   return p && a.canSeeKey(p.key, p.createdBy) ? p : null;
 }
@@ -102,8 +103,9 @@ export async function findProject(db: Queryer, a: Access, key: string) {
 export async function projectFor(
   db: Queryer,
   a: Access,
-  key: string,
+  given: string,
 ): Promise<{ id: string | null } | null> {
+  const key = canonicalProjectKey(given);
   const [p] = await db.select().from(projects).where(eq(projects.key, key));
   if (p) return a.canSeeKey(p.key, p.createdBy) ? { id: p.id } : null;
   return canReach(a, key) ? { id: null } : null;
@@ -119,9 +121,10 @@ export async function projectFor(
  */
 export async function ensureProject(
   db: Queryer,
-  key: string,
+  given: string,
   a?: Access,
 ): Promise<string | null> {
+  const key = canonicalProjectKey(given);
   if (a && !canReach(a, key)) return null;
   // Not DO UPDATE: that locks the project row exclusively, and inside a
   // backfill's write transaction two pieces of one repo would deadlock.
