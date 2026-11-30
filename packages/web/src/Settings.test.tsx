@@ -22,6 +22,8 @@ beforeEach(() => {
         body: init.body as string | undefined,
       });
       if (url.startsWith("/api/tokens")) return new Response('{"items":[]}');
+      if (url.startsWith("/api/settings/webhooks"))
+        return new Response("404 Not Found", { status: 404 });
       return new Response(
         init.method === "PUT"
           ? (init.body as string)
@@ -36,7 +38,7 @@ afterEach(() => {
 });
 
 test("shows the extraction floor and saves a new one", async () => {
-  render(<Settings />);
+  render(<Settings projects={[]} />);
   const input = await screen.findByDisplayValue("0.7");
   const save = screen.getByRole("button", { name: "Save" });
   expect(save).toHaveProperty("disabled", true);
@@ -52,4 +54,14 @@ test("shows the extraction floor and saves a new one", async () => {
     }),
   );
   await waitFor(() => expect(save).toHaveProperty("disabled", true));
+});
+
+test("hides webhooks when the server has none", async () => {
+  render(<Settings projects={[]} />);
+  await screen.findByText("Tokens");
+  await waitFor(() =>
+    expect(calls.some((c) => c.url === "/api/settings/webhooks")).toBe(true),
+  );
+  expect(screen.queryByText("Webhooks")).toBeNull();
+  expect(screen.queryByRole("alert")).toBeNull();
 });

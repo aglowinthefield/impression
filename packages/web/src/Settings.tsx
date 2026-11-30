@@ -1,13 +1,14 @@
 import { type FormEvent, useEffect, useState } from "react";
-import { api } from "./api";
+import { api, type Project } from "./api";
 import { CONTACT } from "./contact";
 import { Tokens } from "./Tokens";
+import { Webhooks } from "./Webhooks";
 
 interface UserSettings {
   extractionFloor: number;
 }
 
-export function Settings() {
+export function Settings({ projects }: { projects: Project[] }) {
   const [floor, setFloor] = useState("");
   const [saved, setSaved] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -65,6 +66,7 @@ export function Settings() {
       </p>
       {error && <p role="alert">{error}</p>}
       <Tokens />
+      <Webhooks projects={projects} />
       <h2 className="mt-6 text-base font-semibold">Your data</h2>
       <p className="text-sm">
         To delete your sessions and memories from this server, email{" "}
