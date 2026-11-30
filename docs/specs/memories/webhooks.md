@@ -1,6 +1,6 @@
 ---
 domain: memories
-status: draft
+status: approved
 issues:
   - https://github.com/aglowinthefield/impression/issues/114
 surfaces:
@@ -25,11 +25,9 @@ Other tools can react when a person's memories change. A person registers an HTT
 
 ## Acceptance criteria
 
-- AC1: A signed-in person can add a webhook in Settings with an `https` URL, one or more of the events `saved`, `updated`, `retired`, `superseded` [NEEDS CLARIFICATION: deleted event?], and optionally one of their projects. The response to creating it, and to rotating its secret, shows the signing secret; no other response ever contains it.
-  > **Open:** should hard delete send a fifth event, `deleted`, carrying only the memory's id, so a mirror removes text a person deleted on purpose? Recommended: yes. Without it, a hard-deleted memory stays in every mirror.
+- AC1: A signed-in person can add a webhook in Settings with an `https` URL, one or more of the events `saved`, `updated`, `retired`, `superseded`, `deleted`, and optionally one of their projects. The response to creating it, and to rotating its secret, shows the signing secret; no other response ever contains it.
 - AC2: Adding a webhook is refused, with a message that says why, when its URL is not `https`, holds a username or password, names a `.internal` or `.flycast` host, or resolves to a loopback, private, link-local, carrier-grade NAT, benchmarking, multicast, unspecified or broadcast address (IPv4, IPv6, and IPv4 embedded in IPv6). A person's sixth webhook is refused; the limit is 5.
-- AC3: When a memory changes, a delivery goes to each enabled webhook that picked the change's event, whose owner owns the memory [NEEDS CLARIFICATION: teammates' team memories?], and whose project is the memory's project or unset. A webhook with a project never gets practices. No other webhook gets the change.
-  > **Open:** should a webhook also get changes to team memories that teammates own, in repos its owner can access? Recommended: no, own memories only. Sending them means checking the owner's repo access on every send and posting teammates' text to channels the teammates never chose.
+- AC3: When a memory changes, a delivery goes to each enabled webhook that picked the change's event, whose owner owns the memory, and whose project is the memory's project or unset. A webhook with a project never gets practices. No other webhook gets the change: a team memory a teammate owns never reaches your webhooks, even in a repo you can access.
 - AC4: Changes map to events like this, and no other change sends anything:
 
   | Change | Event | `memory` | `related` |
@@ -41,10 +39,10 @@ Other tools can react when a person's memories change. A person registers an HTT
   | The check, a person, or a backfill undo retires a memory | `retired` | the memory | none |
   | Undo of a save or a supersede | `retired` | the memory retired | the memories restored |
   | Undo of a retire, rewrite, merge or edit | `updated` | the memory restored | any memory retired by the undo |
+  | Its owner hard-deletes a memory | `deleted` | the id only | none |
 
-  Changes a backfill makes are [NEEDS CLARIFICATION: sent or skipped?].
-  > **Open:** a backfill can save hundreds of memories in a minute. Should those send deliveries (complete for a mirror; the payload's `source` is `backfill`, so a chat can filter them) or be skipped, as change notices skip them? Recommended: send them.
-- AC5: Each delivery is a POST with a JSON body `{ type, timestamp, data }`. `type` is `memory.<event>`, `timestamp` is when the change happened, and `data` holds `event` (`id`, `kind`, `actor`, `reason`, and `sessionId`, `source` and `undoes` when present), `memory` and `related` as the memory API returns them, read when the attempt is sent, and `previous`, the text before the change, for `updated`. It carries the Standard Webhooks headers `webhook-id`, `webhook-timestamp` and `webhook-signature`, and the signature verifies against the webhook's secret with a Standard Webhooks library. `webhook-id` is the same on every attempt of one delivery.
+  Changes a backfill makes are sent like any other, with `source` set to `backfill` in the payload.
+- AC5: Each delivery is a POST with a JSON body `{ type, timestamp, data }`. `type` is `memory.<event>`, `timestamp` is when the change happened, and `data` holds `event` (`id`, `kind`, `actor`, `reason`, and `sessionId`, `source` and `undoes` when present), `memory` and `related` as the memory API returns them, read when the attempt is sent, and `previous`, the text before the change, for `updated`. A `deleted` delivery's `event` holds only `kind: "deleted"` and `actor: "person"`, and its `memory` only `id`: no text of a deleted memory leaves after the delete. It carries the Standard Webhooks headers `webhook-id`, `webhook-timestamp` and `webhook-signature`, and the signature verifies against the webhook's secret with a Standard Webhooks library. `webhook-id` is the same on every attempt of one delivery.
 - AC6: An attempt succeeds when the receiver answers 2xx within 10 seconds. Any other status, a timeout, a refused connection, or a redirect (which is not followed) fails the attempt. A failed delivery is tried again at about 30 s, 2 min, 10 min, 30 min, 2 h, 8 h and 24 h after the first attempt, give or take jitter; after its 8th failed attempt it is marked failed and never tried again.
 - AC7: At send time, an attempt whose host resolves to an address AC2 refuses does not connect, and fails with an error naming the blocked address. A host that passed registration and later points at a private address reaches nothing.
 - AC8: When a delivery is marked failed and no delivery to that webhook has succeeded since the failed one was created, the webhook is disabled and its waiting deliveries are cancelled. Re-enabling it sends only changes made after it was re-enabled.
@@ -54,7 +52,7 @@ Other tools can react when a person's memories change. A person registers an HTT
 - AC12: With two API processes running at once, one delivery is never being sent by both; each attempt is one POST.
 - AC13: A process that dies mid-attempt leaves the delivery to be tried again after its lease runs out, with the same `webhook-id`, and that attempt counts toward the 8.
 - AC14: Deleting or disabling a webhook cancels its waiting deliveries. An attempt already under way finishes and its result is recorded, but it is not retried.
-- AC15: Hard-deleting a memory drops its unsent deliveries; none of them is sent afterwards.
+- AC15: Hard-deleting a memory drops its other unsent deliveries, so none of them is sent afterwards, and queues one `deleted` delivery for each webhook AC3 picks, in the same transaction as the delete.
 - AC16: Renaming an owner keeps their webhooks with them.
 - AC17: Finished deliveries (delivered, failed or cancelled) older than 30 days are removed.
 - AC18: Delivery attempts are counted in the API's metrics by outcome. An alert fires when a waiting delivery is more than 15 minutes past the time it was due.
