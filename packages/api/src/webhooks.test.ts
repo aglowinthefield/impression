@@ -1207,6 +1207,189 @@ describe("two sweeps, crashes and stopped webhooks (AC12, AC13, AC14)", () => {
   });
 });
 
+/** A promise a test opens when it chooses. */
+function gate() {
+  let open = () => {};
+  const promise = new Promise<void>((r) => {
+    open = r;
+  });
+  return { promise, open };
+}
+
+/** Opens once `n` requests have reached the receiver. */
+function arrivals(n: number) {
+  const g = gate();
+  let seen = 0;
+  return {
+    promise: g.promise,
+    tick() {
+      if (++seen >= n) g.open();
+    },
+  };
+}
+
+/** Holds `hooks.payload` once: `built` opens when the body is read, and the POST waits for `go`. */
+function holdAfterPayload(h = hooks) {
+  const built = gate();
+  const go = gate();
+  const real = h.payload.bind(h);
+  let first = true;
+  const spy = vi.spyOn(h, "payload").mockImplementation(async (...args) => {
+    const p = await real(...args);
+    if (first) {
+      first = false;
+      built.open();
+      await go.promise;
+    }
+    return p;
+  });
+  return {
+    built: built.promise,
+    go: go.open,
+    restore: () => spy.mockRestore(),
+  };
+}
+
+const idsOf = (hits: Hit[]) =>
+  hits.map((h) => h.headers["webhook-id"] as string);
+
+describe("who owns an attempt (AC5, AC8, AC12, AC14, AC15)", () => {
+  test("a claimed row whose lease ran out before its POST is sent by its new owner only", async () => {
+    await addHook(alice);
+    for (let i = 0; i < 6; i++)
+      await remember(alice, `memory ${i} for a slow receiver`, {
+        dedup: false,
+      });
+    const held = gate();
+    const four = arrivals(4);
+    let n = 0;
+    rx.answer(async () => {
+      four.tick();
+      if (++n <= 4) await held.promise;
+      return { status: 200 };
+    });
+    const a = sender();
+    const sweepA = a.sweep(); // claims all 6, and its 4 workers are held
+    await four.promise;
+    const inFlight = idsOf(rx.hits);
+    // A slow receiver ate the lease A took on the 2 rows it hasn't reached.
+    await t.db.execute(sql`
+      UPDATE webhook_deliveries SET lease_until = now() - interval '1 second'
+      WHERE state = 'sending' AND id NOT IN (${sql.join(
+        inFlight.map((i) => sql`${i}::uuid`),
+        sql`, `,
+      )})`);
+    const other = createDb(t.url);
+    try {
+      expect(await sender({}, other.db).sweep()).toBe(2);
+    } finally {
+      await other.close();
+    }
+    held.open();
+    await sweepA;
+    const ids = idsOf(rx.hits);
+    expect(ids).toHaveLength(6);
+    expect(new Set(ids).size).toBe(6);
+    const rows = await deliveries();
+    expect(rows.every((r) => r.state === "delivered")).toBe(true);
+    expect(rows.map((r) => r.attempts).sort()).toEqual([1, 1, 1, 1, 2, 2]);
+  });
+
+  test("a late answer from a lost lease doesn't overwrite the new owner's result", async () => {
+    await addHook(alice);
+    await remember(alice, "a memory whose first sender stalls");
+    const held = gate();
+    const one = arrivals(1);
+    let n = 0;
+    rx.answer(async () => {
+      one.tick();
+      if (++n === 1) {
+        await held.promise;
+        return { status: 500 };
+      }
+      return { status: 200 };
+    });
+    const sweepA = sender().sweep();
+    await one.promise;
+    // A stalls past its lease mid-POST; B takes the row over and delivers it.
+    await t.db.execute(
+      sql`UPDATE webhook_deliveries SET lease_until = now() - interval '1 second'`,
+    );
+    expect(await sender().sweep()).toBe(1);
+    held.open();
+    await sweepA;
+    expect(await deliveries()).toMatchObject([
+      { state: "delivered", attempts: 2, lastStatus: 200 },
+    ]);
+  });
+
+  test("a memory hard-deleted after its payload was read and before its POST is not sent", async () => {
+    await addHook(alice);
+    const m = await remember(alice, "Secrets live in 1password");
+    const hold = holdAfterPayload();
+    try {
+      const sweep = hooks.sweep();
+      await hold.built;
+      await json(call(alice, "DELETE", `/memories/${m.id}?hard=true`), 204);
+      hold.go();
+      await sweep;
+    } finally {
+      hold.restore();
+    }
+    await drain();
+    expect(rx.hits.map((h) => h.json.type)).toEqual(["memory.deleted"]);
+    for (const hit of rx.hits) expect(hit.body).not.toMatch(/1password/);
+  });
+
+  test("disable then re-enable while a POST is held: its result is recorded, it is cancelled, never sent again", async () => {
+    const h = await addHook(alice);
+    const held = gate();
+    const one = arrivals(1);
+    rx.answer(async () => {
+      one.tick();
+      await held.promise;
+      return { status: 500 };
+    });
+    await remember(alice, "a memory sent while its webhook goes off and on");
+    const sweep = hooks.sweep();
+    await one.promise;
+    const path = `/settings/webhooks/${h.id}`;
+    await json(call(alice, "PATCH", path, { enabled: false }), 200);
+    await json(call(alice, "PATCH", path, { enabled: true }), 200);
+    held.open();
+    await sweep;
+    expect(await deliveries()).toMatchObject([
+      { state: "cancelled", attempts: 1, lastStatus: 500 },
+    ]);
+    rx.reset();
+    await t.db.execute(
+      sql`UPDATE webhook_deliveries SET next_attempt_at = now(), lease_until = now()`,
+    );
+    await drain();
+    expect(rx.hits).toEqual([]);
+  });
+
+  test("disable then re-enable between claim and POST: nothing is sent, and it is cancelled", async () => {
+    const h = await addHook(alice);
+    await remember(alice, "a memory claimed just before its webhook goes off");
+    const hold = holdAfterPayload();
+    try {
+      const sweep = hooks.sweep();
+      await hold.built;
+      const path = `/settings/webhooks/${h.id}`;
+      await json(call(alice, "PATCH", path, { enabled: false }), 200);
+      await json(call(alice, "PATCH", path, { enabled: true }), 200);
+      hold.go();
+      await sweep;
+    } finally {
+      hold.restore();
+    }
+    await drain();
+    expect(rx.hits).toEqual([]);
+    expect(await deliveries()).toMatchObject([{ state: "cancelled" }]);
+  });
+});
+
 describe("pruning and metrics (AC17, AC18)", () => {
   test("finished deliveries older than 30 days are removed", async () => {
     const h = await addHook(alice);

@@ -7,7 +7,12 @@ import type { Db } from "./db/client.js";
 import { projects, webhooks } from "./db/schema.js";
 import { WEBHOOK_EVENTS } from "./events.js";
 import { checkWebhookUrl } from "./webhook-address.js";
-import { cancelPending, newSecret, type Webhooks } from "./webhook-sender.js";
+import {
+  cancelPending,
+  newSecret,
+  stopDeliveries,
+  type Webhooks,
+} from "./webhook-sender.js";
 
 /** A person may have this many webhooks. */
 export const WEBHOOK_LIMIT = 5;
@@ -159,9 +164,11 @@ export function webhookRoutes(db: Db, hooks: Webhooks) {
         })
         .where(and(eq(webhooks.id, w.id), eq(webhooks.owner, owner)))
         .returning();
-      // Disabling stops what waits. Enabling sends only changes made from now:
-      // anything queued while it was off is dropped, not replayed.
-      if (b.enabled !== undefined) await cancelPending(tx, w.id);
+      // Disabling stops what waits, and marks what is being sent so it is
+      // never retried. Enabling sends only changes made from now: anything
+      // queued while it was off is dropped, not replayed.
+      if (b.enabled === false) await stopDeliveries(tx, w.id);
+      if (b.enabled === true) await cancelPending(tx, w.id);
       return u;
     });
     if (!row) return c.json(bad("not found"), 404);

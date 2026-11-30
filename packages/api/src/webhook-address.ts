@@ -88,15 +88,18 @@ function v6Blocked(b: number[]): string | null {
   };
   if (zero(0, 10) && b[10] === 0xff && b[11] === 0xff)
     return embedded(b.slice(12), "mapped in IPv6");
+  // ::ffff:0:0/96, IPv4-translated (RFC 2765).
+  if (zero(0, 8) && b[8] === 0xff && b[9] === 0xff && zero(10, 12))
+    return embedded(b.slice(12), "translated in IPv6");
   if (zero(0, 12)) return embedded(b.slice(12), "embedded in IPv6");
-  if (
-    b[0] === 0x00 &&
-    b[1] === 0x64 &&
-    b[2] === 0xff &&
-    b[3] === 0x9b &&
-    zero(4, 12)
-  )
-    return embedded(b.slice(12), "in NAT64");
+  const nat64 =
+    b[0] === 0x00 && b[1] === 0x64 && b[2] === 0xff && b[3] === 0x9b;
+  // 64:ff9b::/96, the well-known NAT64 prefix (RFC 6052).
+  if (nat64 && zero(4, 12)) return embedded(b.slice(12), "in NAT64");
+  // 64:ff9b:1::/48, local-use NAT64 (RFC 8215): a network's own translator,
+  // never reachable from the internet, so all of it is refused.
+  if (nat64 && b[4] === 0x00 && b[5] === 0x01)
+    return "local-use NAT64 (64:ff9b:1::/48)";
   if (b[0] === 0x20 && b[1] === 0x02) return embedded(b.slice(2, 6), "in 6to4");
   const first = b[0] as number;
   const second = b[1] as number;

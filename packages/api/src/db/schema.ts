@@ -2,6 +2,7 @@ import { sql } from "drizzle-orm";
 import {
   type AnyPgColumn,
   bigint,
+  boolean,
   customType,
   doublePrecision,
   index,
@@ -555,6 +556,12 @@ export const webhookDeliveries = pgTable(
     nextAttemptAt: timestamp({ withTimezone: true }).notNull().defaultNow(),
     /** While `sending`: when another sweep may claim it again. */
     leaseUntil: timestamp({ withTimezone: true }),
+    /**
+     * Its webhook was disabled while this was `sending`. The attempt under way
+     * may finish and is recorded, but the row is cancelled then, never retried,
+     * even if the webhook was enabled again meanwhile.
+     */
+    stopped: boolean().notNull().default(false),
     lastStatus: integer(),
     lastError: text(),
     createdAt: timestamp({ withTimezone: true }).notNull().defaultNow(),

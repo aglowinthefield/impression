@@ -25,8 +25,10 @@ export const MAX_ATTEMPTS = 8;
 export const RETRY_AFTER_S = [30, 120, 600, 1800, 7200, 28_800, 86_400];
 /** An attempt fails unless the receiver answers within this. */
 export const TIMEOUT_MS = 10_000;
+/** Room past the timeout for a sender to record an attempt's result. */
+const RECORD_MS = 30_000;
 /** How long a claimed attempt is the claimer's: past the timeout, with room to record the result. */
-export const LEASE_MS = TIMEOUT_MS + 30_000;
+export const LEASE_MS = TIMEOUT_MS + RECORD_MS;
 /** How often the sweep runs. */
 export const SWEEP_MS = 15_000;
 /** Finished deliveries older than this are removed. */
@@ -50,7 +52,10 @@ export type DeliveryEvent =
   | { type: "answered"; ok: boolean; webhookActive: boolean }
   /** The claimer died: its lease ran out before it recorded a result. */
   | { type: "leaseExpired" }
-  /** The webhook was disabled or deleted. */
+  /**
+   * The webhook was disabled or deleted. What waits is cancelled; an attempt
+   * under way is marked stopped, so it ends cancelled whatever happens next.
+   */
   | { type: "webhookStopped" }
   /** A finished delivery is old enough to remove. */
   | { type: "prune" };
@@ -58,6 +63,8 @@ export type DeliveryEvent =
 export interface Delivery {
   state: DeliveryState;
   attempts: number;
+  /** Its webhook was disabled while it was being sent. Set only while `sending`. */
+  stopped?: boolean;
 }
 
 /**
@@ -78,20 +85,24 @@ export function nextDelivery(
         : null;
     case "answered":
       if (d.state !== "sending") return null;
-      if (e.ok) return { ...d, state: "delivered" };
-      if (!e.webhookActive) return { ...d, state: "cancelled" };
+      if (e.ok) return { state: "delivered", attempts: d.attempts };
+      if (!e.webhookActive || d.stopped)
+        return { state: "cancelled", attempts: d.attempts };
       return {
-        ...d,
         state: d.attempts >= MAX_ATTEMPTS ? "failed" : "pending",
+        attempts: d.attempts,
       };
     case "leaseExpired":
       if (d.state !== "sending") return null;
+      if (d.stopped) return { state: "cancelled", attempts: d.attempts };
       return {
-        ...d,
         state: d.attempts >= MAX_ATTEMPTS ? "failed" : "pending",
+        attempts: d.attempts,
       };
     case "webhookStopped":
-      return d.state === "pending" ? { ...d, state: "cancelled" } : null;
+      if (d.state === "pending") return { ...d, state: "cancelled" };
+      if (d.state === "sending" && !d.stopped) return { ...d, stopped: true };
+      return null;
     case "prune":
       return finished ? "pruned" : null;
   }
@@ -330,14 +341,15 @@ export class Webhooks {
   /**
    * Leases that ran out: a claimer died mid-attempt. With attempts left the row
    * is claimable again (claim reads it as pending); with none it is failed. Rows
-   * of a webhook that is no longer active are cancelled, whatever their state.
+   * of a webhook that is no longer active, or was stopped while they were being
+   * sent, are cancelled.
    */
   private async expire() {
     const stopped = await this.db.execute<{ id: string }>(sql`
       UPDATE webhook_deliveries d
       SET state = 'cancelled', finished_at = now(), lease_until = NULL
       FROM webhooks w
-      WHERE w.id = d.webhook_id AND w.state <> 'active'
+      WHERE w.id = d.webhook_id AND (w.state <> 'active' OR d.stopped)
         AND (d.state = 'pending' OR (d.state = 'sending' AND d.lease_until <= now()))
       RETURNING d.id`);
     this.count("cancelled", stopped.length);
@@ -350,6 +362,7 @@ export class Webhooks {
       SET state = 'failed', finished_at = now(), lease_until = NULL,
         last_error = 'the last attempt never finished'
       WHERE state = 'sending' AND lease_until <= now() AND attempts >= ${MAX_ATTEMPTS}
+        AND NOT stopped
       RETURNING id, webhook_id, created_at`);
     for (const f of failed)
       await this.db.transaction((tx) =>
@@ -361,15 +374,16 @@ export class Webhooks {
   /**
    * Claims due deliveries, at most CLAIM_LIMIT and PER_WEBHOOK each, counting
    * the attempt and taking a lease in the same statement. Rows another sweep
-   * holds are skipped, so no two send one delivery at once. Commits before any
-   * POST, so no transaction stays open across HTTP.
+   * holds are skipped. Commits before any POST, so no transaction stays open
+   * across HTTP. A claim alone doesn't license a POST: `own` checks it again
+   * just before each one, since a lease can run out while a batch is worked.
    */
   async claim(): Promise<Claimed[]> {
     return this.db.transaction(async (tx) => {
       const due = await tx.execute<{ id: string; webhook_id: string }>(sql`
         SELECT d.id, d.webhook_id FROM webhook_deliveries d
         JOIN webhooks w ON w.id = d.webhook_id
-        WHERE w.state = 'active' AND d.attempts < ${MAX_ATTEMPTS} AND (
+        WHERE w.state = 'active' AND d.attempts < ${MAX_ATTEMPTS} AND NOT d.stopped AND (
           (d.state = 'pending' AND d.next_attempt_at <= now())
           OR (d.state = 'sending' AND d.lease_until <= now()))
         ORDER BY d.next_attempt_at, d.id
@@ -412,7 +426,7 @@ export class Webhooks {
           .update(webhooks)
           .set({ state: "disabled", disabledReason: "secret_unreadable" })
           .where(and(eq(webhooks.id, w.id), eq(webhooks.state, "active")));
-        await cancelPending(tx, w.id);
+        await stopDeliveries(tx, w.id);
       });
       console.error(
         `webhook ${w.id} disabled: its URL or secret can't be read with the current key`,
@@ -424,10 +438,51 @@ export class Webhooks {
       });
     }
     const payload = await this.payload(c, w.owner);
-    const r = payload
-      ? await this.post(url, secret, c.id, JSON.stringify(payload))
-      : { status: null, error: "the change is gone", blocked: false };
-    return this.finish(c, r, payload === null);
+    if (!payload)
+      return this.finish(
+        c,
+        { status: null, error: "the change is gone", blocked: false },
+        true,
+      );
+    const body = JSON.stringify(payload);
+    if (!(await this.own(c))) return this.standDown(c);
+    return this.finish(c, await this.post(url, secret, c.id, body));
+  }
+
+  /**
+   * Run immediately before a POST. True if this claim still holds the row and
+   * may send it: the row exists (a hard delete since the payload was read took
+   * it with its event), is still this claim's (`attempts` is the claim's token:
+   * another sweep that reclaimed it counted one more), wasn't stopped, and its
+   * webhook is active. Then renews the lease past the POST's timeout, so no
+   * other sweep can claim the row while the POST is under way.
+   */
+  private async own(c: Claimed): Promise<boolean> {
+    const leaseMs = Math.max(this.leaseMs, this.timeoutMs + RECORD_MS);
+    const rows = await this.db.execute(sql`
+      UPDATE webhook_deliveries d
+      SET lease_until = clock_timestamp() + ${leaseMs} * interval '1 millisecond'
+      FROM webhooks w
+      WHERE d.id = ${c.id} AND d.state = 'sending' AND d.attempts = ${c.attempts}
+        AND NOT d.stopped AND w.id = d.webhook_id AND w.state = 'active'
+      RETURNING d.id`);
+    return rows.length > 0;
+  }
+
+  /**
+   * A claim that may not send: if its webhook stopped, the row is cancelled
+   * unsent. If another sweep holds it now, or it is gone, nothing is recorded.
+   */
+  private async standDown(c: Claimed) {
+    const cancelled = await this.db.execute(sql`
+      UPDATE webhook_deliveries d
+      SET state = 'cancelled', finished_at = now(), lease_until = NULL,
+        last_error = 'not sent: the webhook was disabled'
+      WHERE d.id = ${c.id} AND d.state = 'sending' AND d.attempts = ${c.attempts}
+        AND (d.stopped OR NOT EXISTS (
+          SELECT 1 FROM webhooks w WHERE w.id = d.webhook_id AND w.state = 'active'))
+      RETURNING d.id`);
+    this.count("cancelled", cancelled.length);
   }
 
   /**
@@ -437,20 +492,26 @@ export class Webhooks {
   private async finish(c: Claimed, r: AttemptResult, drop = false) {
     const ok = r.status !== null && r.status >= 200 && r.status < 300;
     const outcome = await this.db.transaction(async (tx) => {
-      // The delivery, then its webhook: the same order as everywhere else.
-      const [d] = await tx.execute<{ created_at: string }>(sql`
-        SELECT created_at FROM webhook_deliveries
-        WHERE id = ${c.id} AND state = 'sending' AND attempts = ${c.attempts}
-        FOR UPDATE`);
-      if (!d) return null;
+      // The webhook, then its delivery: the order disabling and deleting a
+      // webhook take them in, so neither deadlocks with this.
       // NO KEY, so it doesn't wait on memory changes, whose deliveries hold
       // a key-share lock on the webhook until they commit.
       const [w] = await tx.execute<{ state: string }>(
         sql`SELECT state FROM webhooks WHERE id = ${c.webhook_id} FOR NO KEY UPDATE`,
       );
       if (!w) return null;
+      // Only the claim that still holds the row records a result: one that
+      // another sweep took over has counted one more attempt.
+      const [d] = await tx.execute<{
+        created_at: string;
+        stopped: boolean;
+      }>(sql`
+        SELECT created_at, stopped FROM webhook_deliveries
+        WHERE id = ${c.id} AND state = 'sending' AND attempts = ${c.attempts}
+        FOR UPDATE`);
+      if (!d) return null;
       const next = nextDelivery(
-        { state: "sending", attempts: c.attempts },
+        { state: "sending", attempts: c.attempts, stopped: d.stopped },
         {
           type: "answered",
           ok,
@@ -644,7 +705,7 @@ async function readMemories(db: Db, ids: string[], owner: string) {
   return new Map(rows.map((r) => [r.m.id, toDto(r.m, r.key)]));
 }
 
-/** Cancels a webhook's waiting deliveries. One being sent finishes, and is cancelled then. */
+/** Cancels a webhook's waiting deliveries. */
 export async function cancelPending(db: Queryer, webhookId: string) {
   await db
     .update(webhookDeliveries)
@@ -655,6 +716,22 @@ export async function cancelPending(db: Queryer, webhookId: string) {
         eq(webhookDeliveries.state, "pending"),
       ),
     );
+}
+
+/**
+ * For a webhook being disabled: cancels what waits, and marks what is being
+ * sent stopped. That attempt finishes and is recorded, then cancelled, never
+ * retried, even if the webhook is enabled again before it answers. One
+ * statement, so a row a sweep claims meanwhile is caught as `sending`.
+ */
+export async function stopDeliveries(db: Queryer, webhookId: string) {
+  await db.execute(sql`
+    UPDATE webhook_deliveries SET
+      state = CASE WHEN state = 'pending' THEN 'cancelled'::webhook_delivery_state ELSE state END,
+      finished_at = CASE WHEN state = 'pending' THEN now() ELSE finished_at END,
+      lease_until = CASE WHEN state = 'pending' THEN NULL ELSE lease_until END,
+      stopped = stopped OR state = 'sending'
+    WHERE webhook_id = ${webhookId} AND state IN ('pending', 'sending')`);
 }
 
 /**
@@ -672,7 +749,7 @@ async function disableIfFailing(
       AND (last_success_at IS NULL OR last_success_at < ${iso(createdAt)}::timestamptz)
     RETURNING id`);
   if (w) {
-    await cancelPending(db, webhookId);
+    await stopDeliveries(db, webhookId);
     console.error(`webhook ${webhookId} disabled: its deliveries keep failing`);
   }
 }

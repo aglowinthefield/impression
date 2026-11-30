@@ -45,7 +45,18 @@ describe("blockedAddress", () => {
     ["::ffff:100.64.0.1", "carrier-grade NAT"],
     ["::127.0.0.1", "loopback"],
     ["64:ff9b::10.0.0.1", "private"],
+    ["64:ff9b::7f00:1", "loopback"],
+    ["64:ff9b:1::10.0.0.1", "NAT64"],
+    ["64:ff9b:1::8.8.8.8", "NAT64"],
+    ["64:ff9b:1:ffff:ffff:ffff:ffff:ffff", "NAT64"],
     ["2002:c0a8:0101::1", "private"],
+    ["2002:7f00:1::", "loopback"],
+    ["2002:a9fe:a9fe:1::1", "link-local"],
+    ["::ffff:0:127.0.0.1", "loopback"],
+    ["::ffff:0:10.0.0.1", "private"],
+    ["::ffff:0.0.0.0", "unspecified"],
+    ["::0.0.0.2", "unspecified"],
+    ["::a00:1", "private"],
     ["[::ffff:127.0.0.1]", "loopback"],
   ])("IPv4 inside IPv6: %s is %s", (ip, why) => {
     expect(blockedAddress(ip)).toContain(why);
@@ -60,6 +71,7 @@ describe("blockedAddress", () => {
     "2606:4700:4700::1111",
     "::ffff:8.8.8.8",
     "64:ff9b::8.8.8.8",
+    "2002:808:808::1",
   ])("%s may be reached", (ip) => {
     expect(blockedAddress(ip)).toBeNull();
   });

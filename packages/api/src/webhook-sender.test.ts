@@ -30,7 +30,7 @@ function explore() {
   const queue: Delivery[] = [{ state: "pending", attempts: 0 }];
   while (queue.length) {
     const d = queue.shift() as Delivery;
-    const key = `${d.state}/${d.attempts}`;
+    const key = `${d.state}/${d.attempts}/${d.stopped ? "stopped" : ""}`;
     if (seen.has(key)) continue;
     seen.set(key, d);
     for (const e of EVENTS) {
@@ -103,13 +103,35 @@ describe("delivery state machine", () => {
         { state: "sending", attempts: 2 },
         { type: "webhookStopped" },
       ),
-    ).toBeNull();
+    ).toEqual({ state: "sending", attempts: 2, stopped: true });
     expect(
       nextDelivery(
         { state: "sending", attempts: 2 },
         { type: "answered", ok: false, webhookActive: false },
       ),
     ).toEqual({ state: "cancelled", attempts: 2 });
+  });
+
+  test("an attempt stopped under way never goes back to pending, even with its webhook active again", () => {
+    const stopped = { state: "sending", attempts: 2, stopped: true } as const;
+    expect(
+      nextDelivery(stopped, {
+        type: "answered",
+        ok: false,
+        webhookActive: true,
+      }),
+    ).toEqual({ state: "cancelled", attempts: 2 });
+    expect(nextDelivery(stopped, { type: "leaseExpired" })).toEqual({
+      state: "cancelled",
+      attempts: 2,
+    });
+    // No path from a stopped attempt reaches pending.
+    const back = edges.filter(
+      ([from, , to]) =>
+        from.stopped && to !== "pruned" && to.state === "pending",
+    );
+    expect(edges.some(([from]) => from.stopped)).toBe(true);
+    expect(back).toEqual([]);
   });
 
   test("finished rows go nowhere but away", () => {

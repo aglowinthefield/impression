@@ -1,5 +1,5 @@
 {
-  "id": "e3f2cef8-c5c0-4789-8142-a439149c543b",
+  "id": "48da308f-a0c9-45cb-a579-0827982ab371",
   "prevId": "9b4cd0fc-23f6-4d8c-a354-caee39ca7081",
   "version": "7",
   "dialect": "postgresql",
@@ -2080,6 +2080,13 @@
           "type": "timestamp with time zone",
           "primaryKey": false,
           "notNull": false
+        },
+        "stopped": {
+          "name": "stopped",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
         },
         "last_status": {
           "name": "last_status",

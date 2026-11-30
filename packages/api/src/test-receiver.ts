@@ -53,7 +53,8 @@ export async function startReceiver() {
   rmSync(dir, { recursive: true, force: true });
 
   const hits: Hit[] = [];
-  let answer: (hit: Hit) => Answer = () => ({ status: 200 });
+  /** An answer may be a promise, to hold the request until a test releases it. */
+  let answer: (hit: Hit) => Answer | Promise<Answer> = () => ({ status: 200 });
   const server = createServer({ key, cert: ca }, (req, res) => {
     const chunks: Buffer[] = [];
     req.on("data", (c: Buffer) => chunks.push(c));
@@ -65,12 +66,13 @@ export async function startReceiver() {
       } catch {}
       const hit = { path: req.url ?? "", headers: req.headers, body, json };
       hits.push(hit);
-      const a = answer(hit);
-      setTimeout(() => {
-        if (res.destroyed) return;
-        res.writeHead(a.status, a.headers);
-        res.end();
-      }, a.delayMs ?? 0);
+      void Promise.resolve(answer(hit)).then((a) =>
+        setTimeout(() => {
+          if (res.destroyed) return;
+          res.writeHead(a.status, a.headers);
+          res.end();
+        }, a.delayMs ?? 0),
+      );
     });
   });
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
@@ -81,7 +83,7 @@ export async function startReceiver() {
     hits,
     url: (path = "/hook", host = "localhost") =>
       `https://${host}:${port}${path}`,
-    answer(fn: (hit: Hit) => Answer) {
+    answer(fn: (hit: Hit) => Answer | Promise<Answer>) {
       answer = fn;
     },
     reset() {
