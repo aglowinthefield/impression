@@ -4,7 +4,7 @@ import { cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { projectNameFromKey, resolveProject } from "@impression/shared";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { migrate } from "drizzle-orm/postgres-js/migrator";
 import postgres from "postgres";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
@@ -200,7 +200,7 @@ describe("AC3: a project's name is the CLI's for its key", () => {
       );
       const cli = [repo, plain, "/"].map((d) => resolveProject(d));
       expect(cli.map((c) => c.key)).toEqual([
-        "github.com/acme/Parity-Repo",
+        "github.com/acme/parity-repo",
         expect.stringMatching(/^path:\/.+impression-parity-plain-/),
         "path:/",
       ]);
@@ -219,7 +219,7 @@ describe("AC3: a project's name is the CLI's for its key", () => {
         expect(projectNameFromKey(c.key)).toBe(c.name);
       }
       expect(cli.map((c) => c.name)).toEqual([
-        "Parity-Repo",
+        "parity-repo",
         plain.split("/").pop(),
         "/",
       ]);
@@ -502,6 +502,41 @@ describe("AC6: sessions are listed by key", () => {
     expect((await call("GET", `/sessions/${before}`)).body).toMatchObject({
       project: key,
     });
+  });
+});
+
+describe("a GitHub repo is one project whatever case its key is sent in", () => {
+  test("sessions and memories sent as Acme/App and acme/app share one project", async () => {
+    const key = "github.com/acme/case-twins";
+    const session = await upload("github.com/Acme/Case-Twins", "mixed case");
+    for (const [sent, content] of [
+      ["github.com/ACME/case-twins", "Deploys go through make ship"],
+      [key, "Migrations run on boot"],
+    ] as const) {
+      const r = await call("POST", "/memories", {
+        scope: "project",
+        project: { key: sent },
+        content,
+      });
+      expect(r.status).toBe(201);
+    }
+    const rows = await t.db
+      .select()
+      .from(projects)
+      .where(sql`lower(${projects.key}) = ${key}`);
+    expect(rows.map((p) => p.key)).toEqual([key]);
+    const listed = await call(
+      "GET",
+      `/sessions?project=${encodeURIComponent("github.com/Acme/Case-Twins")}`,
+    );
+    expect(listed.body.items.map((s: { id: string }) => s.id)).toEqual([
+      session,
+    ]);
+    const found = await call(
+      "GET",
+      `/memories?scope=project&project=${encodeURIComponent("github.com/Acme/Case-Twins")}`,
+    );
+    expect(found.body.items).toHaveLength(2);
   });
 });
 

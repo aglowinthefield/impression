@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { pieceHash } from "@impression/shared";
+import { canonicalProjectKey, pieceHash } from "@impression/shared";
 import { and, desc, eq, gt, sql } from "drizzle-orm";
 import { type Context, Hono } from "hono";
 import { z } from "zod";
@@ -36,7 +36,7 @@ const extractBody = z.object({
 
 const body = z.object({
   project: z.object({
-    key: z.string().min(1),
+    key: z.string().min(1).transform(canonicalProjectKey),
     /**
      * Accepted so older clients still upload, and not kept: a project's name comes
      * from its key (`projectNameFromKey`), by the rule the CLI names it with.
@@ -195,7 +195,8 @@ export function sessionRoutes(
   });
 
   app.get("/", async (c) => {
-    const key = c.req.query("project");
+    const project = c.req.query("project");
+    const key = project && canonicalProjectKey(project);
     const rows = await db
       .select()
       .from(sessions)

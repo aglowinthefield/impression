@@ -23,6 +23,15 @@ export function projectNameFromKey(key: string): string {
 }
 
 /**
+ * The one spelling of a project key. GitHub ignores case in owner and repo, so a
+ * GitHub key is lowercased and `Acme/App` and `acme/app` are one project. Other
+ * hosts can be case-sensitive, and `path:` keys are folders, so they stay as given.
+ */
+export function canonicalProjectKey(key: string): string {
+  return /^github\.com\//i.test(key) ? key.toLowerCase() : key;
+}
+
+/**
  * Normalizes a git remote URL to `host/owner/repo` so ssh, https and scp-style
  * URLs for one repo give the same key. Returns null if the URL isn't recognizable.
  */
@@ -54,7 +63,9 @@ export function normalizeRemoteUrl(remote: string): string | null {
     .replace(/\/+$/, "")
     .replace(/\.git$/i, "");
   if (!host || !path) return null;
-  return `${host.toLowerCase()}/${path}`.replace(/\/{2,}/g, "/");
+  return canonicalProjectKey(
+    `${host.toLowerCase()}/${path}`.replace(/\/{2,}/g, "/"),
+  );
 }
 
 function git(cwd: string, ...args: string[]): string | null {

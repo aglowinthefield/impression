@@ -30,9 +30,15 @@ describe("normalizeRemoteUrl", () => {
     expect(normalizeRemoteUrl(input)).toBe(expected);
   });
 
-  test("keeps owner and repo case, since some hosts are case-sensitive", () => {
+  test("lowercases a GitHub owner and repo, since GitHub ignores their case", () => {
     expect(normalizeRemoteUrl("git@github.com:Acme/App.git")).toBe(
-      "github.com/Acme/App",
+      "github.com/acme/app",
+    );
+  });
+
+  test("keeps owner and repo case on other hosts, which can be case-sensitive", () => {
+    expect(normalizeRemoteUrl("https://gitlab.com/Group/App.git")).toBe(
+      "gitlab.com/Group/App",
     );
   });
 
