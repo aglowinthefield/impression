@@ -591,7 +591,9 @@ export class Webhooks {
       const [w] = await tx.execute<{ state: string }>(
         sql`SELECT state FROM webhooks WHERE id = ${c.webhook_id} FOR NO KEY UPDATE`,
       );
-      if (!w) return null;
+      // A webhook deleted mid-send took the row with it; the attempt is
+      // still counted, as cancelled.
+      if (!w) return "cancelled" as const;
       // Only the claim that still holds the row records a result: one that
       // another sweep took over has counted one more attempt.
       const [d] = await tx.execute<{

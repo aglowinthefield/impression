@@ -1429,13 +1429,17 @@ describe("two sweeps, crashes and stopped webhooks (AC12, AC13, AC14)", () => {
       return { status: 500 };
     });
     await remember(alice, "a memory being sent while its webhook is deleted");
-    const sweep = hooks.sweep();
+    const metered = sender();
+    const sweep = metered.sweep();
     await got.promise;
     await json(call(alice, "DELETE", `/settings/webhooks/${h.id}`), 204);
     held.open();
     await sweep;
     expect(await deliveries()).toEqual([]);
     expect(rx.hits).toHaveLength(1);
+    expect(metered.metrics.render()).toContain(
+      'impression_webhook_deliveries_total{outcome="cancelled"} 1',
+    );
   });
 });
 
