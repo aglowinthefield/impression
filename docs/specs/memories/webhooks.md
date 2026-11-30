@@ -25,6 +25,22 @@ Other tools can react when a person's memories change. A person registers an HTT
 
 ## Acceptance criteria
 
+How one change reaches a receiver. The criteria below are authoritative; the diagram only illustrates them.
+
+```mermaid
+flowchart LR
+  change["A memory changes<br/>(or is hard-deleted)"] --> map{"Maps to an event?<br/>AC4"}
+  map -- "no: kept, flagged,<br/>tags, scope" --> none["Nothing sent"]
+  map -- yes --> match{"For each webhook:<br/>owner owns it, enabled,<br/>picked the event,<br/>project matches? AC3"}
+  match -- no --> none
+  match -- yes --> queued["Delivery queued,<br/>same transaction AC11"]
+  queued --> post["Signed POST AC5<br/>address checked AC7"]
+  post -- "2xx in 10 s" --> done["Delivered"]
+  post -- "anything else" --> retry{"8 attempts<br/>used? AC6"}
+  retry -- no --> post
+  retry -- yes --> failed["Failed; webhook may<br/>disable itself AC8"]
+```
+
 - AC1: A signed-in person can add a webhook in Settings with an `https` URL, one or more of the events `saved`, `updated`, `retired`, `superseded`, `deleted`, and optionally one of their projects. The response to creating it, and to rotating its secret, shows the signing secret; no other response ever contains it.
 - AC2: Adding a webhook is refused, with a message that says why, when its URL is not `https`, holds a username or password, names a `.internal` or `.flycast` host, or resolves to a loopback, private, link-local, carrier-grade NAT, benchmarking, multicast, unspecified or broadcast address (IPv4, IPv6, and IPv4 embedded in IPv6). A person's sixth webhook is refused; the limit is 5.
 - AC3: When a memory changes, a delivery goes to each enabled webhook that picked the change's event, whose owner owns the memory, and whose project is the memory's project or unset. A webhook with a project never gets practices. No other webhook gets the change: a team memory a teammate owns never reaches your webhooks, even in a repo you can access.

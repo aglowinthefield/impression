@@ -28,7 +28,23 @@ Migration (additive):
 - `webhooks`: `id uuid`, `owner text`, `url_sealed text`, `url_host text`, `secret_sealed text`, `events text[]`, `project_id uuid null` (FK projects, cascade), `state`, `disabled_reason text null` (`failing`, `by_you`, `secret_unreadable`), `last_success_at`, `last_failure_at`, `last_status int null`, `last_error text null`, `created_at`. Index on `(owner, state)`.
 - `webhook_deliveries`: `id uuid` (the `webhook-id`), `webhook_id` (FK, cascade), `event_id` (FK `memory_events`, cascade, so a hard delete drops unsent deliveries, AC15; null for `deleted`), `memory_id uuid null` (no FK; set only for `deleted`, since the memory row and its events are gone), `type text`, `state`, `attempts int`, `next_attempt_at`, `lease_until null`, `last_status`, `last_error`, `created_at`, `finished_at null`. Partial index on `(next_attempt_at)` where state is `pending` or `sending`.
 
-Delivery state machine, one transition function, with a test that every state is reachable:
+Delivery state machine, one transition function, with a test that every state is reachable. The list under the diagram is authoritative.
+
+```mermaid
+stateDiagram-v2
+  [*] --> pending: change commits
+  pending --> sending: claimed (attempts + 1, lease)
+  sending --> delivered: 2xx
+  sending --> pending: failed, attempts < 8
+  sending --> pending: lease ran out
+  sending --> failed: failed, attempts = 8
+  sending --> cancelled: finished, webhook no longer active
+  pending --> cancelled: webhook disabled or deleted
+  delivered --> [*]: pruned after 30 days
+  failed --> [*]: pruned after 30 days
+  cancelled --> [*]: pruned after 30 days
+```
+
 - `pending → sending` on claim (attempts + 1, lease 30 s past the 10 s timeout).
 - `sending → delivered` on 2xx; `sending → pending` on failure with attempts < 8 (next time from AC6's schedule with ±20 % jitter); `sending → failed` at 8.
 - `sending → pending` when the lease runs out (claimable again; the attempt already counted).
