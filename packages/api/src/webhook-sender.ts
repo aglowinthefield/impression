@@ -8,7 +8,7 @@ import {
   webhookDeliveries,
   webhooks,
 } from "./db/schema.js";
-import { PASS_BY } from "./events.js";
+import { memoryLockName, PASS_BY } from "./events.js";
 import { toDto } from "./memories.js";
 import { tokenCipher } from "./token-cipher.js";
 import { Metrics } from "./usage.js";
@@ -33,6 +33,7 @@ export const LEASE_MS = TIMEOUT_MS + RECORD_MS;
 export const SWEEP_MS = 15_000;
 /** Finished deliveries older than this are removed. */
 const KEEP_DAYS = 30;
+/** Attempts one sweep makes at most. */
 const CLAIM_LIMIT = 50;
 const PER_WEBHOOK = 10;
 const PARALLEL = 4;
@@ -269,23 +270,29 @@ export class Webhooks {
   }
 
   /**
-   * One pass: settle leases that ran out, claim what is due, send it, and prune
-   * old rows. Returns how many attempts it made.
+   * One pass: settle leases that ran out, send what is due, and prune old rows.
+   * Each of PARALLEL workers claims one row, sends it, then claims the next, so
+   * a claim's lease starts just before its own POST, never while it waits
+   * behind others. Returns how many attempts it made.
    */
   async sweep(): Promise<number> {
     try {
       await this.expire();
-      const claimed = await this.claim();
-      let next = 0;
+      const per = new Map<string, number>();
+      let made = 0;
       const worker = async () => {
-        while (next < claimed.length) {
-          const c = claimed[next++] as Claimed;
-          await this.attempt(c).catch((err) =>
-            console.error(
-              `webhook delivery ${c.id} (webhook ${c.webhook_id}) failed to send:`,
-              err instanceof Error ? err.message : err,
-            ),
+        while (made < CLAIM_LIMIT) {
+          made++; // held before the claim, so workers never pass the cap
+          const full = [...per].flatMap(([id, n]) =>
+            n >= PER_WEBHOOK ? [id] : [],
           );
+          const c = await this.claim(full);
+          if (!c) {
+            made--;
+            return;
+          }
+          per.set(c.webhook_id, (per.get(c.webhook_id) ?? 0) + 1);
+          await this.attempt(c);
         }
       };
       await Promise.all(Array.from({ length: PARALLEL }, worker));
@@ -295,7 +302,7 @@ export class Webhooks {
         "Webhook delivery sweeps.",
         { result: "ok" },
       );
-      return claimed.length;
+      return made;
     } catch (err) {
       this.metrics.inc(
         "impression_webhook_sweeps_total",
@@ -372,47 +379,69 @@ export class Webhooks {
   }
 
   /**
-   * Claims due deliveries, at most CLAIM_LIMIT and PER_WEBHOOK each, counting
-   * the attempt and taking a lease in the same statement. Rows another sweep
-   * holds are skipped. Commits before any POST, so no transaction stays open
-   * across HTTP. A claim alone doesn't license a POST: `own` checks it again
-   * just before each one, since a lease can run out while a batch is worked.
+   * Claims the next due delivery, of a webhook not in `skip`, for a send that
+   * starts now: counts the attempt and takes a lease in one statement. Rows
+   * another sweep holds are skipped. Commits before the POST, so no
+   * transaction stays open across HTTP. A claim alone doesn't license a POST:
+   * `own` checks it again just before it.
    */
-  async claim(): Promise<Claimed[]> {
-    return this.db.transaction(async (tx) => {
-      const due = await tx.execute<{ id: string; webhook_id: string }>(sql`
-        SELECT d.id, d.webhook_id FROM webhook_deliveries d
+  async claim(skip: string[] = []): Promise<Claimed | null> {
+    const [c] = await this.db.execute<Claimed>(sql`
+      UPDATE webhook_deliveries
+      SET state = 'sending', attempts = attempts + 1,
+        lease_until = clock_timestamp() + ${this.leaseMs} * interval '1 millisecond'
+      WHERE id = (
+        SELECT d.id FROM webhook_deliveries d
         JOIN webhooks w ON w.id = d.webhook_id
         WHERE w.state = 'active' AND d.attempts < ${MAX_ATTEMPTS} AND NOT d.stopped AND (
           (d.state = 'pending' AND d.next_attempt_at <= now())
           OR (d.state = 'sending' AND d.lease_until <= now()))
+          ${
+            skip.length > 0
+              ? sql`AND d.webhook_id NOT IN (${sql.join(
+                  skip.map((i) => sql`${i}::uuid`),
+                  sql`, `,
+                )})`
+              : sql``
+          }
         ORDER BY d.next_attempt_at, d.id
-        LIMIT ${CLAIM_LIMIT * 4}
-        FOR UPDATE OF d SKIP LOCKED`);
-      const per = new Map<string, number>();
-      const ids: string[] = [];
-      for (const d of due) {
-        const n = per.get(d.webhook_id) ?? 0;
-        if (n >= PER_WEBHOOK) continue;
-        per.set(d.webhook_id, n + 1);
-        ids.push(d.id);
-        if (ids.length >= CLAIM_LIMIT) break;
-      }
-      if (ids.length === 0) return [];
-      return tx.execute<Claimed>(sql`
-        UPDATE webhook_deliveries
-        SET state = 'sending', attempts = attempts + 1,
-          lease_until = clock_timestamp() + ${this.leaseMs} * interval '1 millisecond'
-        WHERE id IN (${sql.join(
-          ids.map((i) => sql`${i}::uuid`),
-          sql`, `,
-        )})
-        RETURNING id, webhook_id, event_id, memory_id, type, attempts, created_at`);
-    });
+        LIMIT 1
+        FOR UPDATE OF d SKIP LOCKED)
+      RETURNING id, webhook_id, event_id, memory_id, type, attempts, created_at`);
+    return c ?? null;
   }
 
-  /** Builds and sends one claimed attempt, then records its result. */
+  /**
+   * Sends one claimed attempt and records its result. An error before the POST
+   * gives the attempt back uncounted, so only a claim that reaches its POST, or
+   * dies, uses one up.
+   */
   async attempt(c: Claimed) {
+    let posted = false;
+    try {
+      await this.send(c, () => {
+        posted = true;
+      });
+    } catch (err) {
+      console.error(
+        `webhook delivery ${c.id} (webhook ${c.webhook_id}) failed to send:`,
+        err instanceof Error ? err.message : err,
+      );
+      if (!posted) await this.giveBack(c).catch(() => {});
+    }
+  }
+
+  /** An attempt that never reached its POST: pending again, the count undone, tried next sweep. */
+  private async giveBack(c: Claimed) {
+    await this.db.execute(sql`
+      UPDATE webhook_deliveries
+      SET state = 'pending', attempts = attempts - 1, lease_until = NULL,
+        next_attempt_at = clock_timestamp() + ${SWEEP_MS} * interval '1 millisecond'
+      WHERE id = ${c.id} AND state = 'sending' AND attempts = ${c.attempts}
+        AND NOT stopped`);
+  }
+
+  private async send(c: Claimed, posting: () => void) {
     const [w] = await this.db
       .select()
       .from(webhooks)
@@ -437,16 +466,38 @@ export class Webhooks {
         blocked: false,
       });
     }
-    const payload = await this.payload(c, w.owner);
-    if (!payload)
+    // The memory locks are session-level, so a send that reads memory text
+    // holds one connection of its own until its POST ends.
+    const held: { conn?: Awaited<ReturnType<Db["$client"]["reserve"]>> } = {};
+    let r: AttemptResult | "gone" | "disowned";
+    try {
+      const hold = async (ids: string[]) => {
+        const conn = (held.conn ??= await this.db.$client.reserve());
+        for (const id of [...new Set(ids)].sort())
+          await conn`SELECT pg_advisory_lock_shared(hashtextextended(${memoryLockName(id)}, 0))`;
+      };
+      const payload = await this.payload(c, w.owner, hold);
+      if (!payload) r = "gone";
+      else if (!(await this.own(c))) r = "disowned";
+      else {
+        posting();
+        r = await this.post(url, secret, c.id, JSON.stringify(payload));
+      }
+    } finally {
+      if (held.conn) {
+        await held.conn`SELECT pg_advisory_unlock_all()`.catch(() => {});
+        held.conn.release();
+      }
+    }
+    // Recorded after the locks are let go, so a hard delete waits on the POST alone.
+    if (r === "disowned") return this.standDown(c);
+    if (r === "gone")
       return this.finish(
         c,
         { status: null, error: "the change is gone", blocked: false },
         true,
       );
-    const body = JSON.stringify(payload);
-    if (!(await this.own(c))) return this.standDown(c);
-    return this.finish(c, await this.post(url, secret, c.id, body));
+    return this.finish(c, r);
   }
 
   /**
@@ -577,9 +628,14 @@ export class Webhooks {
 
   /**
    * The body of one attempt, read now: the change from its event row, and the
-   * memories as they are at send time. Null when the change is gone.
+   * memories as they are at send time. Null when the change is gone. `hold`
+   * takes the memories' locks (`memoryLockName`) before they are read.
    */
-  async payload(c: Claimed, owner: string) {
+  async payload(
+    c: Claimed,
+    owner: string,
+    hold: (memoryIds: string[]) => Promise<void> = async () => {},
+  ) {
     if (c.type === "memory.deleted")
       return {
         type: c.type,
@@ -631,6 +687,7 @@ export class Webhooks {
       if (e.undoes_kind === "superseded") related = ids(u.replaced);
       if (e.undoes_kind === "rewritten") related = str(u.replacement);
     }
+    await hold([memoryId, ...related]);
     const memoryRows = await readMemories(
       this.db,
       [memoryId, ...related],

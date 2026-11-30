@@ -20,6 +20,19 @@ export interface EventSource {
   reason?: string;
 }
 
+/**
+ * The advisory lock that keeps a memory's text from leaving after a hard
+ * delete, keyed `hashtextextended(name, 0)`. A webhook sender holds it shared,
+ * from before it reads the memory until its POST ends; the hard delete takes it
+ * exclusive, in its transaction, before it deletes. So a delete waits for POSTs
+ * already under way, and any POST that starts after it commits reads the
+ * memory gone.
+ */
+export const memoryLockName = (memoryId: string) =>
+  `webhook-memory:${memoryId}`;
+export const memoryLockKey = (memoryId: string) =>
+  sql`hashtextextended(${memoryLockName(memoryId)}, 0)`;
+
 /** The changes a webhook can pick. */
 export const WEBHOOK_EVENTS = [
   "saved",
@@ -75,7 +88,10 @@ export function webhookEventOf(
  * picked the event, owned by the memory's owner, and for the memory's project or
  * for none (a webhook with a project never gets practices). Runs on the change's
  * transaction, so the deliveries commit with it or not at all. It reads only
- * `webhooks` and `memory`, so webhook data can't fail the change.
+ * `webhooks` and `memory`, so webhook data can't fail the change. It locks the
+ * webhooks it picks FOR KEY SHARE, as the foreign key check would: a webhook
+ * deleted meanwhile is skipped, or waits for the change, never fails it. The
+ * lock doesn't block recording a result, which takes FOR NO KEY UPDATE.
  */
 export async function queueDeliveries(
   db: Queryer,
@@ -88,7 +104,8 @@ export async function queueDeliveries(
     SELECT w.id, ${"eventId" in ref ? ref.eventId : null}::uuid,
       ${"memoryId" in ref ? ref.memoryId : null}::uuid, ${`memory.${event}`}
     FROM webhooks w
-    WHERE ${matching(event, sql`${memory.owner}`, sql`${memory.projectId}::uuid`, sql`${memory.tags.includes("practice")}::boolean`)}`);
+    WHERE ${matching(event, sql`${memory.owner}`, sql`${memory.projectId}::uuid`, sql`${memory.tags.includes("practice")}::boolean`)}
+    FOR KEY SHARE OF w`);
 }
 
 function matching(
@@ -134,6 +151,7 @@ export async function logEvent(
       INSERT INTO webhook_deliveries (webhook_id, event_id, type)
       SELECT w.id, ${id}::uuid, ${`memory.${event}`}
       FROM memories m JOIN webhooks w ON ${matching(event, sql`m.owner`, sql`m.project_id`, sql`('practice' = ANY(m.tags))`)}
-      WHERE m.id = ${memoryId}`);
+      WHERE m.id = ${memoryId}
+      FOR KEY SHARE OF w`);
   return id;
 }

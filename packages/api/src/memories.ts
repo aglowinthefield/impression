@@ -31,7 +31,12 @@ import {
   memoryServes,
   projects,
 } from "./db/schema.js";
-import { type EventSource, logEvent, queueDeliveries } from "./events.js";
+import {
+  type EventSource,
+  logEvent,
+  memoryLockKey,
+  queueDeliveries,
+} from "./events.js";
 import type { Providers } from "./providers/index.js";
 import {
   decide,
@@ -1022,6 +1027,11 @@ export function memoryRoutes(db: Db, providers: Providers) {
       // Its events go with it, and their unsent deliveries with them. What is
       // queued instead carries the id alone, so no text leaves after the delete.
       await db.transaction(async (tx) => {
+        // Waits for webhook POSTs already carrying its text; any that start
+        // after this commits read it gone.
+        await tx.execute(
+          sql`SELECT pg_advisory_xact_lock(${memoryLockKey(id)})`,
+        );
         const [gone] = await tx
           .delete(memories)
           .where(eq(memories.id, id))

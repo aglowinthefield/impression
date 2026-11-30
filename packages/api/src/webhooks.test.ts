@@ -1128,9 +1128,9 @@ describe("two sweeps, crashes and stopped webhooks (AC12, AC13, AC14)", () => {
     await addHook(alice);
     await remember(alice, "a memory whose first sender dies");
     const dying = sender({ leaseMs: 100 });
-    const [c] = await dying.claim(); // ...and never sends or records anything.
+    const c = await dying.claim(); // ...and never sends or records anything.
     expect(c?.attempts).toBe(1);
-    expect(await sender().claim()).toEqual([]); // the lease holds
+    expect(await sender().claim()).toBeNull(); // the lease holds
     await new Promise((r) => setTimeout(r, 150));
     await drain();
     expect(rx.hits.map((h) => h.headers["webhook-id"])).toEqual([c?.id]);
@@ -1250,16 +1250,30 @@ function holdAfterPayload(h = hooks) {
   };
 }
 
+/** Resolves once a session waits on an advisory lock in this database, or `stop` says so. */
+async function lockWaiter(stop: () => boolean = () => false) {
+  while (!stop()) {
+    const [r] = await t.db.execute<{ n: number }>(sql`
+      SELECT count(*)::int AS n FROM pg_locks
+      WHERE locktype = 'advisory' AND NOT granted
+        AND database = (SELECT oid FROM pg_database WHERE datname = current_database())`);
+    if ((r?.n ?? 0) > 0) return;
+    await new Promise((r) => setImmediate(r));
+  }
+}
+
 const idsOf = (hits: Hit[]) =>
   hits.map((h) => h.headers["webhook-id"] as string);
 
 describe("who owns an attempt (AC5, AC8, AC12, AC14, AC15)", () => {
-  test("a claimed row whose lease ran out before its POST is sent by its new owner only", async () => {
-    await addHook(alice);
+  test("an 8th attempt that waits behind slow receivers is sent, never failed unsent", async () => {
+    const h = await addHook(alice);
     for (let i = 0; i < 6; i++)
       await remember(alice, `memory ${i} for a slow receiver`, {
         dedup: false,
       });
+    // Each is on its last attempt, so a lease that runs out unsent would fail it.
+    await t.db.execute(sql`UPDATE webhook_deliveries SET attempts = 7`);
     const held = gate();
     const four = arrivals(4);
     let n = 0;
@@ -1269,10 +1283,10 @@ describe("who owns an attempt (AC5, AC8, AC12, AC14, AC15)", () => {
       return { status: 200 };
     });
     const a = sender();
-    const sweepA = a.sweep(); // claims all 6, and its 4 workers are held
+    const sweepA = a.sweep(); // its 4 workers are held
     await four.promise;
     const inFlight = idsOf(rx.hits);
-    // A slow receiver ate the lease A took on the 2 rows it hasn't reached.
+    // A slow receiver outlasts any lease a claim took on rows A hasn't reached.
     await t.db.execute(sql`
       UPDATE webhook_deliveries SET lease_until = now() - interval '1 second'
       WHERE state = 'sending' AND id NOT IN (${sql.join(
@@ -1291,8 +1305,24 @@ describe("who owns an attempt (AC5, AC8, AC12, AC14, AC15)", () => {
     expect(ids).toHaveLength(6);
     expect(new Set(ids).size).toBe(6);
     const rows = await deliveries();
-    expect(rows.every((r) => r.state === "delivered")).toBe(true);
-    expect(rows.map((r) => r.attempts).sort()).toEqual([1, 1, 1, 1, 2, 2]);
+    expect(rows.map((r) => [r.state, r.attempts])).toEqual(
+      Array.from({ length: 6 }, () => ["delivered", 8]),
+    );
+    const [w] = await t.db.select().from(webhooks).where(eq(webhooks.id, h.id));
+    expect(w?.state).toBe("active");
+  });
+
+  test("an attempt that errs before its POST is given back uncounted", async () => {
+    await addHook(alice);
+    await remember(alice, "a memory whose payload can't be read this time");
+    vi.spyOn(hooks, "payload").mockRejectedValueOnce(new Error("db hiccup"));
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    expect(await hooks.sweep()).toBe(1);
+    expect(err).toHaveBeenCalled();
+    expect(rx.hits).toEqual([]);
+    expect(await deliveries()).toMatchObject([
+      { state: "pending", attempts: 0 },
+    ]);
   });
 
   test("a late answer from a lost lease doesn't overwrite the new owner's result", async () => {
@@ -1323,22 +1353,81 @@ describe("who owns an attempt (AC5, AC8, AC12, AC14, AC15)", () => {
     ]);
   });
 
-  test("a memory hard-deleted after its payload was read and before its POST is not sent", async () => {
+  test("a memory hard-deleted after its change was read and before the sender locks it is not sent", async () => {
     await addHook(alice);
     const m = await remember(alice, "Secrets live in 1password");
-    const hold = holdAfterPayload();
-    try {
-      const sweep = hooks.sweep();
-      await hold.built;
-      await json(call(alice, "DELETE", `/memories/${m.id}?hard=true`), 204);
-      hold.go();
-      await sweep;
-    } finally {
-      hold.restore();
-    }
+    // Pause the sender after it read the event, before it takes the memory's lock.
+    const reached = gate();
+    const go = gate();
+    const real = hooks.payload.bind(hooks);
+    vi.spyOn(hooks, "payload").mockImplementation((c, owner, hold) =>
+      real(c, owner, async (ids) => {
+        reached.open();
+        await go.promise;
+        await hold?.(ids);
+      }),
+    );
+    const sweep = hooks.sweep();
+    await reached.promise;
+    await json(call(alice, "DELETE", `/memories/${m.id}?hard=true`), 204);
+    go.open();
+    await sweep;
+    vi.restoreAllMocks();
     await drain();
     expect(rx.hits.map((h) => h.json.type)).toEqual(["memory.deleted"]);
     for (const hit of rx.hits) expect(hit.body).not.toMatch(/1password/);
+  });
+
+  test("a hard delete waits for a POST under way, and no POST after it carries the text", async () => {
+    await addHook(alice);
+    const m = await remember(alice, "Secrets live in 1password");
+    // At each arrival: was the memory still there? Text may leave only then.
+    const present: boolean[] = [];
+    rx.answer(async (hit) => {
+      if (hit.json.type !== "memory.deleted")
+        present.push(
+          (
+            await t.db
+              .select({ id: memories.id })
+              .from(memories)
+              .where(eq(memories.id, m.id))
+          ).length > 0,
+        );
+      return { status: 200 };
+    });
+    // Hold the first POST after the sender checked it still owns the claim.
+    const called = gate();
+    const go = gate();
+    const real = hooks.post.bind(hooks);
+    let first = true;
+    vi.spyOn(hooks, "post").mockImplementation(async (...args) => {
+      if (first) {
+        first = false;
+        called.open();
+        await go.promise;
+      }
+      return real(...args);
+    });
+    const sweep = hooks.sweep();
+    await called.promise;
+    let settled = false;
+    const del = json(
+      call(alice, "DELETE", `/memories/${m.id}?hard=true`),
+      204,
+    ).finally(() => {
+      settled = true;
+    });
+    // Either the delete finishes now, or it waits on the sender's lock.
+    await Promise.race([del, lockWaiter(() => settled)]);
+    go.open();
+    await sweep;
+    await del;
+    await drain();
+    expect(present).toEqual([true]);
+    expect(rx.hits.map((h) => h.json.type)).toEqual([
+      "memory.saved",
+      "memory.deleted",
+    ]);
   });
 
   test("disable then re-enable while a POST is held: its result is recorded, it is cancelled, never sent again", async () => {
@@ -1387,6 +1476,47 @@ describe("who owns an attempt (AC5, AC8, AC12, AC14, AC15)", () => {
     await drain();
     expect(rx.hits).toEqual([]);
     expect(await deliveries()).toMatchObject([{ state: "cancelled" }]);
+  });
+});
+
+describe("webhook changes racing memory changes", () => {
+  test("deleting, disabling and rotating webhooks while sweeps run never fails a memory save", async () => {
+    const other = createDb(t.url);
+    const statuses: number[] = [];
+    try {
+      const a = sender();
+      const b = sender({}, other.db);
+      for (let i = 0; i < 100; i++) {
+        const gone = await addHook(alice);
+        const kept = await addHook(alice, { url: rx.url("/second") });
+        const path = `/settings/webhooks/${kept.id}`;
+        const res = await Promise.all([
+          call(alice, "POST", "/memories", {
+            scope: "project",
+            project: { key: A },
+            content: `racing memory number ${i}`,
+            dedup: false,
+          }),
+          call(alice, "DELETE", `/settings/webhooks/${gone.id}`),
+          call(alice, "PATCH", path, { enabled: false }),
+          call(alice, "POST", `${path}/rotate`),
+          a.sweep(),
+          b.sweep(),
+        ]);
+        for (const r of res) if (r instanceof Response) statuses.push(r.status);
+        // Both sweeps are done, so nothing they claimed is left mid-send.
+        const stuck = await t.db
+          .select()
+          .from(webhookDeliveries)
+          .where(eq(webhookDeliveries.state, "sending"));
+        expect(stuck).toEqual([]);
+        await json(call(alice, "DELETE", path), 204);
+      }
+    } finally {
+      await other.close();
+    }
+    expect(statuses.filter((s) => s >= 500)).toEqual([]);
+    expect(statuses).toHaveLength(400);
   });
 });
 
