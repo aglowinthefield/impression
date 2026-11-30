@@ -79,6 +79,8 @@ export async function startReceiver() {
   const port = (server.address() as AddressInfo).port;
   return {
     ca,
+    /** The certificate's key, for tests that run a raw TLS server beside it. */
+    key,
     port,
     hits,
     url: (path = "/hook", host = "localhost") =>

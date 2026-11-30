@@ -38,6 +38,8 @@ const CLAIM_LIMIT = 50;
 const PER_WEBHOOK = 10;
 const PARALLEL = 4;
 const PRUNE_LIMIT = 1000;
+/** Rows one sweep settles at most, per kind, when their leases ran out. */
+const EXPIRE_LIMIT = 100;
 
 export type DeliveryState =
   | "pending"
@@ -197,7 +199,12 @@ export class Webhooks {
     return this.cipher.open(sealed);
   }
 
-  /** POSTs one signed body. Never throws; a failure is in the result. */
+  /**
+   * POSTs one signed body. Never throws; a failure is in the result. One timer
+   * bounds the whole attempt, from the DNS lookup through connect, TLS, the
+   * request write and the response headers; the body is never read. So a POST
+   * ends within the timeout, well inside the lease `own` renews.
+   */
   post(
     rawUrl: string,
     secret: string,
@@ -355,33 +362,57 @@ export class Webhooks {
    * Leases that ran out: a claimer died mid-attempt. With attempts left the row
    * is claimable again (claim reads it as pending); with none it is failed. Rows
    * of a webhook that is no longer active, or was stopped while they were being
-   * sent, are cancelled.
+   * sent, are cancelled. EXPIRE_LIMIT of each a sweep; the next takes the rest.
    */
   private async expire() {
     const stopped = await this.db.execute<{ id: string }>(sql`
-      UPDATE webhook_deliveries d
+      UPDATE webhook_deliveries u
       SET state = 'cancelled', finished_at = now(), lease_until = NULL
-      FROM webhooks w
-      WHERE w.id = d.webhook_id AND (w.state <> 'active' OR d.stopped)
-        AND (d.state = 'pending' OR (d.state = 'sending' AND d.lease_until <= now()))
-      RETURNING d.id`);
+      WHERE u.id IN (
+        SELECT d.id FROM webhook_deliveries d
+        JOIN webhooks w ON w.id = d.webhook_id
+        WHERE (w.state <> 'active' OR d.stopped)
+          AND (d.state = 'pending' OR (d.state = 'sending' AND d.lease_until <= now()))
+        LIMIT ${EXPIRE_LIMIT})
+        AND (u.state = 'pending' OR (u.state = 'sending' AND u.lease_until <= now()))
+      RETURNING u.id`);
     this.count("cancelled", stopped.length);
-    const failed = await this.db.execute<{
-      id: string;
-      webhook_id: string;
-      created_at: string;
-    }>(sql`
-      UPDATE webhook_deliveries
-      SET state = 'failed', finished_at = now(), lease_until = NULL,
-        last_error = 'the last attempt never finished'
+    const due = await this.db.execute<{ id: string; webhook_id: string }>(sql`
+      SELECT id, webhook_id FROM webhook_deliveries
       WHERE state = 'sending' AND lease_until <= now() AND attempts >= ${MAX_ATTEMPTS}
         AND NOT stopped
-      RETURNING id, webhook_id, created_at`);
-    for (const f of failed)
-      await this.db.transaction((tx) =>
-        disableIfFailing(tx, f.webhook_id, f.created_at),
+      ORDER BY lease_until, id
+      LIMIT ${EXPIRE_LIMIT}`);
+    let failed = 0;
+    for (const f of due)
+      if (await this.failExpired(f.id, f.webhook_id)) failed++;
+    this.count("failed", failed);
+  }
+
+  /**
+   * Fails one delivery whose 8th attempt's lease ran out, and disables its
+   * webhook if that is due, in one transaction: a crash between the two would
+   * leave the webhook active for good. Locks the webhook first, then the row,
+   * the order deleting a webhook takes them in. False if the row moved on.
+   */
+  private failExpired(id: string, webhookId: string): Promise<boolean> {
+    return this.db.transaction(async (tx) => {
+      await tx.execute(
+        sql`SELECT 1 FROM webhooks WHERE id = ${webhookId} FOR NO KEY UPDATE`,
       );
-    this.count("failed", failed.length);
+      const [d] = await tx.execute<{ created_at: string }>(sql`
+        UPDATE webhook_deliveries
+        SET state = 'failed', finished_at = now(), lease_until = NULL,
+          last_error = 'the last attempt never finished'
+        WHERE id = ${id} AND state = 'sending' AND lease_until <= now()
+          AND attempts >= ${MAX_ATTEMPTS} AND NOT stopped
+          AND EXISTS (SELECT 1 FROM webhooks w
+            WHERE w.id = webhook_id AND w.state = 'active')
+        RETURNING created_at`);
+      if (!d) return false;
+      await disableIfFailing(tx, webhookId, d.created_at);
+      return true;
+    });
   }
 
   /**

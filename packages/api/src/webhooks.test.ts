@@ -1,4 +1,6 @@
 import { readFileSync } from "node:fs";
+import { createServer as createTcpServer, type Socket } from "node:net";
+import { createServer as createTlsServer } from "node:tls";
 import { eq, sql } from "drizzle-orm";
 import { Webhook } from "standardwebhooks";
 import {
@@ -29,7 +31,12 @@ import { createTestDb } from "./test-db.js";
 import { fakeProviders } from "./test-providers.js";
 import { type Hit, type Receiver, startReceiver } from "./test-receiver.js";
 import type { Resolver } from "./webhook-address.js";
-import { Webhooks, type WebhookOptions } from "./webhook-sender.js";
+import {
+  newSecret,
+  TIMEOUT_MS,
+  Webhooks,
+  type WebhookOptions,
+} from "./webhook-sender.js";
 
 const cfg: GithubConfig = {
   clientId: "cid",
@@ -154,9 +161,22 @@ async function remember(
 }
 
 /** Sweeps until nothing is due, and returns what the receiver got. */
-async function drain(h = hooks): Promise<Hit[]> {
-  while ((await h.sweep()) > 0);
+async function drain(h = hooks, max = 50): Promise<Hit[]> {
+  for (let i = 0; (await h.sweep()) > 0; i++)
+    if (i >= max) throw new Error(`drain: still sending after ${max} sweeps`);
   return rx.hits;
+}
+
+/** Waits for `ready`, polling, and fails the test if it isn't within `ms`. */
+async function until(
+  what: string,
+  ready: () => Promise<boolean> | boolean,
+  ms = 5000,
+) {
+  const end = Date.now() + ms;
+  while (!(await ready()))
+    if (Date.now() > end) throw new Error(`timed out waiting for ${what}`);
+    else await new Promise((r) => setImmediate(r));
 }
 
 const deliveries = () => t.db.select().from(webhookDeliveries);
@@ -1002,17 +1022,81 @@ describe("retries and failure (AC6, AC8)", () => {
     expect(w?.state).toBe("active");
   });
 
+  /** Makes disabling a webhook fail, so a test can see what rolls back with it. */
+  async function refuseDisable() {
+    await t.db.execute(sql`
+      CREATE OR REPLACE FUNCTION refuse_disable() RETURNS trigger
+      LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'disable refused'; END $$`);
+    await t.db.execute(sql`
+      CREATE TRIGGER refuse_disable BEFORE UPDATE OF state ON webhooks
+      FOR EACH ROW WHEN (NEW.state = 'disabled') EXECUTE FUNCTION refuse_disable()`);
+    return () =>
+      t.db.execute(sql`DROP TRIGGER refuse_disable ON webhooks`).then(() => {});
+  }
+
+  test("an expired 8th attempt is failed in the transaction that disables its webhook", async () => {
+    const h = await addHook(alice);
+    await remember(alice, "a memory whose last sender dies before recording");
+    await t.db.execute(sql`UPDATE webhook_deliveries SET attempts = 7`);
+    expect((await sender().claim())?.attempts).toBe(8); // ...and never sends.
+    await t.db.execute(
+      sql`UPDATE webhook_deliveries SET lease_until = now() - interval '1 second'`,
+    );
+    const allow = await refuseDisable();
+    try {
+      await expect(sender().sweep()).rejects.toThrow();
+      // The disable failed, so the failed mark rolled back with it.
+      expect(await deliveries()).toMatchObject([
+        { state: "sending", attempts: 8 },
+      ]);
+    } finally {
+      await allow();
+    }
+    await sender().sweep();
+    expect(await deliveries()).toMatchObject([{ state: "failed" }]);
+    const [w] = await t.db.select().from(webhooks).where(eq(webhooks.id, h.id));
+    expect(w).toMatchObject({ state: "disabled", disabledReason: "failing" });
+  });
+
+  test("an 8th attempt that fails is marked failed in the transaction that disables its webhook", async () => {
+    const h = await addHook(alice);
+    rx.answer(() => ({ status: 500 }));
+    await remember(alice, "a memory whose 8th answer is a 500");
+    await t.db.execute(sql`UPDATE webhook_deliveries SET attempts = 7`);
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    const allow = await refuseDisable();
+    try {
+      await sender().sweep();
+      expect(err).toHaveBeenCalled();
+      expect(await deliveries()).toMatchObject([
+        { state: "sending", attempts: 8 },
+      ]);
+    } finally {
+      await allow();
+    }
+    await t.db.execute(
+      sql`UPDATE webhook_deliveries SET lease_until = now() - interval '1 second'`,
+    );
+    await sender().sweep();
+    expect(await deliveries()).toMatchObject([{ state: "failed" }]);
+    const [w] = await t.db.select().from(webhooks).where(eq(webhooks.id, h.id));
+    expect(w).toMatchObject({ state: "disabled", disabledReason: "failing" });
+  });
+
   test("a redirect, a timeout and a refused connection each fail the attempt", async () => {
     await addHook(alice, { url: rx.url("/redirect") });
     await addHook(alice, { url: rx.url("/slow") });
     await addHook(alice, { url: "https://localhost:1/closed" });
-    rx.answer((hit) =>
-      hit.path === "/redirect"
-        ? { status: 302, headers: { location: rx.url("/elsewhere") } }
-        : { status: 200, delayMs: 1500 },
-    );
+    const never = gate();
+    rx.answer(async (hit) => {
+      if (hit.path === "/redirect")
+        return { status: 302, headers: { location: rx.url("/elsewhere") } };
+      await never.promise; // answers only after the sender gave up
+      return { status: 200 };
+    });
     await remember(alice, "a memory nobody takes");
-    await drain();
+    await drain(sender({ timeoutMs: 100 }));
+    never.open();
     const rows = await deliveries();
     expect(rows.every((r) => r.state === "pending" && r.attempts === 1)).toBe(
       true,
@@ -1020,7 +1104,7 @@ describe("retries and failure (AC6, AC8)", () => {
     expect(rows.map((r) => r.lastError).sort()).toEqual(
       [
         "connect ECONNREFUSED 127.0.0.1:1",
-        "no answer within 1 seconds",
+        "no answer within 0.1 seconds",
         "redirected with 302, not followed",
       ].sort(),
     );
@@ -1050,6 +1134,144 @@ describe("retries and failure (AC6, AC8)", () => {
     } finally {
       spy.mockRestore();
       log.mockRestore();
+    }
+  });
+});
+
+describe("one timer bounds the whole attempt (AC6, AC12)", () => {
+  /** A server on a free port that hands each connection to `serve`; closes with the test. */
+  async function server(
+    tls: boolean,
+    serve: (s: Socket) => void,
+  ): Promise<{ url: string; close: () => Promise<void> }> {
+    const open = new Set<Socket>();
+    const track = (s: Socket) => {
+      open.add(s);
+      s.on("error", () => {});
+      s.on("close", () => open.delete(s));
+      serve(s);
+    };
+    const srv = tls
+      ? createTlsServer({ key: rx.key, cert: rx.ca }, track)
+      : createTcpServer(track);
+    await new Promise<void>((r) => srv.listen(0, "127.0.0.1", r));
+    const port = (srv.address() as { port: number }).port;
+    return {
+      url: `https://localhost:${port}/hook`,
+      close: () => {
+        for (const s of open) s.destroy();
+        return new Promise((r) => srv.close(() => r()));
+      },
+    };
+  }
+
+  const timedOut = {
+    status: null,
+    error: `no answer within ${TIMEOUT_MS / 1000} seconds`,
+    blocked: false,
+  };
+
+  /** POSTs to `url` on fake timers: still waiting 1 ms short of TIMEOUT_MS once `ready`, and returns what it ends with at TIMEOUT_MS. */
+  async function endsAtTimeout(
+    url: string,
+    ready: () => boolean,
+    opts: WebhookOptions = {},
+  ) {
+    const h = sender({ timeoutMs: TIMEOUT_MS, ...opts });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      let settled = false;
+      const p = h.post(url, newSecret(), "msg_bound", "{}").finally(() => {
+        settled = true;
+      });
+      await until("the attempt to reach its phase", ready);
+      vi.advanceTimersByTime(TIMEOUT_MS - 1);
+      await new Promise((r) => setImmediate(r));
+      expect(settled).toBe(false);
+      vi.advanceTimersByTime(1);
+      return await p;
+    } finally {
+      vi.useRealTimers();
+    }
+  }
+
+  test("a DNS lookup that never answers", async () => {
+    let asked = false;
+    expect(
+      await endsAtTimeout(rx.url(), () => asked, {
+        resolve: () => {
+          asked = true;
+          return new Promise(() => {});
+        },
+      }),
+    ).toEqual(timedOut);
+  });
+
+  test("a receiver that accepts the connection and never starts TLS", async () => {
+    let accepted = false;
+    const s = await server(false, () => {
+      accepted = true;
+    });
+    try {
+      expect(await endsAtTimeout(s.url, () => accepted)).toEqual(timedOut);
+    } finally {
+      await s.close();
+    }
+  });
+
+  test("a receiver that takes the request and never answers", async () => {
+    let asked = false;
+    const s = await server(true, (sock) =>
+      sock.once("data", () => {
+        asked = true;
+      }),
+    );
+    try {
+      expect(await endsAtTimeout(s.url, () => asked)).toEqual(timedOut);
+    } finally {
+      await s.close();
+    }
+  });
+
+  test("a receiver that trickles its headers and never finishes them", async () => {
+    let lines = 0;
+    const timers: NodeJS.Timeout[] = [];
+    const s = await server(true, (sock) =>
+      sock.once("data", () => {
+        sock.write("HTTP/1.1 200 OK\r\n");
+        timers.push(
+          setInterval(() => {
+            sock.write(`x-pad-${lines++}: 1\r\n`);
+          }, 5),
+        );
+      }),
+    );
+    try {
+      expect(await endsAtTimeout(s.url, () => lines >= 3)).toEqual(timedOut);
+    } finally {
+      for (const i of timers) clearInterval(i);
+      await s.close();
+    }
+  });
+
+  test("a receiver that trickles its body: the attempt ends at the headers", async () => {
+    const timers: NodeJS.Timeout[] = [];
+    const s = await server(true, (sock) =>
+      sock.once("data", () => {
+        sock.write("HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n");
+        timers.push(setInterval(() => sock.write("1\r\nx\r\n"), 5));
+      }),
+    );
+    try {
+      const h = sender({ timeoutMs: TIMEOUT_MS });
+      expect(await h.post(s.url, newSecret(), "msg_body", "{}")).toEqual({
+        status: 200,
+        error: null,
+        blocked: false,
+      });
+    } finally {
+      for (const i of timers) clearInterval(i);
+      await s.close();
     }
   });
 });
@@ -1098,7 +1320,13 @@ describe("two sweeps, crashes and stopped webhooks (AC12, AC13, AC14)", () => {
   test("two processes on one database never send one delivery twice", async () => {
     await addHook(alice);
     await addHook(alice, { url: rx.url("/second") });
-    rx.answer(() => ({ status: 200, delayMs: 30 }));
+    // Each sweep has 4 workers, so 8 POSTs held at once means both are sending.
+    const eight = arrivals(8);
+    rx.answer(async () => {
+      eight.tick();
+      await eight.promise;
+      return { status: 200 };
+    });
     for (let i = 0; i < 12; i++)
       await remember(alice, `memory number ${i} for two sweeps`, {
         dedup: false,
@@ -1107,9 +1335,10 @@ describe("two sweeps, crashes and stopped webhooks (AC12, AC13, AC14)", () => {
     try {
       const a = sender();
       const b = sender({}, other.db);
-      for (;;) {
+      for (let i = 0; ; i++) {
         const [x, y] = await Promise.all([a.sweep(), b.sweep()]);
         if (x + y === 0) break;
+        if (i >= 20) throw new Error("two sweeps: still sending after 20");
       }
     } finally {
       await other.close();
@@ -1127,11 +1356,12 @@ describe("two sweeps, crashes and stopped webhooks (AC12, AC13, AC14)", () => {
   test("a process that dies mid-attempt leaves it to be retried after its lease, with the same webhook-id", async () => {
     await addHook(alice);
     await remember(alice, "a memory whose first sender dies");
-    const dying = sender({ leaseMs: 100 });
-    const c = await dying.claim(); // ...and never sends or records anything.
+    const c = await sender().claim(); // ...and never sends or records anything.
     expect(c?.attempts).toBe(1);
     expect(await sender().claim()).toBeNull(); // the lease holds
-    await new Promise((r) => setTimeout(r, 150));
+    await t.db.execute(
+      sql`UPDATE webhook_deliveries SET lease_until = now() - interval '1 second'`,
+    );
     await drain();
     expect(rx.hits.map((h) => h.headers["webhook-id"])).toEqual([c?.id]);
     expect(await deliveries()).toMatchObject([
@@ -1143,8 +1373,10 @@ describe("two sweeps, crashes and stopped webhooks (AC12, AC13, AC14)", () => {
     await addHook(alice);
     await remember(alice, "a memory whose last sender dies");
     await t.db.execute(sql`UPDATE webhook_deliveries SET attempts = 7`);
-    await sender({ leaseMs: 1 }).claim();
-    await new Promise((r) => setTimeout(r, 20));
+    await sender().claim();
+    await t.db.execute(
+      sql`UPDATE webhook_deliveries SET lease_until = now() - interval '1 second'`,
+    );
     await drain();
     expect(rx.hits).toEqual([]);
     expect(await deliveries()).toMatchObject([
@@ -1154,22 +1386,22 @@ describe("two sweeps, crashes and stopped webhooks (AC12, AC13, AC14)", () => {
 
   test("disabling mid-flight cancels what waits; the attempt under way is recorded, not retried", async () => {
     const h = await addHook(alice);
-    let arrived = () => {};
-    const got = new Promise<void>((r) => {
-      arrived = r;
-    });
-    rx.answer(() => {
-      arrived();
-      return { status: 500, delayMs: 200 };
+    const got = arrivals(1);
+    const held = gate();
+    rx.answer(async () => {
+      got.tick();
+      await held.promise;
+      return { status: 500 };
     });
     await remember(alice, "a memory being sent while its webhook is disabled");
     const sweep = hooks.sweep();
-    await got;
+    await got.promise;
     await remember(alice, "a memory queued while the first is being sent");
     await json(
       call(alice, "PATCH", `/settings/webhooks/${h.id}`, { enabled: false }),
       200,
     );
+    held.open();
     await sweep;
     const rows = await deliveries();
     expect(rows.map((r) => [r.state, r.attempts, r.lastStatus]).sort()).toEqual(
@@ -1189,18 +1421,18 @@ describe("two sweeps, crashes and stopped webhooks (AC12, AC13, AC14)", () => {
 
   test("deleting mid-flight drops its deliveries; the attempt under way finishes", async () => {
     const h = await addHook(alice);
-    let arrived = () => {};
-    const got = new Promise<void>((r) => {
-      arrived = r;
-    });
-    rx.answer(() => {
-      arrived();
-      return { status: 500, delayMs: 200 };
+    const got = arrivals(1);
+    const held = gate();
+    rx.answer(async () => {
+      got.tick();
+      await held.promise;
+      return { status: 500 };
     });
     await remember(alice, "a memory being sent while its webhook is deleted");
     const sweep = hooks.sweep();
-    await got;
+    await got.promise;
     await json(call(alice, "DELETE", `/settings/webhooks/${h.id}`), 204);
+    held.open();
     await sweep;
     expect(await deliveries()).toEqual([]);
     expect(rx.hits).toHaveLength(1);
@@ -1252,14 +1484,14 @@ function holdAfterPayload(h = hooks) {
 
 /** Resolves once a session waits on an advisory lock in this database, or `stop` says so. */
 async function lockWaiter(stop: () => boolean = () => false) {
-  while (!stop()) {
+  await until("a session to wait on an advisory lock", async () => {
+    if (stop()) return true;
     const [r] = await t.db.execute<{ n: number }>(sql`
       SELECT count(*)::int AS n FROM pg_locks
       WHERE locktype = 'advisory' AND NOT granted
         AND database = (SELECT oid FROM pg_database WHERE datname = current_database())`);
-    if ((r?.n ?? 0) > 0) return;
-    await new Promise((r) => setImmediate(r));
-  }
+    return (r?.n ?? 0) > 0;
+  });
 }
 
 const idsOf = (hits: Hit[]) =>
@@ -1530,13 +1762,15 @@ describe("who owns an attempt (AC5, AC8, AC12, AC14, AC15)", () => {
 });
 
 describe("webhook changes racing memory changes", () => {
+  /** Fewest rounds that still failed before the fix (10 in 100 did then). */
+  const ROUNDS = 30;
   test("deleting, disabling and rotating webhooks while sweeps run never fails a memory save", async () => {
     const other = createDb(t.url);
     const statuses: number[] = [];
     try {
       const a = sender();
       const b = sender({}, other.db);
-      for (let i = 0; i < 100; i++) {
+      for (let i = 0; i < ROUNDS; i++) {
         const gone = await addHook(alice);
         const kept = await addHook(alice, { url: rx.url("/second") });
         const path = `/settings/webhooks/${kept.id}`;
@@ -1566,21 +1800,19 @@ describe("webhook changes racing memory changes", () => {
       await other.close();
     }
     expect(statuses.filter((s) => s >= 500)).toEqual([]);
-    expect(statuses).toHaveLength(400);
-    // 100 rounds of real races: seconds of work, more on a loaded machine.
-  }, 60_000);
+    expect(statuses).toHaveLength(ROUNDS * 4);
+  });
 });
 
 /** Resolves once `n` sessions on this database wait on a lock. */
 async function lockWaiters(n: number) {
-  for (;;) {
+  await until(`${n} sessions to wait on a lock`, async () => {
     const [r] = await t.db.execute<{ n: number }>(sql`
       SELECT count(DISTINCT l.pid)::int AS n FROM pg_locks l
       JOIN pg_stat_activity a ON a.pid = l.pid
       WHERE NOT l.granted AND a.datname = current_database()`);
-    if ((r?.n ?? 0) >= n) return;
-    await new Promise((r) => setImmediate(r));
-  }
+    return (r?.n ?? 0) >= n;
+  });
 }
 
 describe("lock order: webhooks before their delivery rows", () => {
@@ -1657,7 +1889,7 @@ describe("pruning and metrics (AC17, AC18)", () => {
     const metered = sender();
     await addHook(alice);
     await remember(alice, "a memory counted in the metrics");
-    while ((await metered.sweep()) > 0);
+    await drain(metered);
     const text = metered.metrics.render();
     expect(text).toContain(
       'impression_webhook_deliveries_total{outcome="delivered"} 1',
@@ -1673,7 +1905,7 @@ describe("pruning and metrics (AC17, AC18)", () => {
     await t.db.execute(
       sql`UPDATE webhook_deliveries SET lease_until = now() - interval '1 second'`,
     );
-    while ((await metered.sweep()) > 0);
+    await drain(metered);
     const text = metered.metrics.render();
     expect(text).toContain(
       'impression_webhook_deliveries_total{outcome="expired"} 1',
