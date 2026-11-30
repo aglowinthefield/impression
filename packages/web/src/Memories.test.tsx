@@ -219,3 +219,23 @@ test("usage says how often a memory reached your agents", () => {
     }),
   ).toBe("Used 12 times, last 2 days ago");
 });
+
+test("listing every project names each memory's project as the API does", async () => {
+  stub(() => ({
+    items: [
+      mem({ project: "path:/" }),
+      mem({ id: "2", content: "Fly", project: "github.com/acme/app" }),
+    ],
+  }));
+  render(
+    <Memories
+      project=""
+      projects={[
+        { key: "path:/", name: "/" },
+        { key: "github.com/acme/app", name: "app" },
+      ]}
+    />,
+  );
+  expect(await screen.findByText(/^\/ · project/)).toBeTruthy();
+  expect(screen.getByText(/^app · project/)).toBeTruthy();
+});
