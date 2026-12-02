@@ -1,6 +1,6 @@
 ---
 domain: retrieval
-status: draft
+status: approved
 issues:
   - https://github.com/aglowinthefield/impression/issues/164
 surfaces:
@@ -45,8 +45,7 @@ stateDiagram-v2
 - AC4: Flagging an id that doesn't exist or isn't a memory the caller can see answers `not found`, the same for both, and changes nothing. An id that isn't a UUID is refused by the tool before any request, saying it isn't a memory id. Flagging a superseded or retired memory answers an error saying it can't be flagged and changes nothing.
 - AC5: When the API is down or the caller isn't signed in, the tool answers an error saying so. When the API doesn't answer within 10 s, the tool gives up and says the flag may not have been saved. Either way the agent's session carries on (agents/I1).
 - AC6: In search, a flagged memory scores as if it ranked 10 places lower in the vector list and in the full-text list it appears in, before results are cut to the limit. So a flagged memory that matched as well as an active one ranks below it, and one that ranked first still beats an active memory ranked twelfth or lower in the same lists. It keeps its warning. This holds for every search that serves flagged memories, including one that fell back to full text alone.
-- AC7: The per-prompt search [NEEDS CLARIFICATION: leaves flagged memories out?]
-  > **Open:** should the per-prompt search leave flagged memories out entirely, as session start does, or only rank them lower like every other search? The text injected per prompt shows no warnings, so a flagged memory reaches the model there looking like any other. Leaving them out follows retrieval/I3 (a wrong memory injected into a prompt costs more than a missed one) and changes the wording of retrieval/I2. Recommended: leave them out.
+- AC7: The per-prompt search leaves flagged memories out entirely, as session start does. The text injected per prompt shows no warnings, so a flagged memory would reach the model there looking like any other (retrieval/I3).
 - AC8: When the staleness check rechecks a flagged memory and keeps it, the memory stays flagged with its reason, and its anchors still move to the new commit. A check that rewrites or retires it does so as it does today, and the new memory from a rewrite is active.
 - AC9: Clearing the flag with the CLI's `keep`, or the author editing the memory's text, returns it to active, back in session start and scored without the penalty in search.
 
