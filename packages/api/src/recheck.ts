@@ -349,16 +349,10 @@ export function recheckRoutes(db: Db, providers: Providers) {
               .set({ commitSha: to.commitSha, symbol: to.symbol })
               .where(eq(anchors.id, a.id));
           }
-          // A check isn't an edit, so updatedAt (recency in ranking) stays.
-          const [row] = await tx
-            .update(memories)
-            .set({ status: "active", staleReason: null })
-            .where(eq(memories.id, id))
-            .returning();
+          // A check isn't an edit, so updatedAt (recency in ranking) stays. It never saw a
+          // flag's reason, and keeps whenever the files don't settle it, so a flag stays too.
           await record(tx, id, "kept", principal, b.reason, detail);
-          const [memory] = await withAnchors(tx, [
-            toDto(row as MemoryRow, projectKey),
-          ]);
+          const [memory] = await withAnchors(tx, [toDto(claimed, projectKey)]);
           return { outcome: "kept", memory };
         }
 

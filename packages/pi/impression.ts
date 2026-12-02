@@ -2,7 +2,7 @@
 // transcript to Impression when it ends. Shells out to the `impression` CLI, so it
 // shares config (`impression login`) and fail-quietly behaviour with the Claude Code hooks.
 //
-// Also registers the Impression MCP server, so pi gets the search and add tools, and
+// Also registers the Impression MCP server, so pi gets the search, add and flag tools, and
 // /impression, which lists the memories given to this session.
 //
 // Install: `pi install npm:@aglowinthefield/impression`, or add this file's path to

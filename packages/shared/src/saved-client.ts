@@ -38,7 +38,9 @@ export function createSavedClient(
     get: send((c, path: string) => c.get(path)),
     post: send((c, path: string, body: unknown) => c.post(path, body)),
     patch: send((c, path: string, body: unknown) => c.patch(path, body)),
-    put: send((c, path: string, body: unknown) => c.put(path, body)),
+    put: send((c, path: string, body: unknown, signal?: AbortSignal) =>
+      c.put(path, body, signal),
+    ),
     delete: send((c, path: string) => c.delete(path)),
   };
 }

@@ -8,7 +8,8 @@ export interface ApiClient {
 /** Adds the write verbs the review commands need. */
 export interface FullApiClient extends ApiClient {
   patch(path: string, body: unknown): Promise<unknown>;
-  put(path: string, body: unknown): Promise<unknown>;
+  /** `signal` aborts the request, for a caller that can't wait. */
+  put(path: string, body: unknown, signal?: AbortSignal): Promise<unknown>;
   delete(path: string): Promise<unknown>;
 }
 
@@ -34,7 +35,12 @@ export function createClient(
 ): FullApiClient {
   const root = baseUrl.replace(/\/+$/, "");
   const from = clientName(client);
-  const send = async (method: string, path: string, body?: unknown) => {
+  const send = async (
+    method: string,
+    path: string,
+    body?: unknown,
+    signal?: AbortSignal,
+  ) => {
     const res = await fetchImpl(`${root}/api${path}`, {
       method,
       headers: {
@@ -43,6 +49,7 @@ export function createClient(
         "x-impression-client": from,
       },
       body: body === undefined ? undefined : JSON.stringify(body),
+      signal,
     });
     const text = await res.text();
     let json: unknown = null;
@@ -65,7 +72,7 @@ export function createClient(
     get: (path) => send("GET", path),
     post: (path, body) => send("POST", path, body),
     patch: (path, body) => send("PATCH", path, body),
-    put: (path, body) => send("PUT", path, body),
+    put: (path, body, signal) => send("PUT", path, body, signal),
     delete: (path) => send("DELETE", path),
   };
 }

@@ -256,6 +256,107 @@ describe("filters", () => {
   });
 });
 
+describe("flagged memories", () => {
+  const flag = (id: string) =>
+    call(
+      alice,
+      `/memories/${id}/staleness`,
+      { stale: true, reason: "contradicted by src/x.ts" },
+      "PUT",
+    );
+  const inProject = (key: string, content: string) =>
+    add(alice, { scope: "project", project: { key }, content, dedup: false });
+  const ids = async (body: Record<string, unknown>, app2 = app) =>
+    (
+      (await (
+        await app2.request("/api/search", {
+          method: "POST",
+          headers: {
+            authorization: `Bearer ${alice}`,
+            "content-type": "application/json",
+          },
+          body: JSON.stringify(body),
+        })
+      ).json()) as { results: { id: string; warning: string | null }[] }
+    ).results;
+
+  test("of two equal matches, the flagged one ranks second and keeps its warning", async () => {
+    const key = "github.com/acme/flag-equal";
+    const a = await inProject(key, "heron nests by the canal");
+    const b = await inProject(key, "heron nests by the canal");
+    for (const flagged of [a, b]) {
+      await flag(flagged.id);
+      const r = await ids({ query: "heron nests", project: key });
+      expect(r.map((x) => x.id)).toEqual(
+        [a.id, b.id].filter((id) => id !== flagged.id).concat(flagged.id),
+      );
+      expect(r[1]?.warning).toBe(
+        "May be out of date: contradicted by src/x.ts",
+      );
+      await call(
+        alice,
+        `/memories/${flagged.id}/staleness`,
+        { stale: false },
+        "PUT",
+      );
+    }
+  });
+
+  describe("a flagged first match still beats an active twelfth", () => {
+    const key = "github.com/acme/flag-twelve";
+    // Fewer repeats of the word rank lower in both the vector and the text list.
+    const made: { id: string }[] = [];
+    beforeAll(async () => {
+      for (let n = 12; n >= 1; n--)
+        made.push(
+          await inProject(
+            key,
+            `${"kestrel ".repeat(n)}hovers over meadow grass`,
+          ),
+        );
+      await flag(made[0]!.id);
+    });
+    const query = { query: "kestrel", project: key, minSimilarity: 0 };
+
+    test.each([
+      ["in hybrid search", false],
+      ["in full text alone, when the embedding call fails", true],
+    ])("%s", async (_name, failEmbeddings) => {
+      const on = failEmbeddings
+        ? createApp(t.db, fakeProviders({ failEmbeddings }))
+        : app;
+      const r = await ids({ ...query, limit: 12 }, on);
+      const at = (m: { id: string }) => r.findIndex((x) => x.id === m.id);
+      // Rank 1 plus 10 ties rank 11 and beats 12; actives ranked 2 to 10 stay ahead.
+      expect(at(made[0]!)).toBeLessThan(at(made[11]!));
+      expect(at(made[0]!)).toBeGreaterThan(at(made[9]!));
+      expect(r.map((x) => x.id).slice(0, 9)).toEqual(
+        made.slice(1, 10).map((m) => m.id),
+      );
+    });
+
+    test("and not cut by the limit before the penalty", async () => {
+      const r = await ids({ ...query, limit: 3 });
+      expect(r.map((x) => x.id)).toEqual(made.slice(1, 4).map((m) => m.id));
+    });
+  });
+
+  test("a prompt search leaves a flagged best match out", async () => {
+    const key = "github.com/acme/flag-prompt";
+    const best = await inProject(key, "pelican pelican pelican fishing rules");
+    const other = await inProject(key, "pelican fishing rules and nets");
+    await flag(best.id);
+    const prompt = await ids({
+      query: "pelican",
+      project: key,
+      source: "prompt",
+    });
+    expect(prompt.map((x) => x.id)).toEqual([other.id]);
+    const agent = await ids({ query: "pelican", project: key });
+    expect(agent.map((x) => x.id)).toContain(best.id);
+  });
+});
+
 test("toTsQuery ORs the words and ignores punctuation", () => {
   expect(toTsQuery("How do I run migrations?")).toBe(
     "How or do or I or run or migrations",

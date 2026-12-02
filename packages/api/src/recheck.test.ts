@@ -123,7 +123,7 @@ const events = (id: string) =>
     .where(and(eq(memoryEvents.memoryId, id), eq(memoryEvents.actor, "check")));
 
 describe("recheck", () => {
-  test("keep moves the anchors to the new commit and clears the stale flag", async () => {
+  test("keep moves the anchors to the new commit and leaves the flag", async () => {
     const id = await anchored("The config lives in src/a.ts as foo");
     await call(alice, "PUT", `/${id}/staleness`, { stale: true, reason: "x" });
     reply = () => 'Sure: {"action":"keep"}';
@@ -143,8 +143,13 @@ describe("recheck", () => {
     expect(res.status).toBe(200);
     const r = await res.json();
     expect(r.outcome).toBe("kept");
-    expect(r.memory.status).toBe("active");
-    expect(r.memory.staleReason).toBeNull();
+    // The check never saw the flag's reason, so it doesn't clear it.
+    expect(r.memory.status).toBe("possibly_stale");
+    expect(r.memory.staleReason).toBe("x");
+    expect(await row(id)).toMatchObject({
+      status: "possibly_stale",
+      staleReason: "x",
+    });
     // The deleted file's anchor is dropped, the other one moves.
     expect(r.memory.anchors).toEqual([
       expect.objectContaining({ path: "src/a.ts", commitSha: NEW }),
@@ -174,10 +179,11 @@ describe("recheck", () => {
     );
   });
 
-  test("rewrite supersedes the memory with a new one at the new commit", async () => {
+  test("rewrite supersedes a flagged memory with an active one at the new commit", async () => {
     const id = await anchored("Settings are read from foo in src/a.ts", {
       pathPrefix: "src",
     });
+    await call(alice, "PUT", `/${id}/staleness`, { stale: true, reason: "x" });
     reply = () =>
       JSON.stringify({
         action: "rewrite",
