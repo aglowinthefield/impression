@@ -35,7 +35,7 @@ One task: the tool, the ranking and the recheck change are one behaviour and sma
 ## Invariants
 
 - retrieval/I1: holds. Search still filters through `memoryVisible`; the flag route uses `findVisible`.
-- retrieval/I2: exception, approved by the Self on #166: prompt searches stop serving flagged memories. The Persona's I2 changes in this PR to: "Superseded and retired memories reach an agent only when it asks for that status. Session start and the per-prompt search serve active memories only. Other searches serve active and possibly stale ones, rank a stale one lower, and mark it with a warning."
+- retrieval/I2: exception: prompt searches stop serving flagged memories, as the Self answered on #166. The Persona's I2 changes in this PR to: "Superseded and retired memories reach an agent only when it asks for that status. Session start and the per-prompt search serve active memories only. Other searches serve active and possibly stale ones, rank a stale one lower, and mark it with a warning."
 - retrieval/I3: holds. Floors are unchanged; the ranking change only lowers flagged memories.
 - retrieval/I4: holds. What search returns is still logged as served.
 - retrieval/I5: holds. The status comes from the rank queries, which run whether or not the embedding call fails.
