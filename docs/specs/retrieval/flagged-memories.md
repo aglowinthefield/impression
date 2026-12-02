@@ -1,6 +1,6 @@
 ---
 domain: retrieval
-status: approved
+status: built
 issues:
   - https://github.com/aglowinthefield/impression/issues/164
 surfaces:
