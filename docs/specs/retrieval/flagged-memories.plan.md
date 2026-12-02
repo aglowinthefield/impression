@@ -9,7 +9,7 @@ The API already marks a memory possibly stale through `PUT /memories/:id/stalene
 
 The reason is text one agent writes and later agents read in a warning. That is no new channel: `add` already lets an agent write memory text that later agents read, so the reason gets the same treatment as memory text and no more.
 
-Search fuses the vector and full-text ranks by reciprocal rank, `1 / (60 + rank)` per list. The two rank queries also return each candidate's status, and a flagged candidate's rank in each list gets 10 added before the sum, the sort and the cut to the limit. With the constant at 60, scores are flat: halving the score instead would put a flagged first match below an active fiftieth match in a single list, which hides it in nearly every search. An offset of 10 keeps it above weak matches. If AC7 is answered "leave them out", prompt searches add `status = 'active'` to their filter instead, and the offset applies to the rest.
+Search fuses the vector and full-text ranks by reciprocal rank, `1 / (60 + rank)` per list. The two rank queries also return each candidate's status, and a flagged candidate's rank in each list gets 10 added before the sum, the sort and the cut to the limit. With the constant at 60, scores are flat: halving the score instead would put a flagged first match below an active fiftieth match in a single list, which hides it in nearly every search. An offset of 10 keeps it above weak matches. Prompt searches (`source: "prompt"`) add `status = 'active'` to their filter instead (AC7), so the offset applies to the MCP `search` tool and the dashboard.
 
 The staleness route reads the memory's status before its transaction, so two flags at once both log `flagged`. The status read moves into the transaction under a row lock, so the second flag sees the first and logs nothing (AC3).
 
@@ -27,7 +27,7 @@ One task: the tool, the ranking and the recheck change are one behaviour and sma
 ## Data model and contracts
 
 - MCP: new tool `flag` with input `{ id: uuid, reason: string(1..1000) }`. Calls `PUT /memories/:id/staleness` with `{ stale: true, reason }`, aborted after 10 s. Answers per AC2, or an error per AC4 and AC5.
-- `POST /search`: same request and response. Order changes per AC6, and per AC7 once answered.
+- `POST /search`: same request and response. Order changes per AC6. A prompt search returns active memories only (AC7).
 - `POST /memories/:id/recheck`: a `keep` verdict no longer changes `status` or `staleReason`. The `kept` event is unchanged.
 - `PUT /memories/:id/staleness`: same request and response. The reason is scrubbed before it is stored. The status read and the event happen in one transaction under a row lock.
 - No schema change.
@@ -35,7 +35,7 @@ One task: the tool, the ranking and the recheck change are one behaviour and sma
 ## Invariants
 
 - retrieval/I1: holds. Search still filters through `memoryVisible`; the flag route uses `findVisible`.
-- retrieval/I2: holds. Search still serves active and flagged memories, with the warning; only the order changes. If AC7 is answered "leave them out", this becomes an exception and I2's wording changes to say prompt searches serve active memories only.
+- retrieval/I2: exception, approved by the Self on #166: prompt searches stop serving flagged memories. The Persona's I2 changes in this PR to: "Superseded and retired memories reach an agent only when it asks for that status. Session start and the per-prompt search serve active memories only. Other searches serve active and possibly stale ones, rank a stale one lower, and mark it with a warning."
 - retrieval/I3: holds. Floors are unchanged; the ranking change only lowers flagged memories.
 - retrieval/I4: holds. What search returns is still logged as served.
 - retrieval/I5: holds. The status comes from the rank queries, which run whether or not the embedding call fails.
@@ -45,4 +45,4 @@ One task: the tool, the ranking and the recheck change are one behaviour and sma
 
 ## Tasks
 
-- [ ] t1: Add the `flag` tool to the MCP server, halve a flagged memory's fused score in search, move the staleness route's status read into a locked transaction, and make a recheck `keep` leave the flag. Tests: `packages/mcp/src/server.test.ts` (the call and answer; a malformed id refused with no request; a 404 answered as not found; a server that never answers gives up at 10 s on a fake clock), `packages/api/src/search.test.ts` (two equal matches, the flagged one second; a flagged first match above an active twelfth; the same with the embedding call failing; per AC7's answer, a prompt search with a flagged match), `packages/api/src/memories.test.ts` (two flags at once log one event and leave one reason; a reflag replaces the reason; a teammate flags a team memory; a reason with a token is stored scrubbed; a flag on a superseded memory gets 409; keep returns the memory to session start), `packages/api/src/recheck.test.ts` (keep leaves the flag and moves the anchors, rewrite gives an active memory). Changeset: minor. Criteria: AC1, AC2, AC3, AC4, AC5, AC6, AC7, AC8, AC9
+- [ ] t1: Add the `flag` tool to the MCP server, leave flagged memories out of prompt searches and rank them 10 places lower in other searches, move the staleness route's status read into a locked transaction, and make a recheck `keep` leave the flag. Tests: `packages/mcp/src/server.test.ts` (the call and answer; a malformed id refused with no request; a 404 answered as not found; a server that never answers gives up at 10 s on a fake clock), `packages/api/src/search.test.ts` (two equal matches, the flagged one second; a flagged first match above an active twelfth; the same with the embedding call failing; a prompt search whose best match is flagged returns it nowhere), `packages/api/src/memories.test.ts` (two flags at once log one event and leave one reason; a reflag replaces the reason; a teammate flags a team memory; a reason with a token is stored scrubbed; a flag on a superseded memory gets 409; keep returns the memory to session start), `packages/api/src/recheck.test.ts` (keep leaves the flag and moves the anchors, rewrite gives an active memory). Changeset: minor. Criteria: AC1, AC2, AC3, AC4, AC5, AC6, AC7, AC8, AC9
