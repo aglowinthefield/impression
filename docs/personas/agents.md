@@ -53,7 +53,7 @@ The client spends nothing itself. Each chunk sent with `--extract` costs one ext
 - `packages/cli/src/setup.ts`, `setup-cli.ts`: `impression setup`.
 - `packages/shared/src/project.ts`: project identity from a directory.
 - `packages/shared/src/saved-client.ts`: the client that picks up a new `impression login` without a restart.
-- `packages/mcp/src/server.ts`: the MCP server's `search` and `add` tools, and Codex's workspace lookup.
+- `packages/mcp/src/server.ts`: the MCP server's `search`, `add` and `flag` tools, and Codex's workspace lookup.
 - `packages/impression/build.mjs`: bundles the npm package and writes the Claude Code and Codex plugin files.
 
 ## Recent decisions

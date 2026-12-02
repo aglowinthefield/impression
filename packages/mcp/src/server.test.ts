@@ -4,8 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { describe, expect, test } from "vitest";
-import { createServer, workDir } from "./server.js";
+import { afterEach, describe, expect, test, vi } from "vitest";
+import { createServer, FLAG_TIMEOUT_MS, workDir } from "./server.js";
 
 function repo() {
   const dir = mkdtempSync(join(tmpdir(), "imp-mcp-"));
@@ -15,7 +15,9 @@ function repo() {
   return dir;
 }
 
-async function connect(post: (path: string, body: unknown) => unknown) {
+async function connect(
+  post: (path: string, body: unknown, signal?: AbortSignal) => unknown,
+) {
   const calls: { path: string; body: unknown }[] = [];
   const server = createServer({
     client: {
@@ -26,6 +28,10 @@ async function connect(post: (path: string, body: unknown) => unknown) {
       post: async (path, body) => {
         calls.push({ path, body });
         return post(path, body);
+      },
+      put: async (path, body, signal) => {
+        calls.push({ path, body });
+        return post(path, body, signal);
       },
     },
     cwd: repo(),
@@ -105,6 +111,74 @@ describe("mcp tools", () => {
     const r = await call("search", { query: "x" });
     expect(r.isError).toBe(true);
     expect(r.content[0]?.text).toContain("401");
+  });
+});
+
+describe("flag", () => {
+  const ID = "0b7e3c1a-5d2f-4e8b-9a6c-1f2e3d4c5b6a";
+  afterEach(() => vi.useRealTimers());
+
+  test("flags the memory with the reason and says what follows", async () => {
+    const { call, calls } = await connect(() => ({ id: ID }));
+    const r = await call("flag", { id: ID, reason: "deploys moved to Render" });
+    expect(calls).toEqual([
+      {
+        path: `/memories/${ID}/staleness`,
+        body: { stale: true, reason: "deploys moved to Render" },
+      },
+    ]);
+    expect(r.isError).toBeUndefined();
+    expect(r.content[0]?.text).toBe(
+      `Flagged. Session start leaves it out, and search ranks it lower with your reason as a warning, until someone clears it. [${ID}]`,
+    );
+  });
+
+  test("an id that isn't a UUID is refused before any request", async () => {
+    const { call, calls } = await connect(() => ({}));
+    const r = await call("flag", { id: "12", reason: "wrong" });
+    expect(r.isError).toBe(true);
+    expect(r.content[0]?.text).toContain("Not a memory id");
+    expect(calls).toEqual([]);
+  });
+
+  test.each([
+    ["Impression API 404: not found", "Not found: no memory you can see"],
+    [
+      "Impression API 409: a retired memory can't change staleness",
+      "can't be flagged",
+    ],
+    ["fetch failed", "Can't reach the Impression API (fetch failed)"],
+    ["Not signed in. Run: impression login", "Not signed in"],
+  ])("%s is answered as an error", async (thrown, answer) => {
+    const { call } = await connect(() => {
+      throw new Error(thrown);
+    });
+    const r = await call("flag", { id: ID, reason: "wrong" });
+    expect(r.isError).toBe(true);
+    expect(r.content[0]?.text).toContain(answer);
+  });
+
+  test("gives up when the API doesn't answer in time", async () => {
+    vi.useFakeTimers();
+    let signal: AbortSignal | undefined;
+    const { call } = await connect(
+      (_path, _body, s) =>
+        new Promise((_, reject) => {
+          signal = s;
+          s?.addEventListener("abort", () => reject(new Error("aborted")));
+        }),
+    );
+    let done = false;
+    const pending = call("flag", { id: ID, reason: "wrong" }).finally(() => {
+      done = true;
+    });
+    await vi.advanceTimersByTimeAsync(FLAG_TIMEOUT_MS - 1);
+    expect(done).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    const r = await pending;
+    expect(signal?.aborted).toBe(true);
+    expect(r.isError).toBe(true);
+    expect(r.content[0]?.text).toContain("may not have been saved");
   });
 });
 

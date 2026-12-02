@@ -1,8 +1,9 @@
-import { eq } from "drizzle-orm";
-import { afterAll, beforeAll, describe, expect, test } from "vitest";
+import { and, eq, sql } from "drizzle-orm";
+import { afterAll, beforeAll, describe, expect, test, vi } from "vitest";
 import { createApp } from "./app.js";
 import { createToken } from "./auth.js";
-import { anchors, memories } from "./db/schema.js";
+import { createDb } from "./db/client.js";
+import { anchors, memories, memoryEvents } from "./db/schema.js";
 import { createTestDb } from "./test-db.js";
 import { fakeProviders } from "./test-providers.js";
 
@@ -388,6 +389,116 @@ describe("staleness", () => {
     expect(
       (await stale(alice, m.id, { stale: true, reason: "x" })).status,
     ).toBe(409);
+  });
+
+  const mk = async (token: string, content: string) =>
+    (await (
+      await call(token, "POST", "", {
+        scope: "project",
+        project,
+        content,
+        dedup: false,
+      })
+    ).json()) as { id: string };
+  const flags = (id: string) =>
+    t.db
+      .select()
+      .from(memoryEvents)
+      .where(
+        and(eq(memoryEvents.memoryId, id), eq(memoryEvents.kind, "flagged")),
+      );
+  const reasonOf = async (id: string) =>
+    (await t.db.select().from(memories).where(eq(memories.id, id)))[0]
+      ?.staleReason;
+
+  test("two flags at once log one event and leave one of the reasons", async () => {
+    const m = await mk(alice, "flagged twice at once");
+    // Another connection holds the row until both flags wait on it, so they truly overlap.
+    const other = createDb(t.url);
+    let res: Response[] = [];
+    try {
+      await other.db.transaction(async (tx) => {
+        await tx.execute(
+          sql`SELECT 1 FROM memories WHERE id = ${m.id} FOR UPDATE`,
+        );
+        const both = Promise.all([
+          stale(alice, m.id, { stale: true, reason: "first agent" }),
+          stale(alice, m.id, { stale: true, reason: "second agent" }),
+        ]);
+        // Polled outside the transaction, which would see one snapshot of the activity.
+        await vi.waitFor(async () => {
+          const [w] = await t.db.execute<{ n: string }>(sql`
+            SELECT count(*) AS n FROM pg_stat_activity
+            WHERE datname = current_database() AND wait_event_type = 'Lock'`);
+          expect(Number(w?.n)).toBe(2);
+        });
+        // Released when this transaction ends; the flags finish after it.
+        void both.then((r) => {
+          res = r;
+        });
+      });
+      await vi.waitFor(() => expect(res).toHaveLength(2));
+    } finally {
+      await other.close();
+    }
+    expect(res.map((r) => r.status)).toEqual([200, 200]);
+    expect(await flags(m.id)).toHaveLength(1);
+    expect(["first agent", "second agent"]).toContain(await reasonOf(m.id));
+  });
+
+  test("a reflag replaces the reason and logs nothing more", async () => {
+    const m = await mk(alice, "flagged then flagged again");
+    await stale(alice, m.id, { stale: true, reason: "old reason" });
+    const res = await stale(alice, m.id, { stale: true, reason: "new reason" });
+    expect(await res.json()).toMatchObject({
+      status: "possibly_stale",
+      staleReason: "new reason",
+    });
+    expect(await flags(m.id)).toHaveLength(1);
+  });
+
+  test("a teammate can flag a team memory someone else wrote", async () => {
+    const m = await mk(alice, "team memory bob flags");
+    await call(alice, "PATCH", `/${m.id}`, { scope: "team" });
+    const res = await stale(bob, m.id, { stale: true, reason: "bob saw" });
+    expect(res.status).toBe(200);
+    expect(await flags(m.id)).toMatchObject([{ principal: "bob" }]);
+  });
+
+  test("a reason with a token is stored scrubbed", async () => {
+    const m = await mk(alice, "flag reason with a secret");
+    const token = `ghp_${"a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8"}`;
+    await stale(alice, m.id, { stale: true, reason: `uses ${token} now` });
+    expect(await reasonOf(m.id)).toBe("uses [REDACTED:github-token] now");
+    expect((await flags(m.id))[0]?.reason).not.toContain(token);
+  });
+
+  test("a superseded memory can't be flagged", async () => {
+    const m = await mk(alice, "superseded before the flag");
+    await t.db
+      .update(memories)
+      .set({ status: "superseded" })
+      .where(eq(memories.id, m.id));
+    const res = await stale(alice, m.id, { stale: true, reason: "x" });
+    expect(res.status).toBe(409);
+    expect(await reasonOf(m.id)).toBeNull();
+    expect(await flags(m.id)).toEqual([]);
+  });
+
+  test("keep returns a flagged memory to session start", async () => {
+    const m = await mk(alice, "back in session start after keep");
+    const core = async () =>
+      (
+        (await (
+          await app.request(`/api/core?project=${project.key}&budget=20000`, {
+            headers: { authorization: `Bearer ${alice}` },
+          })
+        ).json()) as { items: { id: string }[] }
+      ).items.map((i) => i.id);
+    await stale(alice, m.id, { stale: true, reason: "maybe wrong" });
+    expect(await core()).not.toContain(m.id);
+    await stale(alice, m.id, { stale: false });
+    expect(await core()).toContain(m.id);
   });
 });
 

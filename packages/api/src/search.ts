@@ -47,6 +47,8 @@ const body = z.object({
 const CANDIDATES = 50;
 /** Reciprocal rank fusion constant. Larger values flatten the gap between ranks. */
 const RRF_K = 60;
+/** Ranks a flagged memory drops in each list. Enough to sink it below an equal match, not below weak ones. */
+const FLAGGED_RANK_OFFSET = 10;
 /** Share of the vector floor a full-text hit must still reach. */
 const TEXT_FLOOR_SHARE = 0.8;
 
@@ -72,6 +74,8 @@ export function searchRoutes(db: Db, providers: Providers) {
         ? sql`m.status = ${q.status}`
         : sql`m.status IN ('active', 'possibly_stale')`,
     ];
+    // Injected text carries no warnings, so a flagged memory would look like any other.
+    if (q.source === "prompt") conds.push(sql`m.status = 'active'`);
     if (q.scope) conds.push(sql`m.scope = ${q.scope}`);
     if (q.tag) conds.push(sql`${q.tag} = ANY(m.tags)`);
     let changesProject: ChangesProject | null = null;
@@ -108,6 +112,12 @@ export function searchRoutes(db: Db, providers: Providers) {
     );
 
     // Vector ranking. If the embedding call fails, search degrades to full text only.
+    type Ranked = { id: string; status: string };
+    const ranks = (rows: Ranked[]) =>
+      rows.map((r, i) => ({
+        id: r.id,
+        rank: i + 1 + (r.status === "possibly_stale" ? FLAGGED_RANK_OFFSET : 0),
+      }));
     let vectorRanks: { id: string; rank: number }[] = [];
     let queryVector: string | null = null;
     let degraded = false;
@@ -116,13 +126,13 @@ export function searchRoutes(db: Db, providers: Providers) {
       if (vec) {
         const literal = JSON.stringify(vec);
         queryVector = literal;
-        const rows = await db.execute<{ id: string }>(sql`
-          SELECT m.id FROM memories m
+        const rows = await db.execute<Ranked>(sql`
+          SELECT m.id, m.status FROM memories m
           WHERE ${where} AND m.embedding IS NOT NULL
             AND 1 - (m.embedding <=> ${literal}::vector) >= ${minSimilarity}
           ORDER BY m.embedding <=> ${literal}::vector
           LIMIT ${CANDIDATES}`);
-        vectorRanks = rows.map((r, i) => ({ id: r.id, rank: i + 1 }));
+        vectorRanks = ranks(rows);
       }
     } catch (err) {
       degraded = true;
@@ -140,12 +150,12 @@ export function searchRoutes(db: Db, providers: Providers) {
     let textRanks: { id: string; rank: number }[] = [];
     const tsq = toTsQuery(q.query);
     if (tsq) {
-      const rows = await db.execute<{ id: string }>(sql`
-        SELECT m.id FROM memories m
+      const rows = await db.execute<Ranked>(sql`
+        SELECT m.id, m.status FROM memories m
         WHERE ${where} AND ${textFloor} AND m.search @@ websearch_to_tsquery('english', ${tsq})
         ORDER BY ts_rank_cd(m.search, websearch_to_tsquery('english', ${tsq})) DESC, m.id
         LIMIT ${CANDIDATES}`);
-      textRanks = rows.map((r, i) => ({ id: r.id, rank: i + 1 }));
+      textRanks = ranks(rows);
     }
 
     const scores = new Map<string, number>();

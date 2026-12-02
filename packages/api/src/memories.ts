@@ -963,39 +963,36 @@ export function memoryRoutes(db: Db, providers: Providers) {
       ])
       .safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) return c.json(bad(z.prettifyError(parsed.error)), 400);
-    const existing = await findVisible(id, c.get("access"), c.get("principal"));
-    if (!existing) return c.json(bad("not found"), 404);
-    if (existing.status !== "active" && existing.status !== "possibly_stale") {
-      return c.json(
-        bad(`a ${existing.status} memory can't change staleness`),
-        409,
-      );
-    }
-    const b = parsed.data;
+    if (!(await findVisible(id, c.get("access"), c.get("principal"))))
+      return c.json(bad("not found"), 404);
+    // Later agents read the reason in a warning, so it is scrubbed like memory text.
+    const reason = parsed.data.stale ? scrub(parsed.data.reason).text : null;
     const m = await db.transaction(async (tx) => {
+      // Locked, so of two flags at once only the first sees an active memory and logs.
+      const [existing] = await tx
+        .select()
+        .from(memories)
+        .where(eq(memories.id, id))
+        .for("update");
+      if (!existing || !LIVE.includes(existing.status)) return existing ?? null;
       const [m] = await tx
         .update(memories)
-        .set(
-          b.stale
-            ? {
-                status: "possibly_stale",
-                staleReason: b.reason,
-                updatedAt: new Date(),
-              }
-            : { status: "active", staleReason: null, updatedAt: new Date() },
-        )
+        .set({
+          status: reason === null ? "active" : "possibly_stale",
+          staleReason: reason,
+          updatedAt: new Date(),
+        })
         .where(eq(memories.id, id))
         .returning();
-      const status = b.stale ? "possibly_stale" : "active";
-      if (status !== existing.status)
+      if (m && m.status !== existing.status)
         await logEvent(
           tx,
           id,
-          b.stale ? "flagged" : "cleared",
+          reason === null ? "cleared" : "flagged",
           {
             actor: "person",
             principal: c.get("principal"),
-            reason: b.stale ? b.reason : "",
+            reason: reason ?? "",
           },
           {
             previous: {
@@ -1004,11 +1001,13 @@ export function memoryRoutes(db: Db, providers: Providers) {
             },
           },
         );
-      return m;
+      return m ?? null;
     });
-    const row = m as MemoryRow;
+    if (!m) return c.json(bad("not found"), 404);
+    if (!LIVE.includes(m.status))
+      return c.json(bad(`a ${m.status} memory can't change staleness`), 409);
     const [dto] = await withAnchors(db, [
-      toDto(row, await projectKeyOf(row.projectId)),
+      toDto(m, await projectKeyOf(m.projectId)),
     ]);
     return c.json(dto);
   });
