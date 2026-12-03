@@ -1,6 +1,6 @@
 ---
 domain: memories
-status: draft
+status: approved
 issues:
   - https://github.com/aglowinthefield/impression/issues/170
 surfaces:
@@ -58,8 +58,7 @@ Extraction:
 - AC8: Every memory extracted from an end user's conversation is owned by that end user, filed in the agent project the conversation was uploaded to, and private to them, whatever other projects the upload names. Extraction never writes a team memory or a user-scoped memory from one.
 - AC9: A conversation for an agent project is always stored as a conversation, never as a coding session: an upload to an agent project that says otherwise gets a 400. A conversation sent again with the same text, for the same end user and agent, is stored once. Every upload response, new or repeated, carries the stored copy's extraction time, empty until it has been extracted. A stored conversation is extracted at most once, however often extraction is requested.
 - AC10: A conversation whose extraction failed, or stopped midway for more than 15 minutes, is extracted when extraction is requested again. Nothing it extracted before the failure is written twice.
-- AC11: An end user's extraction spend stops at [NEEDS CLARIFICATION: cap and window]. Past it, extraction returns a 402 with the amount spent, and the conversation stays stored, unextracted.
-  > **Open:** how much may one end user's extraction cost before Impression stops extracting their conversations? Each conversation costs a fraction of a cent. A lifetime total per end user (say $1), a monthly amount, or no cap?
+- AC11: An end user's extraction spend stops at $1 in total. A forget doesn't reset it, since usage records stay. Past it, extraction returns a 402 with the amount spent, and the conversation stays stored, unextracted.
 - AC12: No dream runs for an agent project. The schedule never queues one, and a manual dream request for one gets a 400.
 
 Forget:
