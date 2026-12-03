@@ -6,7 +6,7 @@ import type { AuthEnv } from "./auth.js";
 import type { Db, Tx } from "./db/client.js";
 import { anchors, memories, memoryEvents } from "./db/schema.js";
 import { logEvent, PASS_BY } from "./events.js";
-import { embedMemory } from "./memories.js";
+import { embedMemory, TEAM_REFUSED, touchesTeam } from "./memories.js";
 import type { Providers } from "./providers/index.js";
 
 const PAGE = 50;
@@ -495,6 +495,8 @@ export function activityRoutes(db: Db, providers: Providers) {
           )
           .for("update", { of: memoryEvents });
         if (!e) throw new Refused(404, "not found");
+        if (touchesTeam(c, e.m.scope))
+          throw new Refused(403, TEAM_REFUSED.error);
         if (e.m.owner !== principal)
           throw new Refused(403, "only the memory's author can undo this");
         if (!UNDOABLE.has(e.ev.kind))

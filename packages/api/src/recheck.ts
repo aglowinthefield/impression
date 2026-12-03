@@ -13,7 +13,9 @@ import {
   anchorInput,
   anchorPath,
   createMemory,
+  TEAM_REFUSED,
   toDto,
+  touchesTeam,
   withAnchors,
 } from "./memories.js";
 import type { LlmProvider, Providers } from "./providers/index.js";
@@ -238,6 +240,7 @@ export function recheckRoutes(db: Db, providers: Providers) {
       );
     if (!found) return c.json(bad("not found"), 404);
     const { m, seen } = found;
+    if (touchesTeam(c, m.scope)) return c.json(TEAM_REFUSED, 403);
     // A rewrite makes a new memory in the caller's name, so only the author may recheck.
     if (m.owner !== principal) {
       return c.json(bad("only the author can recheck a memory"), 403);
