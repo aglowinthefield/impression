@@ -78,8 +78,9 @@ jobs:
           }
       - uses: actions/setup-node@v4
         with: { node-version: 24 }
-      - if: github.event_name == 'pull_request_review_comment'
-        run: |
+      # Every run can meet an unread reply, such as one a failed run left behind, so every run
+      # gets pi.
+      - run: |
           [ -n "$ANTHROPIC_API_KEY" ] || echo "::warning::ANTHROPIC_API_KEY is not set, so only replies in quotes or backticks are read."
           npm install -g @earendil-works/pi-coding-agent
         env: { ANTHROPIC_API_KEY: "${{ secrets.ANTHROPIC_API_KEY }}" }
