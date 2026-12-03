@@ -15,9 +15,10 @@ export interface ProjectIdentity {
  * A project's display name from its key: the last part of the remote path or
  * folder, or the whole folder when that part is empty (`path:/` is `/`). The CLI
  * names projects with it and the API names a project its first memory makes,
- * so both give one key one name.
+ * so both give one key one name. An agent's key, `agent:rabbit`, names it `rabbit`.
  */
 export function projectNameFromKey(key: string): string {
+  if (key.startsWith("agent:")) return key.slice("agent:".length) || key;
   const dir = key.startsWith("path:") ? key.slice("path:".length) : key;
   return dir.split("/").pop() || dir;
 }

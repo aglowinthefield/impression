@@ -171,6 +171,17 @@ async function piecesWritten(db: Queryer, owner: string) {
 }
 
 /**
+ * Takes the per-person lock a backfill piece's writes run under, until the
+ * transaction ends. Forgetting an end user takes it too, so it never deletes
+ * between a piece's claim check and its writes.
+ */
+export async function lockBackfillWrites(tx: Queryer, owner: string) {
+  await tx.execute(
+    sql`SELECT pg_advisory_xact_lock(hashtextextended(${`backfill-write:${owner}`}, 0))`,
+  );
+}
+
+/**
  * Extraction's writer for a backfill piece. Each attempt notes how many of
  * the person's pieces are written before extraction's dedup reads, which run
  * outside any transaction with every model and embedding call. The writes then
@@ -196,9 +207,7 @@ export function writeUnderClaim(
     return async (work) => {
       await settle?.();
       await db.transaction(async (tx) => {
-        await tx.execute(
-          sql`SELECT pg_advisory_xact_lock(hashtextextended(${`backfill-write:${owner}`}, 0))`,
-        );
+        await lockBackfillWrites(tx, owner);
         const held = await tx
           .select({ id: sessions.id })
           .from(sessions)

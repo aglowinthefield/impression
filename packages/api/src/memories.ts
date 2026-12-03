@@ -12,7 +12,7 @@ import {
   type SQL,
   sql,
 } from "drizzle-orm";
-import { Hono } from "hono";
+import { type Context, Hono } from "hono";
 import { z } from "zod";
 import {
   type Access,
@@ -225,6 +225,19 @@ export function toDto(m: MemoryRow, projectKey: string | null) {
 }
 
 const bad = (message: string) => ({ error: message });
+
+/**
+ * Whether an end user's request would change a memory that is, or would become,
+ * team scope. Every end user of the agent sees a team memory, so one end user's
+ * conversation must never write one. Such a request gets `TEAM_REFUSED`, a 403.
+ */
+export function touchesTeam(
+  c: Context<AuthEnv>,
+  ...scopes: (string | undefined)[]
+): boolean {
+  return Boolean(c.get("endUser")) && scopes.includes("team");
+}
+export const TEAM_REFUSED = bad("an end user can't change a team memory");
 
 /**
  * How close a memory stored under a project made while this one was being
@@ -691,7 +704,9 @@ export function memoryRoutes(db: Db, providers: Providers) {
   }
 
   app.post("/", async (c) => {
-    const parsed = createBody.safeParse(await c.req.json().catch(() => null));
+    const raw = await c.req.json().catch(() => null);
+    if (touchesTeam(c, raw?.scope)) return c.json(TEAM_REFUSED, 403);
+    const parsed = createBody.safeParse(raw);
     if (!parsed.success) return c.json(bad(z.prettifyError(parsed.error)), 400);
     const b = parsed.data;
 
@@ -814,6 +829,8 @@ export function memoryRoutes(db: Db, providers: Providers) {
     if (!parsed.success) return c.json(bad(z.prettifyError(parsed.error)), 400);
     const existing = await findVisible(id, c.get("access"), c.get("principal"));
     if (!existing) return c.json(bad("not found"), 404);
+    if (touchesTeam(c, existing.scope, parsed.data.scope))
+      return c.json(TEAM_REFUSED, 403);
     if (existing.owner !== c.get("principal")) {
       return c.json(bad("only the author can edit a memory"), 403);
     }
@@ -963,8 +980,9 @@ export function memoryRoutes(db: Db, providers: Providers) {
       ])
       .safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) return c.json(bad(z.prettifyError(parsed.error)), 400);
-    if (!(await findVisible(id, c.get("access"), c.get("principal"))))
-      return c.json(bad("not found"), 404);
+    const visible = await findVisible(id, c.get("access"), c.get("principal"));
+    if (!visible) return c.json(bad("not found"), 404);
+    if (touchesTeam(c, visible.scope)) return c.json(TEAM_REFUSED, 403);
     // Later agents read the reason in a warning, so it is scrubbed like memory text.
     const reason = parsed.data.stale ? scrub(parsed.data.reason).text : null;
     const m = await db.transaction(async (tx) => {
@@ -1018,6 +1036,7 @@ export function memoryRoutes(db: Db, providers: Providers) {
     if (!z.uuid().safeParse(id).success) return c.json(bad("not found"), 404);
     const existing = await findVisible(id, c.get("access"), c.get("principal"));
     if (!existing) return c.json(bad("not found"), 404);
+    if (touchesTeam(c, existing.scope)) return c.json(TEAM_REFUSED, 403);
     if (existing.owner !== c.get("principal")) {
       return c.json(bad("only the author can delete a memory"), 403);
     }

@@ -95,6 +95,16 @@ export function sessionRoutes(
     if (!parsed.success)
       return c.json({ error: z.prettifyError(parsed.error) }, 400);
     const b = parsed.data;
+    // A hook upload is extracted outside the claim and the lock a backfill
+    // piece writes under, so a forget could miss what it writes.
+    if (c.get("endUser") && b.source !== "backfill")
+      return c.json(
+        {
+          error:
+            'an end user\'s conversation is uploaded with source "backfill"',
+        },
+        400,
+      );
 
     // Scrub before storing, so raw secrets never reach the database or the extractor.
     const clean = scrub(b.transcript);

@@ -14,12 +14,21 @@ export function hashToken(token: string): string {
   return createHash("sha256").update(token).digest("hex");
 }
 
-/** Creates a token for `name` and returns it. The plaintext is not recoverable afterwards. */
+/** Names the end user a request acts for, on a token from `token:create`. */
+export const END_USER_HEADER = "X-Impression-End-User";
+const END_USER_ID = /^[A-Za-z0-9._:-]{1,128}$/;
+
+/**
+ * Creates a token for `name` and returns it. The plaintext is not recoverable
+ * afterwards. A name can't hold `/`, since `<name>/<id>` is an end user's owner.
+ */
 export async function createToken(
   db: Db,
   name: string,
   opts: { userId?: string; source?: "manual" | "web" | "cli" } = {},
 ): Promise<string> {
+  if (name.includes("/"))
+    throw new Error(`a token name can't contain "/": ${name}`);
   const token = TOKEN_PREFIX + randomBytes(32).toString("base64url");
   await db.insert(apiTokens).values({
     name,
@@ -31,7 +40,13 @@ export async function createToken(
 }
 
 export type AuthEnv = {
-  Variables: { principal: string; access: Access; tokenId: string };
+  Variables: {
+    principal: string;
+    access: Access;
+    tokenId: string;
+    /** The end user from the header, or null when the request acts as the token. */
+    endUser: string | null;
+  };
 };
 
 /** Record a token's last use at most this often, unless its client or IP changed. */
@@ -48,12 +63,25 @@ function clientIp(c: Context): string | null {
   }
 }
 
-/** Requires `Authorization: Bearer <token>` matching an unrevoked token. Sets `principal` to its name. */
+/**
+ * Requires `Authorization: Bearer <token>` matching an unrevoked token. Sets
+ * `principal` to its name, or with the end-user header to `<name>/<id>`, so
+ * everything keyed on the principal is that end user's own.
+ */
 export function requireAuth(db: Db, repoAccess?: RepoAccess) {
   return createMiddleware<AuthEnv>(async (c, next) => {
     const header = c.req.header("authorization") ?? "";
     const match = header.match(/^Bearer\s+(\S+)$/i);
     if (!match) return c.json({ error: "missing bearer token" }, 401);
+    // Checked before the token is looked up, so a bad id reads and writes nothing.
+    const endUser = c.req.header(END_USER_HEADER) ?? null;
+    if (endUser !== null && !END_USER_ID.test(endUser))
+      return c.json(
+        {
+          error: `${END_USER_HEADER} must be 1 to 128 letters, digits, ".", "_", ":" or "-"`,
+        },
+        400,
+      );
     const [row] = await db
       .select({
         id: apiTokens.id,
@@ -97,7 +125,16 @@ export function requireAuth(db: Db, repoAccess?: RepoAccess) {
         .set({ lastUsedAt: sql`now()`, lastClient: client, lastIp: ip })
         .where(eq(apiTokens.id, row.id));
     }
-    c.set("principal", row.name);
+    // A GitHub login could match a token's name and reach its end users.
+    if (endUser !== null && row.userId)
+      return c.json(
+        {
+          error: `only tokens made with token:create may send ${END_USER_HEADER}`,
+        },
+        403,
+      );
+    c.set("principal", endUser === null ? row.name : `${row.name}/${endUser}`);
+    c.set("endUser", endUser);
     c.set("tokenId", row.id);
     if (!row.userId) {
       c.set("access", ADMIN_ACCESS());

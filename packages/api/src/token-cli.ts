@@ -8,6 +8,12 @@ if (!name) {
   process.exit(1);
 }
 const { db, close } = createDb(loadConfig().databaseUrl);
-const token = await createToken(db, name);
-await close();
-console.log(`token for ${name} (shown once):\n${token}`);
+try {
+  const token = await createToken(db, name);
+  console.log(`token for ${name} (shown once):\n${token}`);
+} catch (err) {
+  console.error(err instanceof Error ? err.message : err);
+  process.exitCode = 1;
+} finally {
+  await close();
+}

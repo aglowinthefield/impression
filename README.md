@@ -277,6 +277,42 @@ Then each teammate runs `impression login --url https://<app>.fly.dev --token im
 
 Pushes to `main` deploy automatically: the `deploy` job in `.github/workflows/ci.yml` runs after CI passes, using a `FLY_API_TOKEN` repo secret (`fly tokens create deploy -a <app>`).
 
+## Run an instance for an agent's end users
+
+An agent that talks with many people, such as a support bot, can keep separate memories of each person on its own instance. Deploy it as above, then make one token for the agent:
+
+```sh
+pnpm --filter @impression/api token:create rabbit
+```
+
+Every request the agent makes for a person sends the header `X-Impression-End-User: <id>`. The request then acts as `rabbit/<id>`: what it stores is that person's, and it sees only their memories plus team memories.
+
+- The id is 1 to 128 letters, digits, `.`, `_`, `:` or `-`, such as the person's account id. Anything else gets a 400.
+- Without the header, the request acts as the token.
+- Only `token:create` tokens may send the header. A token from GitHub sign-in gets a 403.
+- A token name can't contain `/`. A new token with the old name reaches the same people, so you can rotate it.
+
+The agent's memories live in a project keyed `agent:<name>`, such as `agent:rabbit`. Only `token:create` tokens can read or write an `agent:` project.
+
+To save what a person said, upload the conversation once it goes idle, then ask for its extraction:
+
+```sh
+curl -X POST $URL/api/sessions -H "authorization: Bearer $TOKEN" -H "X-Impression-End-User: 42" \
+  -H 'content-type: application/json' \
+  -d '{"project":{"key":"agent:rabbit"},"source":"backfill","transcript":"user: ...\nassistant: ..."}'
+curl -X POST $URL/api/sessions/<id>/extract -H "authorization: Bearer $TOKEN" -H "X-Impression-End-User: 42"
+```
+
+An end user's upload must use `"source": "backfill"`. The same text sent again returns the stored copy, and a conversation is extracted at most once. Extraction runs on `BACKFILL_MODEL` and stops at `BACKFILL_BUDGET_USD` per person, so set that to what one person may cost.
+
+To read a person's memories into the agent's prompt, call `GET /api/core?project=agent:rabbit` at the start of a conversation and `POST /api/search` with `{"query":"...","project":"agent:rabbit"}` for a turn, both with the header. A team memory, written without the header and shared with `PATCH /api/memories/:id {"scope":"team"}`, reaches every person. A request with the header can't create, share, change or delete a team memory.
+
+To forget a person, for example when they ask or delete their account, send `DELETE /api/end-user` with the header. In one transaction it deletes their memories in every status, their conversations and what was extracted from them, and their ratings, settings, concepts, dream runs, eval turns and webhooks. It returns a count of each, and a second forget returns zeros.
+
+An extraction in progress either finishes first and is deleted with the rest, or finds its conversation gone and writes nothing. Usage records stay, with the owner name, model and token counts but no text.
+
+Forget can't be undone, so keep point-in-time restore on the database. On Neon, set the project's restore window (history retention) to at least 7 days.
+
 ## GitHub sign-in
 
 Optional. Without it, sign-in is by API token only. Create a GitHub App (not an OAuth App) with read-only Metadata permission, "Request user authorization (OAuth) during installation" off, "Enable Device Flow" on, and the callback URL `https://<host>/auth/github/callback`. Then set:

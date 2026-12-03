@@ -8,6 +8,7 @@ import { BACKFILL_BUDGET_USD, type GithubConfig } from "./config.js";
 import { coreRoutes } from "./core.js";
 import type { Db } from "./db/client.js";
 import { dreamRoutes } from "./dream.js";
+import { endUserRoutes } from "./end-user.js";
 import { evalRoutes } from "./evals.js";
 import { createGithubClient, type GithubClient } from "./github.js";
 import { githubAuthRoutes } from "./github-auth.js";
@@ -103,6 +104,7 @@ export function createApp(
     backfillRoutes(db, providers, { budgetUsd: backfillBudgetUsd }),
   );
   api.route("/projects", projectRoutes(db));
+  api.route("/end-user", endUserRoutes(db));
   api.route("/evals", evalRoutes(db));
   api.route("/dream", dreamRoutes(db, providers));
   api.route("/activity", activityRoutes(db, providers));
