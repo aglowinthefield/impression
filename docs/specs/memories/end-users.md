@@ -60,6 +60,7 @@ Extraction:
 - AC10: A conversation whose extraction failed, or stopped midway for more than 15 minutes, is extracted when extraction is requested again. Nothing it extracted before the failure is written twice.
 - AC11: An end user's extraction spend stops at $1 in total. A forget doesn't reset it, since usage records stay. Past it, extraction returns a 402 with the amount spent, and the conversation stays stored, unextracted.
 - AC12: No dream runs for an agent project. The schedule never queues one, and a manual dream request for one gets a 400.
+- AC19: The extraction response lists each memory the conversation saved or updated, with its id, text and confidence, and for an update, the id of the memory it replaced. Asking again for a conversation already extracted returns the same list, so the agent's own logs can show what each conversation taught it.
 
 Forget:
 
@@ -75,7 +76,7 @@ Running an instance:
 
 ## Setup note
 
-AC1 to AC16 run in API tests against the test database, with a `token:create` token, a GitHub-user token, two end-user ids and the stub model provider. AC10 uses a stub model that fails once, and a claim backdated past 15 minutes. AC16 runs a forget while an extraction is paused inside its write transaction, and again while one is paused before it. AC18 runs once on the Silk instance after it is deployed: restore its Neon database to a branch at a time one day back, and count memories there against the instance's own count for that time.
+AC1 to AC16 and AC19 run in API tests against the test database, with a `token:create` token, a GitHub-user token, two end-user ids and the stub model provider. AC10 uses a stub model that fails once, and a claim backdated past 15 minutes. AC16 runs a forget while an extraction is paused inside its write transaction, and again while one is paused before it. AC18 runs once on the Silk instance after it is deployed: restore its Neon database to a branch at a time one day back, and count memories there against the instance's own count for that time.
 
 ## Surfaces touched
 
