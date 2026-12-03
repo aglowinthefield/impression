@@ -1,3 +1,4 @@
+import { isAgentKey } from "@impression/shared";
 import { and, eq, inArray, not, or, sql } from "drizzle-orm";
 import { Hono } from "hono";
 import { z } from "zod";
@@ -576,7 +577,8 @@ export async function listConcepts(
 
 /**
  * `GET /api/dream?project=<key>` lists the caller's concepts there.
- * `POST` runs one dream over the caller's memories there.
+ * `POST` runs one dream over the caller's memories there; an agent's project
+ * never dreams.
  */
 export function dreamRoutes(db: Db, providers: Providers) {
   const app = new Hono<AuthEnv>();
@@ -596,6 +598,8 @@ export function dreamRoutes(db: Db, providers: Providers) {
     if (!key) return c.json({ error: "project is required" }, 400);
     const p = await findProject(db, c.get("access"), key);
     if (!p) return c.json({ error: "project not found" }, 404);
+    if (isAgentKey(p.key))
+      return c.json({ error: "an agent's project doesn't dream" }, 400);
     const principal = c.get("principal");
     try {
       const result = await runDream(

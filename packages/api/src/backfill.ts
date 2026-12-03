@@ -19,6 +19,16 @@ import { costMicros } from "./usage.js";
 /** The usage operation backfill extraction records, so a person's spend can be summed. */
 export const BACKFILL_OPERATION = "backfill";
 
+/** An agent's end user may cost at most this in extraction, in all, whatever the instance's backfill budget. */
+export const END_USER_BUDGET_USD = 1;
+
+/** The lifetime backfill budget of the request's person: the instance's, capped for an end user. */
+export function budgetFor(endUser: string | null, budgetUsd: number) {
+  return endUser === null
+    ? budgetUsd
+    : Math.min(budgetUsd, END_USER_BUDGET_USD);
+}
+
 /** Output tokens priced into each piece's estimate: extraction's `maxTokens`. */
 export const ESTIMATE_OUTPUT_TOKENS = 2000;
 
@@ -87,16 +97,39 @@ export function estimateMicros(llm: LlmProvider, chars: number[]): number {
 
 /**
  * What extracting a session did, read back from its memory events: `saved` new
- * memories, and `updated` existing ones it superseded or merged into.
+ * memories, `updated` existing ones it superseded or merged into, and each of
+ * those memories with its text and confidence now. `replaces` is the memory an
+ * update superseded, or for a merge the memory's own id, since it was changed
+ * in place. Read the same way however often it is asked. Only the session
+ * owner's memories count: a memory written by hand can name any session.
  */
-export async function extractionCounts(db: Db, sessionId: string) {
-  const rows = await db.execute<{ kind: string; n: string }>(sql`
-    SELECT kind, count(*) AS n FROM memory_events
-    WHERE session_id = ${sessionId} AND actor = 'extraction'
-      AND kind IN ('extracted', 'superseded', 'merged')
-    GROUP BY kind`);
-  const n = (k: string) => Number(rows.find((r) => r.kind === k)?.n ?? 0);
-  return { saved: n("extracted"), updated: n("superseded") + n("merged") };
+export async function extractionResult(db: Db, sessionId: string) {
+  const rows = await db.execute<{
+    kind: string;
+    id: string;
+    content: string;
+    confidence: number;
+    replaced: string | null;
+  }>(sql`
+    SELECT e.kind, m.id, m.content, m.confidence,
+      e.detail -> 'replaced' -> 0 ->> 'id' AS replaced
+    FROM memory_events e
+    JOIN memories m ON m.id = e.memory_id
+    JOIN sessions s ON s.id = e.session_id AND s.owner = m.owner
+    WHERE e.session_id = ${sessionId} AND e.actor = 'extraction'
+      AND e.kind IN ('extracted', 'superseded', 'merged')
+    ORDER BY e.created_at, e.id`);
+  const saved = rows.filter((r) => r.kind === "extracted").length;
+  return {
+    saved,
+    updated: rows.length - saved,
+    memories: rows.map((r) => ({
+      id: r.id,
+      content: r.content,
+      confidence: Number(r.confidence),
+      replaces: r.kind === "merged" ? r.id : r.replaced,
+    })),
+  };
 }
 
 /**
@@ -377,7 +410,7 @@ export function backfillRoutes(
     return c.json({
       pieces: out,
       estimateUsd: estimateMicros(providers.backfillLlm, newChars) / 1e6,
-      budgetUsd: opts.budgetUsd,
+      budgetUsd: budgetFor(c.get("endUser"), opts.budgetUsd),
       spentUsd: spent / 1e6,
       model: providers.backfillLlm.model,
     });
