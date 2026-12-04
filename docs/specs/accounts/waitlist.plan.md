@@ -9,8 +9,10 @@ A waitlist entry is a row keyed on the GitHub account id, with a state of `waiti
 
 `signInWithGithub` keeps its allowlist check first. When that check fails, it reads the person's entry by `user.id`:
 
-- No entry: insert `waiting` with `on conflict (github_id) do nothing`, and refuse with reason `waitlisted`. A join never updates an existing row, so it can't move an approved or removed entry back to waiting (AC6).
-- `waiting`: update only `login`, refuse with reason `waiting` and the join date.
+`join` is one statement: `insert ... on conflict (github_id) do update set login = excluded.login returning state, joined_at, (xmax = 0) as inserted`. It never writes `state`, so it can't move an approved or removed entry back to waiting, and the refusal is chosen from what that statement returns, not from an earlier read (AC6):
+
+- inserted: refuse with reason `waitlisted`.
+- `waiting`: refuse with reason `waiting` and the join date.
 - `removed`: refuse with reason `removed`.
 - `approved`: with no installations, refuse with `needs_install` as an allowlisted login does today. Otherwise fall through to the existing name-clash check and mint the token.
 
@@ -50,12 +52,12 @@ If AC14 lands on (b), add `email text` (the public email from `GET /user`, null 
 
 Transitions, each returning the entry's state before and after so callers can say "already approved":
 
-- `join(db, { githubId, login })`: insert `waiting`, or on conflict update `login` only.
-- `approve(db, login)`: `update ... set state = 'approved', decided_at = now() where lower(login) = lower($1) and state in ('waiting', 'removed')`. Zero rows: read the entry to say "already approved" or "no entry for <login>".
-- `remove(db, login)`: the same with `state in ('waiting', 'approved')` to `removed`.
+- `join(db, { githubId, login })`: the upsert above, returning the entry.
+- `approve(db, login)`: select the entries whose `lower(login)` matches. None: fail naming the login. More than one: fail listing their GitHub ids. One: `update ... set state = 'approved', decided_at = now() where github_id = $id and state in ('waiting', 'removed')`; zero rows updated means it was already approved.
+- `remove(db, login)`: the same, from `waiting` or `approved` to `removed`.
 - `isApproved(db, githubId)`: used by `RepoAccess.load`.
 
-Login lookups compare lowercased, and `login` is updated on each sign-in, so the operator names the person by their current login while the key stays the account id (AC15). After a rename, an entry keeps the old login until that person signs in again, so two entries can match one login. Then `approve` and `remove` refuse and list both GitHub ids.
+Login lookups compare lowercased, and `login` is updated on each sign-in, so the operator names the person by their current login while the key stays the account id (AC15). After a rename, an entry keeps the old login until that person signs in again, so two entries can match one login. Then `approve` and `remove` refuse and list both GitHub ids, and never update either.
 
 Operator surface, decided by the spec's open question on where the operator approves:
 
@@ -78,7 +80,7 @@ Grafana: a rule `waitlist-waiting` in `ops/grafana/alerts.json`, group `accounts
 
 - [ ] t1: Waitlist table and transitions, the sign-in and re-check changes, refusal messages, the operator surface, the Grafana rule, the Get started copy, and the README section. Criteria: AC1, AC2, AC3, AC4, AC5, AC6, AC7, AC8, AC9, AC10, AC11, AC12, AC13, AC14, AC15, AC16, AC17. Tests:
   - `packages/api/src/github-auth.test.ts`: refused sign-in joins and says so in the page and the device-flow error (AC1); repeat sign-in keeps one entry and updates the login (AC2); removed stays removed (AC3); no `users` row or token for waiting and removed people (AC4); allowlisted and existing refusals create no entry (AC5); approved with installation gets a token, someone who can use only the approved person's installation is waitlisted (AC12); approved without installation gets the install link (AC13); renamed account still signs in and a new account on the old login is waitlisted (AC15).
-  - `packages/api/src/waitlist.test.ts`: parallel joins leave one row, a join racing an approval leaves it approved (AC6); listing order and fields (AC7); approve and remove from each state, repeats, and unknown logins (AC8, AC9); an approval read by the next sign-in without a restart (AC10); the alert rule's SQL returns 1 with a waiting entry and 0 without (AC11).
-  - `packages/api/src/repo-access.test.ts`: an approved person passes the re-check, and after removal plus 10 minutes on the fake clock their token gets 401 (AC16).
+  - `packages/api/src/waitlist.test.ts`: parallel joins leave one row and one `waitlisted` reply; a join and an approval in both orders leave it approved, and a join after the approval answers as approved (AC6); listing order and fields (AC7); approve and remove from each state, repeats, unknown logins, and two entries on one login changing neither (AC8, AC9); an approval read by the next sign-in without a restart (AC10); the alert rule's SQL returns 1 with a waiting entry and 0 without (AC11).
+  - `packages/api/src/repo-access.test.ts`: an approved person passes the re-check; after removal plus 10 minutes on the fake clock their token gets 401, and a removed person who also passes `GITHUB_ALLOWED_ACCOUNTS` keeps access (AC16).
   - `packages/web/src/App.test.tsx`, which renders the Get started page: the sign-in step's waitlist copy (AC17).
   - AC14 per the answer: none for (a); for (b), the listing shows the email from the fake `GET /user`.

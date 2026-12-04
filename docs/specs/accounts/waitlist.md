@@ -24,6 +24,7 @@ Someone who wants to try Impression and isn't on the allowlist hits a dead end t
 - No data deletion on removal. A removed person's sessions and memories stay, and deleting them is still a request by email.
 - No faster cut-off than today's. Removal takes effect within the same 10 minutes as leaving `GITHUB_ALLOWED_ACCOUNTS`.
 - No way to leave the waitlist from the page. Someone who wants off asks by email, as for data deletion.
+- No change to how many installations sign-in reads. It reads a person's first 100, as today.
 
 ## Acceptance criteria
 
@@ -59,10 +60,10 @@ Joining:
 
 - AC1: A GitHub sign-in, in the browser or through the CLI's device flow, by someone who can't use an installation on an account in `GITHUB_ALLOWED_ACCOUNTS` and has no waitlist entry, adds one entry in the waiting state. The entry holds their GitHub account id, their login and the time they joined. The browser page and the CLI error both say they joined the waitlist and how they'll hear back (AC14).
 - AC2: A sign-in by someone already waiting changes nothing about the entry except its login, which becomes their current one. The refusal says they're on the waitlist and gives the date they joined.
-- AC3: A sign-in by someone whose entry is removed is refused with a message that they don't have access and the contact address. The entry stays removed.
-- AC4: A waitlist entry never holds a GitHub token, and a waiting or removed person gets no Impression token and no `users` row.
-- AC5: Someone who can use an installation on an account in `GITHUB_ALLOWED_ACCOUNTS` signs in as today, whatever their waitlist entry says, and a sign-in that passes that check never creates an entry. The existing refusals (app not installed, login already a token's name) don't create an entry either.
-- AC6: Two refused sign-ins for one GitHub account at the same moment leave exactly one entry. A refused sign-in that runs at the same moment as an approval or removal of that account never sets the entry back to waiting.
+- AC3: A sign-in by someone whose entry is removed is refused with a message that they don't have access and the contact address. The entry stays removed, and its login becomes their current one.
+- AC4: A waitlist entry never holds a GitHub token. A refused sign-in mints no Impression token and creates or updates no `users` row.
+- AC5: Someone who can use an installation on an account in `GITHUB_ALLOWED_ACCOUNTS` signs in as today, whatever their waitlist entry says, and a sign-in that passes that check never creates an entry. The two refusals that come before the waitlist today, the install link for a login that is itself in `GITHUB_ALLOWED_ACCOUNTS` and a login that is already a token's name, don't create an entry either.
+- AC6: Two refused sign-ins for one GitHub account at the same moment leave exactly one entry. A refused sign-in that runs at the same moment as an approval or removal of that account never sets the entry back to waiting. Each refusal's message matches the entry's state as the sign-in's own write left it, so it never says "joined" about an entry an approval had already moved.
 
 The operator:
 
@@ -70,7 +71,7 @@ The operator:
 - AC8: The operator approves an entry by login, from waiting or removed. Approving an approved entry changes nothing and says it's already approved. Approving a login with no entry fails with a message naming the login and creates nothing.
 - AC9: The operator removes an entry by login, from waiting or approved. Removing a removed entry changes nothing and says so. A removed entry can be approved again.
 - AC10: Approving and removing take effect without a restart or a change to any environment variable.
-- AC11: While at least one entry is waiting, an alert in the repo's Grafana alert rules fires to the operator's existing contact point. It resolves once no entry is waiting.
+- AC11: The repo's Grafana alert rules hold a rule whose query is above zero while at least one entry is waiting and zero once none is. AC18 checks that it reaches the operator.
 
 Getting in, and being removed:
 
@@ -79,7 +80,7 @@ Getting in, and being removed:
 - AC14: When the operator approves someone, they learn of it by [NEEDS CLARIFICATION: how they hear back].
   > **Open:** should approval reach the person, and how? (a) No message; they sign in again when they want to. No new code, but they may never come back. (b) The listing shows their public GitHub email when they have one, and the operator writes by hand. Small; people without a public email get nothing. (c) Impression sends an email. Needs an email provider, a sending domain, and a stored address. I'd pick (b) for now.
 - AC15: Approval follows the GitHub account, not the login. An approved person who renames their GitHub login still signs in, and a different account that later takes their old login is waitlisted, not admitted.
-- AC16: Within 10 minutes of removal, every request with any of the removed person's tokens gets 401, as when an account leaves `GITHUB_ALLOWED_ACCOUNTS`. Their memories and sessions stay.
+- AC16: The first access re-check that starts after a removal answers 401 to every request with any of the removed person's tokens, unless they also pass `GITHUB_ALLOWED_ACCOUNTS` (AC5). Re-checks run at most 10 minutes apart per person, as when an account leaves `GITHUB_ALLOWED_ACCOUNTS` today. While GitHub is unreachable, the last answer stands, as today. Their memories and sessions stay.
 
 Where people read about it:
 
@@ -88,7 +89,7 @@ Where people read about it:
 
 ## Setup note
 
-AC1 to AC10 and AC12 to AC16 run in API tests against the test database with the fake GitHub client, using four accounts: one in `GITHUB_ALLOWED_ACCOUNTS`, one refused, one approved with an installation on their own account, and one who can use only the approved account's installation. AC6 runs two refused sign-ins in parallel, and a refused sign-in in parallel with an approval. AC15 renames an approved account in the fake client and gives its old login to a new account id. AC16 moves the fake clock past 10 minutes. AC11 is settled by reading the rule's SQL against the test database with one waiting entry and with none. AC18 runs once after deploy with a second GitHub account that isn't allowed, and can double as the demo checklist's dry run as a stranger.
+AC1 to AC10 and AC12 to AC16 run in API tests against the test database with the fake GitHub client, using four accounts: one in `GITHUB_ALLOWED_ACCOUNTS`, one refused, one approved with an installation on their own account, and one who can use only the approved account's installation. AC6 runs two refused sign-ins in parallel, and a refused sign-in in parallel with an approval. AC15 renames an approved account in the fake client and gives its old login to a new account id. AC16 moves the fake clock past 10 minutes, once for a person approved only through the waitlist and once for one who also passes `GITHUB_ALLOWED_ACCOUNTS`. AC11 runs the rule's SQL against the test database with one waiting entry and with none. AC17's README part is settled by reading the diff. AC18 runs once after deploy with a second GitHub account that isn't allowed, and can double as the demo checklist's dry run as a stranger.
 
 ## Surfaces touched
 
