@@ -77,8 +77,7 @@ Getting in, and being removed:
 
 - AC12: An approved person who can use at least one installation of the app, on any account, signs in in the browser and through the CLI and gets a token, as an allowlisted person does today. They reach the repos of every installation they can use. Approval admits only that person: someone else who can use the approved person's installation is still refused and waitlisted.
 - AC13: An approved person who can use no installation of the app gets the existing message telling them to install the app, with its link, and no token.
-- AC14: When the operator approves someone, they learn of it by [NEEDS CLARIFICATION: how they hear back].
-  > **Open:** should approval reach the person, and how? (a) No message; they sign in again when they want to. No new code, but they may never come back. (b) The listing shows their public GitHub email when they have one, and the operator writes by hand. Small; people without a public email get nothing. (c) Impression sends an email. Needs an email provider, a sending domain, and a stored address. I'd pick (b) for now.
+- AC14: When the operator approves someone, they learn of it by a hand-written message from the operator to their public GitHub email, when they have one.
 - AC15: Approval follows the GitHub account, not the login. An approved person who renames their GitHub login still signs in, and a different account that later takes their old login is waitlisted, not admitted.
 - AC16: The first access re-check that starts after a removal answers 401 to every request with any of the removed person's tokens, unless they also pass `GITHUB_ALLOWED_ACCOUNTS` (AC5). Re-checks run at most 10 minutes apart per person, as when an account leaves `GITHUB_ALLOWED_ACCOUNTS` today. While GitHub is unreachable, the last answer stands, as today. Their memories and sessions stay.
 
