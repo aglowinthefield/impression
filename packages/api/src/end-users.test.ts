@@ -697,13 +697,17 @@ describe("forget", () => {
 });
 
 describe("forget during an extraction", () => {
-  /** Polls until the test database has a lock wait matching `cond`. */
+  /**
+   * Polls until a session on the test database waits on a lock matching `cond`.
+   * Matched by the waiting session's database, since `transactionid` locks carry
+   * none and would otherwise match other test files' waits on the same server.
+   */
   async function untilWaiting(cond: ReturnType<typeof sql>) {
     for (let i = 0; i < 200; i++) {
       const [r] = await t.db.execute<{ n: number }>(sql`
         SELECT count(*)::int AS n FROM pg_locks
-        WHERE NOT granted AND ${cond}
-          AND (database IS NULL OR database = (SELECT oid FROM pg_database WHERE datname = current_database()))`);
+        JOIN pg_stat_activity a USING (pid)
+        WHERE NOT granted AND ${cond} AND a.datname = current_database()`);
       if (r?.n) return;
       await new Promise((resolve) => setTimeout(resolve, 10));
     }

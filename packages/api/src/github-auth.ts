@@ -8,20 +8,34 @@ import type { Db } from "./db/client.js";
 import { apiTokens, users } from "./db/schema.js";
 import type { GithubClient, GithubTokens } from "./github.js";
 import { tokenCipher } from "./token-cipher.js";
+import { join } from "./waitlist.js";
+
+/** Where refused people write. The same address as `packages/web/src/contact.ts`. */
+const CONTACT = "tom@somewhere.garden";
 
 export type SignInResult =
   | { ok: true; token: string; name: string }
   | {
       ok: false;
-      reason: "not_allowed" | "needs_install" | "name_taken";
+      reason: "needs_install" | "name_taken" | "removed";
       login: string;
+    }
+  | {
+      ok: false;
+      /** `waitlisted`: this sign-in added them. `waiting`: they were already on it. */
+      reason: "waitlisted" | "waiting";
+      login: string;
+      since: Date;
+      email: string | null;
     };
 
 /**
  * Turns a GitHub user token into an Impression token, if the person may use this server.
  * They may if at least one account that installed the app, and that they can use it on,
- * is on the allowlist. A browser sign-in replaces the user's previous browser token.
- * CLI tokens are kept, so a second machine doesn't sign the first one out.
+ * is on the allowlist, or if their own waitlist entry is approved and they can use any
+ * installation. Anyone else lands on the waitlist. A browser sign-in replaces the
+ * user's previous browser token. CLI tokens are kept, so a second machine doesn't sign
+ * the first one out.
  */
 export async function signInWithGithub(
   db: Db,
@@ -33,13 +47,14 @@ export async function signInWithGithub(
   const user = await github.getUser(tokens.accessToken);
   const installs = await github.listInstallations(tokens.accessToken);
   const allowed = new Set(cfg.allowedAccounts);
-  if (!installs.some((i) => allowed.has(i.account.toLowerCase()))) {
-    // Allowlisted people who haven't installed the app yet get a way forward.
-    const reason =
-      installs.length === 0 && allowed.has(user.login.toLowerCase())
-        ? "needs_install"
-        : "not_allowed";
-    return { ok: false, reason, login: user.login };
+  const passes = installs.some((i) => allowed.has(i.account.toLowerCase()));
+  // Allowlisted people who haven't installed the app yet get a way forward.
+  if (
+    !passes &&
+    installs.length === 0 &&
+    allowed.has(user.login.toLowerCase())
+  ) {
+    return { ok: false, reason: "needs_install", login: user.login };
   }
   // A token's name is the owner of what it writes. A GitHub login must not land on
   // an owner that a token from `token:create` already uses, or it would see that data.
@@ -55,6 +70,26 @@ export async function signInWithGithub(
     )
     .limit(1);
   if (clash) return { ok: false, reason: "name_taken", login: user.login };
+  if (!passes) {
+    // The answer comes from the upsert's own result, so it matches what this
+    // sign-in left, even when an approval or removal ran at the same moment.
+    const entry = await join(db, {
+      githubId: user.id,
+      login: user.login,
+      email: user.email,
+    });
+    const base = { ok: false as const, login: user.login };
+    if (entry.inserted || entry.state === "waiting") {
+      return {
+        ...base,
+        reason: entry.inserted ? "waitlisted" : "waiting",
+        since: entry.joinedAt,
+        email: user.email,
+      };
+    }
+    if (entry.state === "removed") return { ...base, reason: "removed" };
+    if (installs.length === 0) return { ...base, reason: "needs_install" };
+  }
   const cipher = tokenCipher(cfg.clientSecret);
   const sealed = {
     accessTokenEnc: cipher.seal(tokens.accessToken),
@@ -130,8 +165,24 @@ function refusal(
       message: `The name ${r.login} is already used by an API token on this server. Ask the owner to rename or revoke that token, then sign in again.`,
     };
   }
+  if (r.reason === "waitlisted" || r.reason === "waiting") {
+    const hear = r.email
+      ? `The owner will write to ${r.email}, your public GitHub email, when you're let in.`
+      : "Your GitHub email isn't public, so sign in again later to see whether you're in.";
+    const head =
+      r.reason === "waitlisted"
+        ? `Hi ${r.login}. You've joined the waitlist for this server.`
+        : `Hi ${r.login}. You're on the waitlist for this server, since ${r.since.toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" })}.`;
+    return { message: `${head} ${hear}` };
+  }
+  if (r.reason === "removed") {
+    return {
+      message: `${r.login} doesn't have access to this server. To ask about it, write to ${CONTACT}.`,
+    };
+  }
+  // needs_install without GITHUB_APP_SLUG: there's no link to give.
   return {
-    message: `${r.login} isn't on this server's allowlist. Ask the owner to add your GitHub account or org.`,
+    message: `Hi ${r.login}. Install the Impression GitHub app on your account, then sign in again.`,
   };
 }
 

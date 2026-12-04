@@ -10,6 +10,7 @@ import {
   projects,
   sessions,
   users,
+  waitlist,
 } from "./db/schema.js";
 import { GithubAuthError, type GithubClient } from "./github.js";
 import { renameOwner } from "./owner-rename.js";
@@ -17,6 +18,7 @@ import { RepoAccess } from "./repo-access.js";
 import { createTestDb } from "./test-db.js";
 import { fakeProviders } from "./test-providers.js";
 import { tokenCipher } from "./token-cipher.js";
+import { approve, remove } from "./waitlist.js";
 
 const cfg: GithubConfig = {
   clientId: "cid",
@@ -53,6 +55,7 @@ const world: Record<
 };
 let refreshFails = false;
 let githubCalls = 0;
+let githubDown = false;
 
 const github: GithubClient = {
   authorizeUrl: () => "",
@@ -74,8 +77,12 @@ const github: GithubClient = {
     throw new Error("unused");
   },
   pollDevice: async () => ({ status: "pending" }),
-  getUser: async (t) => world[t] as { id: number; login: string },
+  getUser: async (t) => ({
+    ...(world[t] as { id: number; login: string }),
+    email: null,
+  }),
   listInstallations: async (t) => {
+    if (githubDown) throw new Error("github down");
     githubCalls++;
     return (world[t]?.installs ?? []).map(({ id, account }) => ({
       id,
@@ -416,6 +423,91 @@ describe("RepoAccess cache", () => {
     (stale as unknown as { github: GithubClient }).github = broken;
     now += 5000;
     expect((await stale.reposFor(id)).has("github.com/kim/own")).toBe(true);
+  });
+});
+
+describe("waitlist approval and the re-check (AC12, AC16)", () => {
+  world["tok-ann"] = {
+    id: 50,
+    login: "ann",
+    installs: [
+      { id: 50, account: "ann", repos: ["ann/one"] },
+      { id: 51, account: "other-org", repos: ["other-org/two"] },
+    ],
+  };
+  world["tok-kai"] = {
+    id: 51,
+    login: "kai",
+    installs: [{ id: 10, account: "acme", repos: ["acme/app"] }],
+  };
+  let now = Date.now();
+  let clocked: ReturnType<typeof createApp>;
+  beforeAll(() => {
+    // The default 10-minute re-check, on a clock the test moves.
+    clocked = createApp(t.db, fakeProviders(), {
+      github: cfg,
+      githubClient: github,
+      repoAccess: new RepoAccess(t.db, github, cfg, { now: () => now }),
+    });
+  });
+  const signInClocked = async (code: string) => {
+    const res = await clocked.request(
+      `/auth/github/callback?code=${code}&state=s`,
+      { headers: { cookie: "imp_oauth_state=s" } },
+    );
+    return decodeURIComponent(
+      (res.headers.get("location") ?? "").split("#token=")[1] ?? "",
+    );
+  };
+  const req = (tok: string, method: string, path: string, body?: unknown) =>
+    clocked.request(`/api${path}`, {
+      method,
+      headers: {
+        authorization: `Bearer ${tok}`,
+        "content-type": "application/json",
+      },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+  const tenMinutes = 10 * 60_000 + 1;
+
+  test("an approved person reaches every installation's repos until removed", async () => {
+    expect(await signInClocked("tok-ann")).toBe("");
+    await approve(t.db, "ann");
+    const ann = await signInClocked("tok-ann");
+    expect(ann).toMatch(/^imp_/);
+    for (const key of ["github.com/ann/one", "github.com/other-org/two"]) {
+      const res = await req(ann, "POST", "/memories", {
+        scope: "project",
+        project: { key },
+        content: `ann's note in ${key}`,
+      });
+      expect(res.status).toBe(201);
+    }
+    await remove(t.db, "ann");
+    // The cached answer stands until the next re-check.
+    expect((await req(ann, "GET", "/memories")).status).toBe(200);
+    now += tenMinutes;
+    // GitHub is down at the re-check, so the last answer stands.
+    githubDown = true;
+    expect((await req(ann, "GET", "/memories")).status).toBe(200);
+    githubDown = false;
+    expect((await req(ann, "GET", "/memories")).status).toBe(401);
+    const kept = await t.db
+      .select()
+      .from(memories)
+      .where(eq(memories.owner, "ann"));
+    expect(kept).toHaveLength(2);
+  });
+
+  test("a removed person who is also allowlisted keeps access", async () => {
+    const kai = await signInClocked("tok-kai");
+    expect(kai).toMatch(/^imp_/);
+    await t.db
+      .insert(waitlist)
+      .values({ githubId: 51, login: "kai", state: "approved" });
+    await remove(t.db, "kai");
+    now += tenMinutes;
+    expect((await req(kai, "GET", "/memories")).status).toBe(200);
   });
 });
 

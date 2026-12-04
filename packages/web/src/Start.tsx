@@ -90,8 +90,10 @@ export function Start({ signedIn }: { signedIn: boolean }) {
         <ol className="steps-list">
           <Step n={1} title="Sign in with GitHub">
             <p>
-              Your GitHub account needs to be on this server's allowlist. If
-              sign-in says it isn't, ask the person who invited you.
+              If your GitHub account isn't allowed on this server yet, signing
+              in puts you on the waitlist. The owner lets people in by hand and
+              writes to your public GitHub email when you're in; without one,
+              sign in again later to check.
             </p>
           </Step>
           <Step n={2} title="Install the Impression GitHub app" id="repos">

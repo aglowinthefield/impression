@@ -12,7 +12,7 @@ To use the hosted server at impression.quest, run:
 npx @aglowinthefield/impression setup
 ```
 
-It signs you in with GitHub, asks which of the agents it found should use Impression, and installs the plugin into each. It then offers to install the `impression` command (`npm i -g @aglowinthefield/impression`) for `impression status`, the review commands and `impression update`. Your agents don't need it. If you skip it or the install fails, run that command yourself; if you switch Node versions with a manager like fnm or nvm, install it again under each version. Your GitHub account must be on the server's allowlist, and the Impression GitHub app must be installed on the repos you work in.
+It signs you in with GitHub, asks which of the agents it found should use Impression, and installs the plugin into each. It then offers to install the `impression` command (`npm i -g @aglowinthefield/impression`) for `impression status`, the review commands and `impression update`. Your agents don't need it. If you skip it or the install fails, run that command yourself; if you switch Node versions with a manager like fnm or nvm, install it again under each version. If your GitHub account isn't allowed on the server yet, sign-in puts you on its waitlist (see [Waitlist](#waitlist)). The Impression GitHub app must be installed on the repos you work in.
 
 To run your own server:
 
@@ -321,10 +321,30 @@ Optional. Without it, sign-in is by API token only. Create a GitHub App (not an 
 | ------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` | From the app. Set both or neither.                                                                                                                        |
 | `GITHUB_ALLOWED_ACCOUNTS`                  | Comma-separated GitHub users and orgs. Someone may sign in if the app is installed on one of these accounts and they can use that installation. Required. |
-| `GITHUB_APP_SLUG`                          | Lets allowlisted people who haven't installed the app see an install link.                                                                                |
+| `GITHUB_APP_SLUG`                          | Lets allowlisted and approved people who haven't installed the app see an install link.                                                                   |
 | `PUBLIC_URL`                               | Public origin, used for the callback. Defaults to the request's origin, which is wrong behind some proxies.                                               |
 
-The web login page then shows "Sign in with GitHub", and `impression login --github --url https://<host>` signs in from the terminal and opens GitHub's device page. Both mint an `imp_` token named after the GitHub login. A browser sign-in replaces that person's previous browser token. CLI tokens stay, so a second machine doesn't sign out the first. ### Who sees what
+The web login page then shows "Sign in with GitHub", and `impression login --github --url https://<host>` signs in from the terminal and opens GitHub's device page. Both mint an `imp_` token named after the GitHub login. A browser sign-in replaces that person's previous browser token. CLI tokens stay, so a second machine doesn't sign out the first.
+
+### Waitlist
+
+A GitHub sign-in that `GITHUB_ALLOWED_ACCOUNTS` refuses puts that person on the waitlist, keyed on their GitHub account id, and mints nothing. The page or CLI tells them they joined. Signing in again shows the date they joined. The entry keeps their current login and their public GitHub email, if they have one. Impression sends no email, so you write to them yourself.
+
+On Fly, run each command through `fly ssh console -C "..."`:
+
+```sh
+pnpm --filter @impression/api waitlist list             # waiting first, oldest first
+pnpm --filter @impression/api waitlist approve <login>  # prints their public email
+pnpm --filter @impression/api waitlist remove <login>
+```
+
+An approved person signs in like an allowlisted one, as long as the app is installed on at least one account they can use. They reach the repos of every installation they can use. Approval covers that person only, not others who share their installation. It follows the account, so a rename keeps it and a stranger who takes the old login doesn't get it.
+
+Removing someone signs them out at their next access check, within 10 minutes, unless `GITHUB_ALLOWED_ACCOUNTS` also lets them in. Their memories and sessions stay. A removed person who signs in is told they don't have access, and you can approve them again later. Approving and removing take effect without a restart.
+
+The Grafana alert `waitlist-waiting` in `ops/grafana/alerts.json` fires while anyone is waiting and clears once nobody is.
+
+### Who sees what
 
 - **Projects.** A signed-in person sees only projects for repos they can reach through their installations of the app (any installation, not just the allowlisted one). A `path:` project belongs to whoever first used it. Asking for a project you can't reach gives 404. GitHub is asked at most every 10 minutes per person, so losing repo access takes up to 10 minutes to show. If GitHub is down, the last answer is used. If their GitHub session is gone, requests get 401 and they sign in again.
 - **Memories.** Every memory is private to its author. The author can share a `project` memory with the team (web: "Share with team", or `PATCH /api/memories/:id {"scope":"team"}`), and then everyone who can see that project reads it. Only the author can edit, delete, share or unshare it. Sessions stay private to whoever ran them.

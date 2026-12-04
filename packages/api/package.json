@@ -21,7 +21,8 @@
     "db:dream": "tsx src/dream-cli.ts",
     "db:accept-backlog": "tsx src/accept-backlog-cli.ts",
     "token:create": "tsx src/token-cli.ts",
-    "owner:rename": "tsx src/owner-rename-cli.ts"
+    "owner:rename": "tsx src/owner-rename-cli.ts",
+    "waitlist": "tsx src/waitlist-cli.ts"
   },
   "dependencies": {
     "@hono/node-server": "^1",
