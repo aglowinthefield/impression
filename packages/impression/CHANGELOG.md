@@ -2,6 +2,22 @@
 
 What changed in each release of `@aglowinthefield/impression`, for people who use it. pi shows the new entries once, at the first session after an update.
 
+## 0.13.0
+
+### Minor Changes
+
+- Agents can flag a memory the code or you contradict, with the new `flag` tool. A flagged memory stays out of session start and per-prompt memories, and ranks lower in search with the reason as a warning, until you clear it with `impression keep`.
+- The staleness check no longer clears a flag when it keeps a memory.
+- Your agent now tells you, one line each, when Impression saves, updates or retires one of your memories in the repo you're working in. Turn it off with `"showChanges": false` in your config or `IMPRESSION_SHOW_CHANGES=0`.
+- An admin token can keep separate memories for each of an agent's users: send `X-Impression-End-User: <id>` with each request, file them under an `agent:<name>` project, and forget a user with `DELETE /api/end-user`.
+- Signing in with GitHub to a server that doesn't allow your account yet puts you on its waitlist, and the server's owner can let you in without a restart. The sign-in page and `impression setup` say whether you just joined, how long you've waited, or that you don't have access.
+- Webhooks: add an HTTPS URL under Settings, pick which changes it hears about (saved, updated, retired, superseded, deleted) and optionally one project, and Impression POSTs each change to your memories there, signed with the webhook's secret, so a chat or a notes vault can follow along without polling.
+
+### Patch Changes
+
+- In pi, `/impression` run before your first prompt now lists the memories waiting to go in with it, instead of saying there are none while the footer counts them.
+- Grafana service account and Cloud tokens, and other tokens shaped like a short prefix and a long random tail (npm, Hugging Face, GitLab, DigitalOcean and similar), are now scrubbed from memories and session transcripts before they're stored.
+
 ## 0.12.0
 
 ### Minor Changes
