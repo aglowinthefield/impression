@@ -4,8 +4,9 @@ import type { Db } from "./db/client.js";
 import { users } from "./db/schema.js";
 import { GithubAuthError, type GithubClient } from "./github.js";
 import { tokenCipher } from "./token-cipher.js";
+import { isApproved } from "./waitlist.js";
 
-/** The person's GitHub session is gone or they left the allowlist. They have to sign in again. */
+/** The person's GitHub session is gone, or neither the allowlist nor the waitlist lets them in. They have to sign in again. */
 export class ReauthRequired extends Error {}
 
 /** Project keys for a GitHub repo, lowercased because GitHub names are case-insensitive. */
@@ -93,8 +94,11 @@ export class RepoAccess {
     try {
       const installs = await this.github.listInstallations(access);
       const allowed = new Set(this.cfg.allowedAccounts);
-      if (!installs.some((i) => allowed.has(i.account.toLowerCase()))) {
-        throw new ReauthRequired("no longer on the allowlist");
+      if (
+        !installs.some((i) => allowed.has(i.account.toLowerCase())) &&
+        !(await isApproved(this.db, u.githubId))
+      ) {
+        throw new ReauthRequired("no longer allowed");
       }
       const repos = new Set<string>();
       for (const i of installs) {

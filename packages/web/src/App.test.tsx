@@ -204,5 +204,7 @@ test("serves the Get started page at /start, signed in or not", async () => {
     ),
   ).toBe("https://github.com/apps/x/installations/new");
   expect(screen.getByText("Sign in").getAttribute("href")).toBe("/");
+  expect(screen.getByText(/signing in puts you on the waitlist/)).toBeTruthy();
+  expect(screen.queryByText(/ask the person who invited you/)).toBeNull();
   history.replaceState(null, "", "/");
 });

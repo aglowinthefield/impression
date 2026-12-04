@@ -53,9 +53,11 @@ test("shows the code, polls until approved and returns the token", async () => {
 
 test("surfaces the server's refusal", async () => {
   const h = harness([
-    reply(403, { error: "sam isn't on this server's allowlist." }),
+    reply(403, {
+      error: "Hi sam. You've joined the waitlist for this server.",
+    }),
   ]);
-  await expect(h.run()).rejects.toThrow("allowlist");
+  await expect(h.run()).rejects.toThrow("joined the waitlist");
 });
 
 test("explains a server without GitHub sign-in", async () => {

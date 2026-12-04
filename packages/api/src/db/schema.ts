@@ -3,6 +3,7 @@ import {
   type AnyPgColumn,
   bigint,
   boolean,
+  check,
   customType,
   doublePrecision,
   index,
@@ -276,6 +277,36 @@ export const users = pgTable("users", {
   createdAt: timestamp({ withTimezone: true }).notNull().defaultNow(),
   lastLoginAt: timestamp({ withTimezone: true }).notNull().defaultNow(),
 });
+
+/**
+ * Someone refused at GitHub sign-in, keyed on their GitHub account so a rename keeps
+ * the entry. `approved` lets that person in beside `GITHUB_ALLOWED_ACCOUNTS`. Holds no
+ * token of any kind. Transitions live in `waitlist.ts`.
+ */
+export const waitlist = pgTable(
+  "waitlist",
+  {
+    githubId: bigint({ mode: "number" }).primaryKey(),
+    /** Their login at their latest sign-in. */
+    login: text().notNull(),
+    /** waiting, approved or removed. */
+    state: text().notNull().default("waiting"),
+    /** Their public GitHub email at their latest sign-in, null when hidden. */
+    email: text(),
+    joinedAt: timestamp({ withTimezone: true }).notNull().defaultNow(),
+    /** The last approve or remove. */
+    decidedAt: timestamp({ withTimezone: true }),
+  },
+  (t) => [
+    check(
+      "waitlist_state_check",
+      sql`${t.state} in ('waiting', 'approved', 'removed')`,
+    ),
+    index("waitlist_waiting")
+      .on(t.joinedAt)
+      .where(sql`${t.state} = 'waiting'`),
+  ],
+);
 
 /** API tokens. Only the SHA-256 hash is stored, so a token is shown once at creation. */
 export const apiTokens = pgTable("api_tokens", {

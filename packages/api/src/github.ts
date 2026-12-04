@@ -3,6 +3,8 @@ import type { GithubConfig } from "./config.js";
 export interface GithubUser {
   id: number;
   login: string;
+  /** Their public profile email, null when they hide it. */
+  email: string | null;
 }
 
 export interface DeviceStart {
@@ -153,7 +155,11 @@ export function createGithubClient(
     },
     async getUser(accessToken) {
       const r = await get("/user", accessToken);
-      return { id: Number(r.id), login: String(r.login) };
+      return {
+        id: Number(r.id),
+        login: String(r.login),
+        email: typeof r.email === "string" && r.email ? r.email : null,
+      };
     },
     async listInstallations(accessToken) {
       const r = await get("/user/installations?per_page=100", accessToken);

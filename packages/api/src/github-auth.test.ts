@@ -1,11 +1,13 @@
-import { and, eq, isNull } from "drizzle-orm";
+import { and, eq, isNull, sql } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { createApp } from "./app.js";
 import { type GithubConfig, loadConfig } from "./config.js";
-import { apiTokens, users } from "./db/schema.js";
+import { createToken } from "./auth.js";
+import { apiTokens, users, waitlist } from "./db/schema.js";
 import type { DevicePoll, GithubClient } from "./github.js";
 import { createTestDb } from "./test-db.js";
 import { fakeProviders } from "./test-providers.js";
+import { approve, remove } from "./waitlist.js";
 
 const cfg: GithubConfig = {
   clientId: "cid",
@@ -18,12 +20,30 @@ const cfg: GithubConfig = {
 /** Access tokens map to a GitHub user and the accounts that installed the app for them. */
 const people: Record<
   string,
-  { id: number; login: string; installs: string[] }
+  { id: number; login: string; email?: string | null; installs: string[] }
 > = {
   "tok-sam": { id: 1, login: "sam", installs: ["Acme"] },
   "tok-solo": { id: 2, login: "solo", installs: ["solo"] },
   "tok-new": { id: 3, login: "solo", installs: [] },
-  "tok-out": { id: 4, login: "mallory", installs: ["mallory"] },
+  "tok-out": {
+    id: 4,
+    login: "mallory",
+    email: "mallory@example.com",
+    installs: ["mallory"],
+  },
+  // Approved through the waitlist, with the app on her own account.
+  "tok-ann": {
+    id: 5,
+    login: "ann",
+    email: "ann@example.com",
+    installs: ["ann"],
+  },
+  // Can use only Ann's installation.
+  "tok-bob": { id: 6, login: "bob", installs: ["ann"] },
+  // Approved, with no installation anywhere.
+  "tok-cy": { id: 7, login: "cy", installs: [] },
+  // Not allowed, and their login is a token:create name.
+  "tok-ops": { id: 8, login: "Ops", installs: [] },
 };
 
 const tokens = (accessToken: string) => ({
@@ -51,7 +71,10 @@ const github: GithubClient = {
     expiresIn: 900,
   }),
   pollDevice: async () => devicePoll,
-  getUser: async (t) => people[t] as { id: number; login: string },
+  getUser: async (t) => {
+    const p = people[t] as { id: number; login: string; email?: string | null };
+    return { id: p.id, login: p.login, email: p.email ?? null };
+  },
   listInstallations: async (t) =>
     (people[t]?.installs ?? []).map((account, id) => ({ id, account })),
   listInstallationRepos: async () => [],
@@ -131,7 +154,7 @@ describe("browser flow", () => {
   test("refuses someone whose installs aren't on the allowlist", async () => {
     const res = await callback("tok-out");
     expect(res.status).toBe(403);
-    expect(await res.text()).toContain("allowlist");
+    expect(await res.text()).toContain("waitlist");
     expect(
       await t.db.select().from(users).where(eq(users.githubId, 4)),
     ).toHaveLength(0);
@@ -218,6 +241,168 @@ describe("device flow", () => {
       body: "{}",
     });
     expect(res.status).toBe(400);
+  });
+});
+
+describe("waitlist", () => {
+  const entry = (githubId: number) =>
+    t.db.select().from(waitlist).where(eq(waitlist.githubId, githubId));
+  const deviceAs = async (tok: string) => {
+    devicePoll = { status: "ok", tokens: tokens(tok) };
+    const res = await app.request("/auth/github/device/poll", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ deviceCode: "dev1" }),
+    });
+    return { status: res.status, body: (await res.json()) as never };
+  };
+  const whoami = async (tok: string) =>
+    (await (
+      await app.request("/api/whoami", {
+        headers: { authorization: `Bearer ${tok}` },
+      })
+    ).json()) as { name: string };
+  /** A refused sign-in leaves no users row and no token. */
+  const noAccount = async (githubId: number, login: string) => {
+    expect(
+      await t.db.select().from(users).where(eq(users.githubId, githubId)),
+    ).toEqual([]);
+    expect(
+      await t.db
+        .select()
+        .from(apiTokens)
+        .where(sql`lower(${apiTokens.name}) = ${login.toLowerCase()}`),
+    ).toEqual([]);
+  };
+  const install = "https://github.com/apps/impression-app/installations/new";
+
+  test("a refused browser sign-in joins and says they'll hear by email (AC1, AC4)", async () => {
+    people["tok-jo"] = {
+      id: 20,
+      login: "jo",
+      email: "jo@example.com",
+      installs: [],
+    };
+    const res = await callback("tok-jo");
+    expect(res.status).toBe(403);
+    const text = await res.text();
+    expect(text).toContain("You&#39;ve joined the waitlist");
+    expect(text).toContain("jo@example.com");
+    const [row, ...more] = await entry(20);
+    expect(more).toEqual([]);
+    expect(row).toMatchObject({ login: "jo", state: "waiting" });
+    expect(row?.joinedAt).toBeInstanceOf(Date);
+    expect(row?.decidedAt).toBeNull();
+    await noAccount(20, "jo");
+  });
+
+  test("a refused device sign-in joins and, with no public email, says to sign in again (AC1)", async () => {
+    people["tok-kit"] = { id: 21, login: "kit", installs: ["kit"] };
+    const res = await deviceAs("tok-kit");
+    expect(res.status).toBe(403);
+    const { error } = res.body as { error: string };
+    expect(error).toContain("You've joined the waitlist");
+    expect(error).toContain("sign in again later");
+    expect(await entry(21)).toMatchObject([{ state: "waiting", email: null }]);
+    await noAccount(21, "kit");
+  });
+
+  test("signing in again keeps one entry, takes the new login and gives the join date (AC2)", async () => {
+    const before = (await entry(20))[0] as typeof waitlist.$inferSelect;
+    (people["tok-jo"] as { login: string }).login = "jo2";
+    const res = await callback("tok-jo");
+    expect(res.status).toBe(403);
+    const date = before.joinedAt.toLocaleDateString("en-GB", {
+      day: "numeric",
+      month: "long",
+      year: "numeric",
+      timeZone: "UTC",
+    });
+    expect(await res.text()).toContain(
+      `You&#39;re on the waitlist for this server, since ${date}.`,
+    );
+    expect(await entry(20)).toEqual([{ ...before, login: "jo2" }]);
+    await noAccount(20, "jo2");
+  });
+
+  test("a removed person is refused with the contact address and stays removed (AC3, AC4)", async () => {
+    await remove(t.db, "jo2");
+    (people["tok-jo"] as { login: string }).login = "jo3";
+    const res = await deviceAs("tok-jo");
+    expect(res.status).toBe(403);
+    const { error } = res.body as { error: string };
+    expect(error).toContain("jo3 doesn't have access to this server");
+    expect(error).toContain("tom@somewhere.garden");
+    const page = await callback("tok-jo");
+    expect(await page.text()).toContain("doesn&#39;t have access");
+    expect(await entry(20)).toMatchObject([{ state: "removed", login: "jo3" }]);
+    await noAccount(20, "jo3");
+  });
+
+  test("allowlisted people sign in whatever their entry says, and the earlier refusals add no entry (AC5)", async () => {
+    await t.db
+      .insert(waitlist)
+      .values({ githubId: 1, login: "sam", state: "removed" });
+    expect((await callback("tok-sam")).status).toBe(302);
+    expect((await deviceAs("tok-sam")).status).toBe(200);
+    expect((await callback("tok-solo")).status).toBe(302);
+    expect(await entry(2)).toEqual([]);
+    const res = await callback("tok-new");
+    expect(await res.text()).toContain(install);
+    expect(await entry(3)).toEqual([]);
+    await createToken(t.db, "ops");
+    const clash = await callback("tok-ops");
+    expect(clash.status).toBe(403);
+    expect(await clash.text()).toContain("already used by an API token");
+    expect(await entry(8)).toEqual([]);
+  });
+
+  test("an approved person with an installation signs in, and approval admits only them (AC12)", async () => {
+    expect((await callback("tok-ann")).status).toBe(403);
+    expect((await approve(t.db, "ann")).changed).toBe(true);
+    const res = await callback("tok-ann");
+    expect(res.status).toBe(302);
+    expect(await whoami(tokenFrom(res))).toMatchObject({ name: "ann" });
+    const cli = await deviceAs("tok-ann");
+    expect(cli.status).toBe(200);
+    expect(await whoami((cli.body as { token: string }).token)).toMatchObject({
+      name: "ann",
+    });
+    // Bob can use Ann's installation, but approval is Ann's, not her account's.
+    const bob = await callback("tok-bob");
+    expect(bob.status).toBe(403);
+    expect(await bob.text()).toContain("joined the waitlist");
+    expect(await entry(6)).toMatchObject([{ state: "waiting" }]);
+    await noAccount(6, "bob");
+  });
+
+  test("an approved person with no installation gets the install link and no token (AC13)", async () => {
+    await callback("tok-cy");
+    await approve(t.db, "cy");
+    const res = await callback("tok-cy");
+    expect(res.status).toBe(403);
+    expect(await res.text()).toContain(install);
+    const cli = await deviceAs("tok-cy");
+    expect(cli.status).toBe(403);
+    expect((cli.body as { error: string }).error).toContain(install);
+    await noAccount(7, "cy");
+  });
+
+  test("approval follows the GitHub account through a rename, not the login (AC15)", async () => {
+    (people["tok-ann"] as { login: string }).login = "ann-renamed";
+    const res = await callback("tok-ann");
+    expect(res.status).toBe(302);
+    expect(await whoami(tokenFrom(res))).toMatchObject({
+      name: "ann-renamed",
+    });
+    expect(await entry(5)).toMatchObject([
+      { state: "approved", login: "ann-renamed" },
+    ]);
+    people["tok-new-ann"] = { id: 9, login: "ann", installs: ["ann"] };
+    const taker = await callback("tok-new-ann");
+    expect(taker.status).toBe(403);
+    expect(await taker.text()).toContain("joined the waitlist");
+    expect(await entry(9)).toMatchObject([{ state: "waiting" }]);
   });
 });
 
