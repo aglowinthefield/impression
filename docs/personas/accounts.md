@@ -1,7 +1,7 @@
 ---
 domain: accounts
 owner: aglowinthefield
-status: draft
+status: confirmed
 ---
 
 ## Scope

@@ -1,6 +1,6 @@
 ---
 domain: accounts
-status: draft
+status: approved
 issues:
   - https://github.com/aglowinthefield/impression/issues/177
 surfaces:
@@ -58,7 +58,7 @@ stateDiagram-v2
 
 Joining:
 
-- AC1: A GitHub sign-in, in the browser or through the CLI's device flow, by someone who can't use an installation on an account in `GITHUB_ALLOWED_ACCOUNTS` and has no waitlist entry, adds one entry in the waiting state. The entry holds their GitHub account id, their login and the time they joined. The browser page and the CLI error both say they joined the waitlist and how they'll hear back (AC14).
+- AC1: A GitHub sign-in, in the browser or through the CLI's device flow, by someone who can't use an installation on an account in `GITHUB_ALLOWED_ACCOUNTS` and has no waitlist entry, adds one entry in the waiting state. The entry holds their GitHub account id, their login and the time they joined. The browser page and the CLI error both say they joined the waitlist and how they'll hear back (AC14): by email if their GitHub email is public, and otherwise by signing in again later.
 - AC2: A sign-in by someone already waiting changes nothing about the entry except its login, which becomes their current one. The refusal says they're on the waitlist and gives the date they joined.
 - AC3: A sign-in by someone whose entry is removed is refused with a message that they don't have access and the contact address. The entry stays removed, and its login becomes their current one.
 - AC4: A waitlist entry never holds a GitHub token. A refused sign-in mints no Impression token and creates or updates no `users` row.
@@ -67,7 +67,7 @@ Joining:
 
 The operator:
 
-- AC7: The operator lists the waitlist: each entry's login, GitHub profile link, state, join time and the time of the last approve or remove. Waiting entries come first, oldest first.
+- AC7: The operator lists the waitlist: each entry's login, GitHub profile link, public GitHub email (or none), state, join time and the time of the last approve or remove. Waiting entries come first, oldest first.
 - AC8: The operator approves an entry by login, from waiting or removed. Approving an approved entry changes nothing and says it's already approved. Approving a login with no entry fails with a message naming the login and creates nothing.
 - AC9: The operator removes an entry by login, from waiting or approved. Removing a removed entry changes nothing and says so. A removed entry can be approved again.
 - AC10: Approving and removing take effect without a restart or a change to any environment variable.
@@ -77,7 +77,7 @@ Getting in, and being removed:
 
 - AC12: An approved person who can use at least one installation of the app, on any account, signs in in the browser and through the CLI and gets a token, as an allowlisted person does today. They reach the repos of every installation they can use. Approval admits only that person: someone else who can use the approved person's installation is still refused and waitlisted.
 - AC13: An approved person who can use no installation of the app gets the existing message telling them to install the app, with its link, and no token.
-- AC14: When the operator approves someone, they learn of it by a hand-written message from the operator to their public GitHub email, when they have one.
+- AC14: When the operator approves someone, they learn of it by a hand-written message from the operator to their public GitHub email, when they have one. The entry keeps the public email GitHub returned at the person's latest sign-in, empty when they hide it, and approving prints that email so the operator can write. Impression sends no email itself.
 - AC15: Approval follows the GitHub account, not the login. An approved person who renames their GitHub login still signs in, and a different account that later takes their old login is waitlisted, not admitted.
 - AC16: The first access re-check that starts after a removal answers 401 to every request with any of the removed person's tokens, unless they also pass `GITHUB_ALLOWED_ACCOUNTS` (AC5). Re-checks run at most 10 minutes apart per person, as when an account leaves `GITHUB_ALLOWED_ACCOUNTS` today. While GitHub is unreachable, the last answer stands, as today. Their memories and sessions stay.
 
@@ -95,7 +95,7 @@ AC1 to AC10 and AC12 to AC16 run in API tests against the test database with the
 - API: sign-in, the allowlist re-check, and a new waitlist table.
 - CLI: none beyond the server's message, which `impression setup` and `impression login --github` already print.
 - Web: the Get started page's copy. The refusal page is served by the API.
-- Operator: a command on the server, run through `fly ssh console` like `token:create`
+- Operator: a command on the server, run through `fly ssh console` like `token:create`.
 - Ops: one Grafana alert rule.
 - README.
 
