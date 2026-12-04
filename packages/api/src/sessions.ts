@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { canonicalProjectKey, pieceHash } from "@impression/shared";
+import { canonicalProjectKey, isAgentKey, pieceHash } from "@impression/shared";
 import { and, desc, eq, gt, sql } from "drizzle-orm";
 import { type Context, Hono } from "hono";
 import { z } from "zod";
@@ -9,8 +9,9 @@ import {
   BACKFILL_OPERATION,
   ClaimLost,
   admitPiece,
+  budgetFor,
   releasePiece,
-  extractionCounts,
+  extractionResult,
   writeUnderClaim,
 } from "./backfill.js";
 import type { Db } from "./db/client.js";
@@ -95,22 +96,26 @@ export function sessionRoutes(
     if (!parsed.success)
       return c.json({ error: z.prettifyError(parsed.error) }, 400);
     const b = parsed.data;
-    // A hook upload is extracted outside the claim and the lock a backfill
-    // piece writes under, so a forget could miss what it writes.
-    if (c.get("endUser") && b.source !== "backfill")
-      return c.json(
-        {
-          error:
-            'an end user\'s conversation is uploaded with source "backfill"',
-        },
-        400,
-      );
 
     // Scrub before storing, so raw secrets never reach the database or the extractor.
     const clean = scrub(b.transcript);
     // A session makes no project: that waits for the first memory to land in it.
     if (!canReach(c.get("access"), b.project.key))
       return c.json({ error: "project not found" }, 404);
+    // A hook upload is extracted again on every request, outside the claim, the
+    // spend cap and the lock a forget takes, so a conversation is always a
+    // backfill piece.
+    if (
+      (c.get("endUser") || isAgentKey(b.project.key)) &&
+      b.source !== "backfill"
+    )
+      return c.json(
+        {
+          error:
+            'a conversation with an end user, or in an agent: project, is uploaded with source "backfill"',
+        },
+        400,
+      );
     const projectKey = b.project.key;
     const owner = c.get("principal");
     if (b.source === "backfill") {
@@ -301,13 +306,14 @@ export function sessionRoutes(
     input: Parameters<typeof extractProposals>[2],
   ) {
     const earlier = async () => ({
-      ...(await extractionCounts(db, s.id)),
+      ...(await extractionResult(db, s.id)),
       costUsd: 0,
       alreadyExtracted: true,
     });
     if (s.extractedAt) return c.json(await earlier());
     const access = c.get("access");
-    const budget = Math.round(opts.backfillBudgetUsd * 1e6);
+    const budgetUsd = budgetFor(c.get("endUser"), opts.backfillBudgetUsd);
+    const budget = Math.round(budgetUsd * 1e6);
     const admitted = await admitPiece(
       db,
       providers.backfillLlm,
@@ -320,7 +326,7 @@ export function sessionRoutes(
         {
           error: "backfill budget used up",
           spentUsd: admitted.spentMicros / 1e6,
-          budgetUsd: opts.backfillBudgetUsd,
+          budgetUsd,
         },
         402,
       );
@@ -373,7 +379,7 @@ export function sessionRoutes(
     await Promise.all(inserts);
     const cost = tally.reduce((sum, u) => sum + (costMicros(u) ?? 0), 0);
     return c.json({
-      ...(await extractionCounts(db, s.id)),
+      ...(await extractionResult(db, s.id)),
       costUsd: cost / 1e6,
     });
   }

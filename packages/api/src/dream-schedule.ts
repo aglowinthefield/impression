@@ -87,7 +87,8 @@ export interface DueDream {
 /**
  * People and projects whose concepts are due: `every` of the memories a run
  * would read changed since their last successful run, or a day passed and at
- * least one changed. Retiring a memory counts as a change.
+ * least one changed. Retiring a memory counts as a change. An agent's project
+ * never dreams: concepts per end user would cost a model call per person.
  */
 export async function dueDreams(
   db: Db,
@@ -100,8 +101,10 @@ export async function dueDreams(
     last_ok: string | Date | null;
   }>(sql`
     with people as (
-      select distinct project_id, owner from memories
-      where project_id is not null and scope in ('project', 'team')
+      select distinct m.project_id, m.owner from memories m
+      join projects pr on pr.id = m.project_id
+      where m.scope in ('project', 'team')
+        and not starts_with(pr.key, 'agent:')
     ),
     runs as (
       select project_id, owner,

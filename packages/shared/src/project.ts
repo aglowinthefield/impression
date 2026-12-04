@@ -11,6 +11,11 @@ export interface ProjectIdentity {
   pathPrefix: string | null;
 }
 
+/** Whether a project key names an agent (`agent:rabbit`), whose sessions are conversations with its end users. */
+export function isAgentKey(key: string): boolean {
+  return key.startsWith("agent:");
+}
+
 /**
  * A project's display name from its key: the last part of the remote path or
  * folder, or the whole folder when that part is empty (`path:/` is `/`). The CLI
@@ -18,7 +23,7 @@ export interface ProjectIdentity {
  * so both give one key one name. An agent's key, `agent:rabbit`, names it `rabbit`.
  */
 export function projectNameFromKey(key: string): string {
-  if (key.startsWith("agent:")) return key.slice("agent:".length) || key;
+  if (isAgentKey(key)) return key.slice("agent:".length) || key;
   const dir = key.startsWith("path:") ? key.slice("path:".length) : key;
   return dir.split("/").pop() || dir;
 }

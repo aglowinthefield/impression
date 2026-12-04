@@ -289,7 +289,19 @@ describe("backfill extraction", () => {
     const r = await extract("fay", body.id);
     expect(r).toEqual({
       status: 200,
-      body: { saved: 1, updated: 0, costUsd: 0.03 },
+      body: {
+        saved: 1,
+        updated: 0,
+        costUsd: 0.03,
+        memories: [
+          {
+            id: expect.any(String),
+            content: "Fact 2 zz2",
+            confidence: 0.9,
+            replaces: null,
+          },
+        ],
+      },
     });
     expect(model.prompts.length).toBe(calls + 1);
     const prompt = model.prompts.at(-1) as string;
@@ -316,10 +328,10 @@ describe("backfill extraction", () => {
       .where(eq(memories.sessionId, body.id));
     expect(m).toMatchObject({ owner: "fay", status: "active" });
 
-    // Extracted already: the earlier counts, no model call, no cost.
+    // Extracted already: the earlier counts and memories, no model call, no cost.
     expect(await extract("fay", body.id)).toEqual({
       status: 200,
-      body: { saved: 1, updated: 0, costUsd: 0, alreadyExtracted: true },
+      body: { ...r.body, costUsd: 0, alreadyExtracted: true },
     });
     expect(model.prompts.length).toBe(calls + 1);
   });
