@@ -95,8 +95,7 @@ AC1 to AC10 and AC12 to AC16 run in API tests against the test database with the
 - API: sign-in, the allowlist re-check, and a new waitlist table.
 - CLI: none beyond the server's message, which `impression setup` and `impression login --github` already print.
 - Web: the Get started page's copy. The refusal page is served by the API.
-- Operator: [NEEDS CLARIFICATION: where the operator approves]
-  > **Open:** where does the operator list, approve and remove? (a) A command on the server, run through `fly ssh console` like `token:create`. Least code: no new route and no new screen. (b) A Waitlist view in the dashboard for admin tokens. One click per approval, but you'd have to sign in with an API token, since a GitHub sign-in isn't admin. I'd pick (a).
+- Operator: a command on the server, run through `fly ssh console` like `token:create`
 - Ops: one Grafana alert rule.
 - README.
 
