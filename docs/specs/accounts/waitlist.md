@@ -33,14 +33,16 @@ What a person sees when they sign in, in the browser or through the CLI:
 ```mermaid
 flowchart TD
   A[Sign in with GitHub] --> B{Can use an installation on an account in GITHUB_ALLOWED_ACCOUNTS?}
-  B -- yes --> T[Signed in, as today]
+  B -- yes --> N{Login already a token:create token's name?}
+  N -- no --> T[Signed in, as today]
+  N -- yes --> R[Told the name is used by an API token]
   B -- no --> C{Waitlist entry for this GitHub account?}
   C -- none --> D[Added as waiting. Told they joined the waitlist]
   C -- waiting --> E[Told they have been waiting since the join date]
   C -- removed --> F[Told they don't have access. Not added again]
   C -- approved --> G{Can use any installation of the app?}
   G -- no --> H[Told to install the app, with the link]
-  G -- yes --> T
+  G -- yes --> N
 ```
 
 An entry's states:
@@ -62,7 +64,7 @@ Joining:
 - AC2: A sign-in by someone already waiting changes nothing about the entry except its login, which becomes their current one. The refusal says they're on the waitlist and gives the date they joined.
 - AC3: A sign-in by someone whose entry is removed is refused with a message that they don't have access and the contact address. The entry stays removed, and its login becomes their current one.
 - AC4: A waitlist entry never holds a GitHub token. A refused sign-in mints no Impression token and creates or updates no `users` row.
-- AC5: Someone who can use an installation on an account in `GITHUB_ALLOWED_ACCOUNTS` signs in as today, whatever their waitlist entry says, and a sign-in that passes that check never creates an entry. The two refusals that come before the waitlist today, the install link for a login that is itself in `GITHUB_ALLOWED_ACCOUNTS` and a login that is already a token's name, don't create an entry either.
+- AC5: Someone who can use an installation on an account in `GITHUB_ALLOWED_ACCOUNTS` signs in as today, whatever their waitlist entry says, and a sign-in that passes that check never creates an entry. The install link for a login that is itself in `GITHUB_ALLOWED_ACCOUNTS` comes before the waitlist and doesn't create an entry either. The refusal for a login that is already the name of an unrevoked `token:create` token applies only to people who would otherwise get a token: those who pass that check, and approved people who can use an installation. Anyone else whose login matches gets the waitlist like any other stranger, and their refusal doesn't mention API tokens, so sign-in doesn't tell a stranger which token names exist ([#180](https://github.com/aglowinthefield/impression/issues/180)).
 - AC6: Two refused sign-ins for one GitHub account at the same moment leave exactly one entry. A refused sign-in that runs at the same moment as an approval or removal of that account never sets the entry back to waiting. Each refusal's message matches the entry's state as the sign-in's own write left it, so it never says "joined" about an entry an approval had already moved.
 
 The operator:
