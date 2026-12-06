@@ -303,7 +303,11 @@ curl -X POST $URL/api/sessions -H "authorization: Bearer $TOKEN" -H "X-Impressio
 curl -X POST $URL/api/sessions/<id>/extract -H "authorization: Bearer $TOKEN" -H "X-Impression-End-User: 42"
 ```
 
-An end user's upload must use `"source": "backfill"`. The same text sent again returns the stored copy, and a conversation is extracted at most once. Extraction runs on `BACKFILL_MODEL` and stops at `BACKFILL_BUDGET_USD` per person, so set that to what one person may cost.
+Any upload with the header, or to an `agent:` project, must use `"source": "backfill"`; anything else gets a 400. The same text sent again returns the stored copy, and every upload response carries `extractedAt`, null until the conversation is extracted. A conversation is extracted at most once, and one whose extraction failed, or stopped for more than 15 minutes, is extracted on the next request.
+
+Extraction reads a conversation for what the person said about themselves that will still hold next month: their preferences, plans, circumstances and corrections to the agent. Everything it keeps is private to that person, in the project the conversation was uploaded to. The response lists each memory it saved or updated as `memories: [{ id, content, confidence, replaces }]`, where `replaces` is the memory an update replaced (null for a new one); asking again for an extracted conversation returns the same list, so your logs can show what each conversation taught the agent.
+
+Extraction runs on `BACKFILL_MODEL`. Each person's extraction stops at $1 in all, or at `BACKFILL_BUDGET_USD` if that is lower, and a forget doesn't reset it. Past it, extraction answers 402 with `spentUsd`, and the conversation stays stored, unextracted. `agent:` projects never dream.
 
 To read a person's memories into the agent's prompt, call `GET /api/core?project=agent:rabbit` at the start of a conversation and `POST /api/search` with `{"query":"...","project":"agent:rabbit"}` for a turn, both with the header. A team memory, written without the header and shared with `PATCH /api/memories/:id {"scope":"team"}`, reaches every person. A request with the header can't create, share, change or delete a team memory.
 
