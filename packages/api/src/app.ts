@@ -22,6 +22,7 @@ import { sessionRoutes } from "./sessions.js";
 import { settingsRoutes } from "./settings.js";
 import { setupStatusRoutes } from "./setup-status.js";
 import { tokenRoutes } from "./tokens.js";
+import { transferRoutes } from "./transfer.js";
 import { usageContext } from "./usage.js";
 import { webhookRoutes } from "./webhook-routes.js";
 import { Webhooks } from "./webhook-sender.js";
@@ -88,6 +89,7 @@ export function createApp(
   api.use(usageContext());
   api.route("/debug", log.routes());
   api.route("/memories", recheckRoutes(db, providers));
+  api.route("/memories", transferRoutes(db, providers));
   api.route("/memories", memoryRoutes(db, providers));
   api.route("/core", coreRoutes(db));
   api.route("/search", searchRoutes(db, providers));

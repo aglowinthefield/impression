@@ -198,6 +198,8 @@ impression dashboard                  # opens this project's memories in the bro
 impression edit <id> <text>
 impression retire <id>               # kept as history
 impression keep <id>                 # clears a possibly-stale flag
+impression export > memories.json    # every memory you can see (see Moving memories)
+impression import memories.json
 ```
 
 Ids are the 8-character prefixes that `list` and `search` print.
@@ -227,6 +229,29 @@ The server sets the model (`BACKFILL_MODEL`, Sonnet by default) and each person'
 `impression setup` run in a repo ends by offering the same plan and, if you accept, runs the backfill in the background; `impression status` shows its progress. Its lock and progress files live in `~/.config/impression/backfill/`.
 
 To fill a local dev server, start it (with `BACKFILL_MODEL` set to whatever model you want to pay for), sign in to it with `impression login --url http://localhost:3000 --token imp_...`, and run `impression backfill` in a repo. `IMPRESSION_BACKFILL_PI_DIR`, `IMPRESSION_BACKFILL_CLAUDE_DIR` and `IMPRESSION_BACKFILL_CODEX_DIR` point it at other transcript folders.
+
+## Moving memories
+
+`impression export` writes every memory you can see on the server to one JSON file, and `impression import` loads that file into another server as your memories:
+
+```sh
+impression export > memories.json                       # the summary goes to stderr
+impression export --project github.com/acme/app > app.json
+IMPRESSION_URL=https://impression.example IMPRESSION_TOKEN=imp_... impression import memories.json
+```
+
+The file holds every status, retired and superseded included, with anchors, concept names and timestamps. It holds no embeddings and no sessions. The env vars point one call at the other server, so you stay signed in to the saved one.
+
+On import each memory keeps its id, text, status, history links and times, and becomes yours. The server scrubs secrets from the text and embeds it with its own model, and makes no other model call. It skips, and counts, each memory that is:
+
+- already on the server, so a rerun adds nothing;
+- an exact copy of a live memory of yours in the same project;
+- in a project you can't reach on that server;
+- a team memory a teammate owns, which they import themselves.
+
+A memory whose embedding fails still lands, and search finds it by keyword until the server operator runs `pnpm --filter @impression/api db:reembed`. If an import stops midway, run it again to load the rest. Concepts aren't imported; the dream schedule groups the memories again.
+
+Nobody can export other people's private memories, admin tokens included. To move a whole server, copy its database with `pg_dump` and `pg_restore` instead.
 
 ## Dreaming
 
