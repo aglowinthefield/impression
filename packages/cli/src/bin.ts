@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { readFileSync } from "node:fs";
 import * as p from "@clack/prompts";
 import { createClient, resolveProject } from "@impression/shared";
 import {
@@ -33,6 +34,7 @@ import { login } from "./login.js";
 import { readInstructions } from "./session-end.js";
 import { oldHookFiles } from "./setup.js";
 import { runSetup } from "./setup-cli.js";
+import { exportMemories, importMemories } from "./transfer.js";
 import { checkForUpdate, PACKAGE, VERSION } from "./update-check.js";
 
 const [cmd, sub] = process.argv.slice(2);
@@ -143,6 +145,32 @@ if (cmd === "hook") {
   const target = dashboardUrl(url, resolveProject(process.cwd()).key);
   console.log(target);
   openUrl(target);
+} else if (cmd === "export" || cmd === "import") {
+  if (!token) {
+    console.error("Not signed in. Run: impression login --github");
+    process.exit(1);
+  }
+  const rest = process.argv.slice(3);
+  const io = {
+    out: (t: string) => process.stdout.write(t.endsWith("\n") ? t : `${t}\n`),
+    err: (t: string) => console.error(t),
+  };
+  try {
+    const client = createClient(url, token);
+    if (cmd === "export") {
+      const i = rest.indexOf("--project");
+      const project = i >= 0 ? rest[i + 1] : undefined;
+      if (i >= 0 && !project) throw new Error(usageLine(cli, cmd));
+      await exportMemories(client, url, io, project ? { project } : {});
+    } else {
+      const file = rest.find((a) => !a.startsWith("--"));
+      if (!file) throw new Error(usageLine(cli, cmd));
+      await importMemories(client, url, readFileSync(file, "utf8"), io);
+    }
+  } catch (e) {
+    console.error((e as Error).message);
+    process.exit(1);
+  }
 } else if (cmd === "eval" && sub === "push") {
   if (!token) {
     console.error("Not signed in. Run: impression login --github");

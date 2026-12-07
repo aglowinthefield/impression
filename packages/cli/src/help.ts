@@ -121,6 +121,42 @@ export const help = (version?: string): CliHelp => ({
       ],
     },
     {
+      name: "export",
+      group: "Memories",
+      full: "[--project KEY]",
+      summary: "write every memory you can see to one JSON file",
+      details:
+        "Writes the document to stdout and a summary to stderr, so redirect it to a file. It holds every status, retired and superseded included, with anchors and concept names, and no embeddings or sessions.",
+      options: [
+        [
+          "--project KEY",
+          "only this project's memories, e.g. github.com/acme/app",
+        ],
+      ],
+      examples: [
+        ["impression export > memories.json", ""],
+        [
+          "impression export --project github.com/acme/app > app.json",
+          "one project",
+        ],
+      ],
+    },
+    {
+      name: "import",
+      group: "Memories",
+      args: "FILE",
+      summary: "load an export into this server as your memories",
+      details:
+        "Memories keep their ids, text, status and times, and become yours. It skips memories already here, exact copies of yours, ones in projects you can't reach, and teammates' team memories, which they import themselves, and prints a count of each. If it stops midway, run it again to load the rest. To import into another server without signing out, set IMPRESSION_URL and IMPRESSION_TOKEN for the one call.",
+      examples: [
+        ["impression import memories.json", ""],
+        [
+          "IMPRESSION_URL=http://localhost:3000 IMPRESSION_TOKEN=imp_... impression import memories.json",
+          "another server",
+        ],
+      ],
+    },
+    {
       name: "login",
       group: "Account",
       full: "[--github] [--url URL] [--token TOKEN]",
