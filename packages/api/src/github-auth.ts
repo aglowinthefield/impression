@@ -56,20 +56,6 @@ export async function signInWithGithub(
   ) {
     return { ok: false, reason: "needs_install", login: user.login };
   }
-  // A token's name is the owner of what it writes. A GitHub login must not land on
-  // an owner that a token from `token:create` already uses, or it would see that data.
-  const [clash] = await db
-    .select({ id: apiTokens.id })
-    .from(apiTokens)
-    .where(
-      and(
-        eq(apiTokens.source, "manual"),
-        isNull(apiTokens.revokedAt),
-        sql`lower(${apiTokens.name}) = ${user.login.toLowerCase()}`,
-      ),
-    )
-    .limit(1);
-  if (clash) return { ok: false, reason: "name_taken", login: user.login };
   if (!passes) {
     // The answer comes from the upsert's own result, so it matches what this
     // sign-in left, even when an approval or removal ran at the same moment.
@@ -90,6 +76,22 @@ export async function signInWithGithub(
     if (entry.state === "removed") return { ...base, reason: "removed" };
     if (installs.length === 0) return { ...base, reason: "needs_install" };
   }
+  // A token's name is the owner of what it writes. A GitHub login must not land on
+  // an owner that a token from `token:create` already uses, or it would see that data.
+  // Only people about to get a token are checked, so a stranger can't use sign-in to
+  // learn which token names exist.
+  const [clash] = await db
+    .select({ id: apiTokens.id })
+    .from(apiTokens)
+    .where(
+      and(
+        eq(apiTokens.source, "manual"),
+        isNull(apiTokens.revokedAt),
+        sql`lower(${apiTokens.name}) = ${user.login.toLowerCase()}`,
+      ),
+    )
+    .limit(1);
+  if (clash) return { ok: false, reason: "name_taken", login: user.login };
   const cipher = tokenCipher(cfg.clientSecret);
   const sealed = {
     accessTokenEnc: cipher.seal(tokens.accessToken),

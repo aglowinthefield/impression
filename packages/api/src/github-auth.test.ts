@@ -1,4 +1,4 @@
-import { and, eq, isNull, sql } from "drizzle-orm";
+import { and, eq, isNull, ne, sql } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { createApp } from "./app.js";
 import { type GithubConfig, loadConfig } from "./config.js";
@@ -44,6 +44,10 @@ const people: Record<
   "tok-cy": { id: 7, login: "cy", installs: [] },
   // Not allowed, and their login is a token:create name.
   "tok-ops": { id: 8, login: "Ops", installs: [] },
+  // Allowlisted through Acme, and their login is a token:create name.
+  "tok-dev": { id: 10, login: "Dev", installs: ["acme"] },
+  // Approved later, with the app on her own account, and her login is a token:create name.
+  "tok-eve": { id: 11, login: "eve", installs: ["eve"] },
 };
 
 const tokens = (accessToken: string) => ({
@@ -262,7 +266,7 @@ describe("waitlist", () => {
         headers: { authorization: `Bearer ${tok}` },
       })
     ).json()) as { name: string };
-  /** A refused sign-in leaves no users row and no token. */
+  /** A refused sign-in leaves no users row and mints no token. */
   const noAccount = async (githubId: number, login: string) => {
     expect(
       await t.db.select().from(users).where(eq(users.githubId, githubId)),
@@ -271,7 +275,12 @@ describe("waitlist", () => {
       await t.db
         .select()
         .from(apiTokens)
-        .where(sql`lower(${apiTokens.name}) = ${login.toLowerCase()}`),
+        .where(
+          and(
+            sql`lower(${apiTokens.name}) = ${login.toLowerCase()}`,
+            ne(apiTokens.source, "manual"),
+          ),
+        ),
     ).toEqual([]);
   };
   const install = "https://github.com/apps/impression-app/installations/new";
@@ -350,11 +359,54 @@ describe("waitlist", () => {
     const res = await callback("tok-new");
     expect(await res.text()).toContain(install);
     expect(await entry(3)).toEqual([]);
-    await createToken(t.db, "ops");
-    const clash = await callback("tok-ops");
+    await createToken(t.db, "dev");
+    const clash = await callback("tok-dev");
     expect(clash.status).toBe(403);
     expect(await clash.text()).toContain("already used by an API token");
-    expect(await entry(8)).toEqual([]);
+    expect(await entry(10)).toEqual([]);
+  });
+
+  test("a stranger whose login is a token's name gets the waitlist, not the token refusal (gh-180 AC1)", async () => {
+    await createToken(t.db, "ops");
+    const joined = await callback("tok-ops");
+    expect(joined.status).toBe(403);
+    const text = await joined.text();
+    expect(text).toContain("You&#39;ve joined the waitlist");
+    expect(text).not.toContain("API token");
+    expect(await entry(8)).toMatchObject([{ state: "waiting", login: "Ops" }]);
+    const waiting = await deviceAs("tok-ops");
+    expect(waiting.status).toBe(403);
+    const { error } = waiting.body as { error: string };
+    expect(error).toContain("You're on the waitlist");
+    expect(error).not.toContain("API token");
+    await remove(t.db, "Ops");
+    const removed = await callback("tok-ops");
+    const gone = await removed.text();
+    expect(gone).toContain("doesn&#39;t have access");
+    expect(gone).not.toContain("API token");
+    await noAccount(8, "Ops");
+  });
+
+  test("people who would get a token are still refused when their login is a token's name (gh-180 AC2)", async () => {
+    const cli = await deviceAs("tok-dev");
+    expect(cli.status).toBe(403);
+    expect((cli.body as { error: string }).error).toContain(
+      "already used by an API token",
+    );
+    await noAccount(10, "dev");
+    expect((await callback("tok-eve")).status).toBe(403);
+    await approve(t.db, "eve");
+    await createToken(t.db, "EVE");
+    const page = await callback("tok-eve");
+    expect(page.status).toBe(403);
+    expect(await page.text()).toContain("already used by an API token");
+    const device = await deviceAs("tok-eve");
+    expect(device.status).toBe(403);
+    expect((device.body as { error: string }).error).toContain(
+      "already used by an API token",
+    );
+    expect(await entry(11)).toMatchObject([{ state: "approved" }]);
+    await noAccount(11, "eve");
   });
 
   test("an approved person with an installation signs in, and approval admits only them (AC12)", async () => {
