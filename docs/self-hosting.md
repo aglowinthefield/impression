@@ -1,0 +1,249 @@
+# Run your own Impression server
+
+## Run with Docker
+
+By default, Impression uses paid services: OpenAI for search and Anthropic to extract and check memories. For local models, see [Ollama settings](#local-embeddings).
+
+Set `OPENAI_API_KEY` and `ANTHROPIC_API_KEY` in your environment, then run these commands from the repo root:
+
+```sh
+docker compose up -d --build --wait
+docker compose exec api pnpm --filter @impression/api token:create me
+```
+
+Compose starts Postgres with pgvector and the API. The API applies migrations and serves the dashboard at [localhost:3000](http://localhost:3000).
+
+The second command prints an admin token once. Keep it private and use it to sign in to the dashboard.
+
+With Node.js 22 or later, replace `imp_...` with that token and sign in **before** running setup:
+
+```sh
+npx @aglowinthefield/impression login --url http://localhost:3000 --token imp_...
+npx @aglowinthefield/impression setup
+```
+
+The [agent plugins](using-impression.md#agent-plugins) use the saved server and token. To work with teammates, [enable GitHub sign-in](#github-sign-in) rather than sharing your admin token. To run the API from source, follow the [development guide](development.md).
+
+## Configuration
+
+Set these variables in the API process. [Docker Compose](../docker-compose.yml) passes the provider keys, embedding provider, model, dimensions, and Ollama URL to the API. Add other variables you need to `api.environment` before recreating the container.
+
+<details>
+<summary>Database, port, model, and budget settings</summary>
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `DATABASE_URL` | [Local Postgres](../.env.example) | Postgres connection string. Compose sets this to its `postgres` service. |
+| `PORT` | `3000` | API and dashboard port. |
+| `EMBEDDING_PROVIDER` | `openai` | Requires `OPENAI_API_KEY`. Use `ollama` for local embeddings. |
+| `LLM_PROVIDER` | `anthropic` | Requires `ANTHROPIC_API_KEY`. Use `ollama` for local text generation. |
+| `EMBEDDING_MODEL` | `text-embedding-3-small` | Set explicitly for Ollama. |
+| `LLM_MODEL` | `claude-haiku-5-5` | Set explicitly for Ollama. |
+| `DREAM_MODEL` | `claude-sonnet-5-5` | Groups memories by topic. Defaults to `LLM_MODEL` with Ollama. |
+| `BACKFILL_MODEL` | `claude-sonnet-5-5` | Extracts memories from past sessions. Defaults to `LLM_MODEL` with Ollama. |
+| `BACKFILL_BUDGET_USD` | `10` | Lifetime backfill budget per person, in US dollars. |
+| `EMBEDDING_DIMENSIONS` | `768` in Compose | Ollama requires this value to match the database column. |
+| `OLLAMA_URL` | `http://localhost:11434` | Compose uses `http://host.docker.internal:11434` instead. |
+| `EMBEDDING_MIN_SIMILARITY` | `0.45` for Ollama | Ollama search threshold. OpenAI uses `0.3`. [Test the threshold](development.md#evaluate-search) when changing models. |
+
+</details>
+
+### Local embeddings
+
+<details>
+<summary>Configure Ollama, fill in missing embeddings, or switch models</summary>
+
+With Ollama running on the host, run `ollama pull nomic-embed-text`. Put these settings in `.env` next to `docker-compose.yml`:
+
+```ini
+EMBEDDING_PROVIDER=ollama
+EMBEDDING_MODEL=nomic-embed-text
+```
+
+Run `docker compose up -d --build api`. This changes search only. To use Ollama for extraction too, set `LLM_PROVIDER=ollama` and `LLM_MODEL` in the API environment.
+
+If the embedding provider was unavailable, keyword search still finds memories saved without a vector. Once the provider works, run `pnpm --filter @impression/api db:reembed` in the API environment. It only fills missing vectors.
+
+Don't mix embedding models in one database. To move from local Ollama to OpenAI, restore a data-only `pg_dump` into a migrated database, excluding `api_tokens` and the `drizzle` schema. In the destination, set `embedding` to null on `memories` and `proposals`, then run `db:reembed` with `EMBEDDING_PROVIDER=openai`.
+
+</details>
+
+### Group memories by topic
+
+<details>
+<summary>Regroup memories, filter by concept, or adjust the schedule</summary>
+
+Impression calls this process dreaming. It groups one person's project memories into concepts, leaving out practices and other people's private memories. A group keeps its ID if most members stay together and keeps its name for small changes.
+
+The **Memories** tab lists concepts and the last grouping time. Choose **Regroup** to run it now, or run `pnpm --filter @impression/api db:dream <project-key-or-name> <owner>`.
+
+To regroup via the API, use `POST /api/dream?project=<key>`. List concepts with `GET /api/dream?project=<key>` and filter by concept with `GET /api/memories?concept=<id>`. Use `none` to find ungrouped memories.
+
+Every 10 minutes the scheduler checks for at least 20 changes (`DREAM_EVERY`) since the last run, or any change after a day. It needs at least eight memories and runs at most once an hour per person and project.
+
+`dream_runs` records changes and costs. Set `DREAM_SCHEDULE=off` to stop scheduled runs.
+
+</details>
+
+## Run on Neon
+
+<details>
+<summary>Connect the API to a managed Postgres database</summary>
+
+Any Postgres database with the `vector` extension works. On [Neon](https://neon.com), set `DATABASE_URL` to the pooled connection string. The database owner can run the migration that creates the extension.
+
+From a checkout with Node.js 22 or later, pnpm, and the provider keys set, run:
+
+```sh
+pnpm install
+pnpm build
+pnpm --filter @impression/api db:migrate
+pnpm --filter @impression/api exec tsx src/index.ts
+```
+
+</details>
+
+## Run on Fly
+
+<details>
+<summary>Deploy the API and dashboard and set up automatic deploys</summary>
+
+Use the [Dockerfile](../Dockerfile) with a Postgres database such as [Neon](#run-on-neon). Replace the example app name, connection string, and keys:
+
+```sh
+fly launch --copy-config --no-deploy --name my-impression
+fly secrets set DATABASE_URL='postgres://...neon.tech/neondb?sslmode=require' OPENAI_API_KEY=sk-... ANTHROPIC_API_KEY=sk-ant-...
+fly deploy
+fly ssh console -C "pnpm --filter @impression/api token:create me"
+```
+
+Sign in with `impression login --url https://my-impression.fly.dev --token imp_...`. The [Fly configuration](../fly.toml) keeps one machine running so the session-start hook doesn't time out on a cold start.
+
+For automatic deploys, store a deploy token from `fly tokens create deploy -a my-impression` in the `FLY_API_TOKEN` repository secret. The [CI workflow](../.github/workflows/ci.yml) deploys server changes on `main` after checks pass.
+
+</details>
+
+## GitHub sign-in
+
+<details>
+<summary>Register a GitHub App and choose who can sign in</summary>
+
+Without GitHub sign-in, the server accepts API tokens only. To enable it, create a **GitHub App** with read-only Metadata permission. Enable Device Flow, turn off "Request user authorization (OAuth) during installation", and set the callback to `https://<host>/auth/github/callback`.
+
+| Variable | What to set |
+| --- | --- |
+| `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` | Set both credentials from the app. |
+| `GITHUB_ALLOWED_ACCOUNTS` | Required comma-separated list of GitHub users and organizations. People who can use an installation on a listed account can sign in. |
+| `GITHUB_APP_SLUG` | The app slug, so approved users can follow an install link. |
+| `PUBLIC_URL` | Public origin for callbacks. Set this behind a proxy if the request origin differs. |
+
+People can now choose **Sign in with GitHub** in the dashboard or run `impression login --github --url https://<host>`. Both create an `imp_` token named after the GitHub login. Signing in again replaces the previous browser token but leaves command-line tokens on other machines alone.
+
+The server encrypts GitHub tokens with a key derived from `GITHUB_CLIENT_SECRET`. Rotating it signs everyone out.
+
+</details>
+
+### Waitlist
+
+<details>
+<summary>List, approve, or remove people</summary>
+
+People without access join the waitlist instead of getting a token when they sign in. The waitlist tracks the GitHub account ID, current login, and public email if available. Signing in again shows the date they joined.
+
+Run the command you need, replacing `alice` or `bob` with a GitHub login:
+
+```sh
+pnpm --filter @impression/api waitlist list
+pnpm --filter @impression/api waitlist approve alice
+pnpm --filter @impression/api waitlist remove bob
+```
+
+On Fly, wrap each command in `fly ssh console -C "..."`. The list shows waiting accounts first, oldest first. The `waitlist-waiting` [Grafana alert](../ops/grafana/alerts.json) stays active while anyone waits.
+
+Approval prints the public email. Impression sends no email, so contact approved users yourself.
+
+Approval follows the GitHub account through renames. It covers one person, who still needs access to at least one app installation.
+
+Removing them signs them out at their next access check, normally within 10 minutes, unless `GITHUB_ALLOWED_ACCOUNTS` still grants access. Their data stays on the server. You can approve them again without restarting it.
+
+</details>
+
+### Who sees what
+
+Project and personal memories are private by default. Only the author can edit, delete, share, or unshare a memory. Sharing never includes the session.
+
+<details>
+<summary>Project access, sharing, and admin tokens</summary>
+
+People can reach repos through any app installation they can use, even if another installation granted sign-in. A `path:` project belongs to its first user. Inaccessible projects return 404.
+
+The server checks GitHub at most once every 10 minutes per person and uses the last answer during outages. An expired GitHub session returns 401. Sign in again to refresh it.
+
+Choose **Share with team** or send `PATCH /api/memories/:id` with `{"scope":"team"}` to share a project memory. Everyone with project access can read it.
+
+Tokens from `token:create` can reach every project but can't read other people's private memories through the API. Reserve them for the operator.
+
+</details>
+
+### Existing servers
+
+<details>
+<summary>Transfer ownership or process an old review queue</summary>
+
+To move memories from a token name to a GitHub login or handle a rename, run `pnpm --filter @impression/api owner:rename <old-name> <new-login>`. Sign-in fails if an active manual token uses the GitHub login. Rename or revoke that token first.
+
+If your server used the old review queue, preview pending proposals with `pnpm --filter @impression/api db:accept-backlog --dry-run`. Omit `--dry-run` to accept proposals at or above their owner's confidence threshold and drop those below.
+
+`--limit N` processes the oldest N. Failed checks leave proposals pending, and three consecutive failures stop the run.
+
+</details>
+
+## Keep separate memories for an agent's end users
+
+For an agent such as a support bot, run a separate instance.
+
+<details>
+<summary>Identify people, save conversations, and delete a person's data</summary>
+
+Create a token for the agent with `pnpm --filter @impression/api token:create rabbit`. Use `agent:rabbit` as its project key. Only manual tokens can use `agent:` projects or send the `X-Impression-End-User` header.
+
+Send `X-Impression-End-User: 42` on every request for person `42`. The request acts as `rabbit/42` and sees only that person's memories plus team memories. Without the header the request acts as the agent itself.
+
+- Use a stable ID of 1 to 128 ASCII letters, digits, `.`, `_`, `:`, or `-`. Invalid IDs return 400. GitHub tokens with this header get 403.
+- Token names can't contain `/`. Rotate a token by creating another with the same name to retain access to the same people.
+
+### Save a conversation
+
+Set `URL` to the server origin and `TOKEN` to the agent token. When the conversation goes idle, upload it, then set `SESSION_ID` to the returned `id` before the second call:
+
+```sh
+curl -X POST "$URL/api/sessions" -H "Authorization: Bearer $TOKEN" -H 'X-Impression-End-User: 42' \
+  -H 'Content-Type: application/json' \
+  -d '{"project":{"key":"agent:rabbit"},"source":"backfill","transcript":"user: ...\nassistant: ..."}'
+```
+
+```sh
+curl -X POST "$URL/api/sessions/$SESSION_ID/extract" -H "Authorization: Bearer $TOKEN" -H 'X-Impression-End-User: 42'
+```
+
+Uploads with the header or an `agent:` project require `"source":"backfill"` or return 400. Repeating the upload returns the stored copy. `extractedAt` stays null until extraction finishes.
+
+Retry failed extractions or ones that stalled for more than 15 minutes. Repeating a completed extraction returns the original result.
+
+The extractor looks for lasting preferences, plans, circumstances, and corrections the person shared. It returns `memories: [{ id, content, confidence, replaces }]`. `replaces` identifies the previous memory or is null for a new one.
+
+Extraction uses `BACKFILL_MODEL` with a lifetime limit per person of $1 or `BACKFILL_BUDGET_USD`, whichever is lower. At the limit, extraction returns 402 with `spentUsd` and leaves the conversation stored but unprocessed. The scheduler never groups `agent:` projects.
+
+### Use or delete a person's memories
+
+Send the person's header with `GET /api/core?project=agent:rabbit` at the start of a conversation and `POST /api/search` with `{"query":"...","project":"agent:rabbit"}` during a turn.
+
+To share a memory with every person, create it without the header and change its scope to `team`. Requests with the header can't create, share, edit, or delete team memories.
+
+**Deletion is permanent.** Keep point-in-time recovery enabled. On Neon, set history retention to at least seven days.
+
+Send `DELETE /api/end-user` with the person's header to delete their memories in every status, conversations, extraction results, ratings, settings, concepts, dream runs, evaluation turns, and webhooks. The server deletes them in one transaction and returns counts. A second request returns zeros.
+
+An extraction already in progress either finishes before deletion or finds no conversation and writes nothing. Usage records retain the owner name, model, and token counts but no text. Deletion doesn't reset the spending limit.
+
+</details>
