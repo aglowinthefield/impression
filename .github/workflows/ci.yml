@@ -1,10 +1,15 @@
 name: ci
+# loop-merge.yml reads the PR and its base from this name. Other runs keep GitHub's.
+run-name: "${{ github.event_name == 'pull_request' && format('PR #{0} into {1}: {2}', github.event.pull_request.number, github.event.pull_request.base.ref, github.event.pull_request.title) || '' }}"
 on:
   push: { branches: [main] }
   pull_request:
+  # loop-merge.yml starts this after a merge, since a merge by a workflow's token starts no push run.
+  workflow_dispatch:
 jobs:
   check:
     runs-on: ubuntu-latest
+    permissions: { contents: read }
     services:
       postgres:
         image: pgvector/pgvector:pg17

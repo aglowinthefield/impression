@@ -1,0 +1,109 @@
+# Merges the improvement loop's PRs. See docs/specs/improvement/improvement-loop.md.
+#
+# It starts when a CI run finishes, always runs as main defines it, and runs no code from the PR:
+#
+# gate    decides from GitHub's API whether the PR may merge, needs Tom, or is left alone.
+# review  has an OpenAI model read the PR in a container without network, secrets or a shell.
+# finish  posts the verdict. Then asks Tom for his review, or repeats the gate and merges the
+#         reviewed commit.
+#
+# It does nothing until the repo has the variable LOOP_USER_ID, the numeric id of the loop's GitHub
+# account (`gh api users/<login> --jq .id`). The review needs the secret OPENAI_LOOP_KEY; without
+# it, every review is a refusal. Opening an issue labelled `loop:pause` stops merges.
+name: loop-merge
+
+on:
+  workflow_run:
+    workflows: [ci]
+    types: [completed]
+
+permissions: {}
+
+concurrency:
+  group: loop-merge
+  queue: max
+
+jobs:
+  gate:
+    if: vars.LOOP_USER_ID != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+      issues: read
+      pull-requests: read
+    outputs:
+      result: ${{ steps.gate.outputs.result }}
+      gate: ${{ steps.gate.outputs.gate }}
+      head: ${{ steps.gate.outputs.head }}
+      head-repo: ${{ steps.gate.outputs.head-repo }}
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@v4
+        with: { node-version: 24 }
+      - id: gate
+        run: node ops/loop/gate.mjs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LOOP_USER_ID: ${{ vars.LOOP_USER_ID }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+
+  review:
+    needs: gate
+    if: needs.gate.outputs.result == 'merge' || needs.gate.outputs.result == 'tom'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      review: ${{ steps.review.outputs.review }}
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@v4
+        with: { node-version: 24 }
+      - run: docker build --tag loop-reviewer ops/loop/reviewer
+      # The PR's files, only for the reviewer to read. Nothing in this job runs them.
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ needs.gate.outputs.head-repo }}
+          ref: ${{ needs.gate.outputs.head }}
+          path: pr-copy
+          persist-credentials: false
+          allow-unsafe-pr-checkout: true
+      - id: review
+        run: node ops/loop/review.mjs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GATE: ${{ needs.gate.outputs.gate }}
+          OPENAI_LOOP_KEY: ${{ secrets.OPENAI_LOOP_KEY }}
+          PR_COPY: ${{ github.workspace }}/pr-copy
+
+  # Also runs when the review crashed, to post that as a refusal.
+  finish:
+    needs: [gate, review]
+    if: >-
+      !cancelled() &&
+      (needs.gate.outputs.result == 'merge' || needs.gate.outputs.result == 'tom')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: write
+      contents: write
+      issues: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@v4
+        with: { node-version: 24 }
+      - run: node ops/loop/finish.mjs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GATE: ${{ needs.gate.outputs.gate }}
+          LOOP_USER_ID: ${{ vars.LOOP_USER_ID }}
+          REVIEW: ${{ needs.review.outputs.review }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
