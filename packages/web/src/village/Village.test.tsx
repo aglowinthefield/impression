@@ -22,12 +22,14 @@ let words: Words;
 /** Paths the server refuses, with the status and its words. */
 let refuse: Record<string, [status: number, error: string]>;
 let results: { id: string }[];
+let summary: string;
 const reads = () => asked.filter((a) => a.path === "/village").length;
 
 beforeEach(() => {
   asked = [];
   refuse = {};
   results = [];
+  summary = "";
   map = {
     you: "ada",
     total: 2,
@@ -131,6 +133,7 @@ beforeEach(() => {
         "/search": { results },
         "/village": map,
         "/village/houses/m2": words,
+        "/village/lanes/c1": { summary },
       };
       return path in answers
         ? Response.json(answers[path])
@@ -168,7 +171,7 @@ test("open the map, choose a disputed house, read it and say it is right", async
   expect(asked).toContainEqual({
     method: "PUT",
     path: "/memories/m2/staleness",
-    body: { stale: false },
+    body: { stale: false, objection: null },
   });
   expect(screen.queryByText("The limit went up.")).toBeNull();
   expect(location.search).toBe("?house=m1");
@@ -392,6 +395,78 @@ test("a rewrite never overwrites somebody else's, and keeps the draft", async ()
   expect(
     (screen.getByLabelText("What it should say") as HTMLTextAreaElement).value,
   ).toBe("Ask less often.");
+});
+
+test("an objection that arrived since is shown, not settled", async () => {
+  history.replaceState(null, "", "/?house=m1");
+  delete map.houses[0]?.doubt;
+  words = { ...words, doubt: null };
+  render(<App />);
+  const right = await screen.findByRole("button", { name: "Still true" });
+  await waitFor(() => expect(right).toHaveProperty("disabled", false));
+  object(true);
+  refuse["/memories/m2/staleness"] = [409, "the objection changed"];
+  fireEvent.click(right);
+  expect(await screen.findByText("The code polls 40 times.")).toBeTruthy();
+  expect(screen.getByText("the objection changed")).toBeTruthy();
+  expect(asked.find((a) => a.method === "PUT")?.body).toEqual({
+    stale: false,
+    objection: null,
+  });
+  // Now it is in front of them, so the next answer names it.
+  delete refuse["/memories/m2/staleness"];
+  const settle = screen.getByRole("button", { name: "The memory is right" });
+  await waitFor(() => expect(settle).toHaveProperty("disabled", false));
+  fireEvent.click(settle);
+  await waitFor(() =>
+    expect(asked.findLast((a) => a.method === "PUT")?.body).toEqual({
+      stale: false,
+      objection: "The code polls 40 times.",
+    }),
+  );
+});
+
+test.each([403, 404])(
+  "a change refused with %s takes what you may no longer see off the page",
+  async (status) => {
+    history.replaceState(null, "", "/?house=m1");
+    render(<App />);
+    const right = await screen.findByRole("button", {
+      name: "The memory is right",
+    });
+    await waitFor(() => expect(right).toHaveProperty("disabled", false));
+    map = { ...map, total: 1, houses: map.houses.slice(1) };
+    refuse["/memories/m2/staleness"] = [status, "no"];
+    fireEvent.click(right);
+    expect(await screen.findByText(/isn't on your map/)).toBeTruthy();
+    expect(document.body.textContent).not.toMatch(/poller/);
+  },
+);
+
+/** Walks from the letter to the lane called Polling. */
+const openLane = async () => {
+  render(<App />);
+  const [village] = await screen.findAllByRole("button", { name: /^quay/ });
+  fireEvent.click(village as HTMLElement);
+  const [lane] = await screen.findAllByRole("button", { name: /^Polling/ });
+  fireEvent.click(lane as HTMLElement);
+};
+
+test("a lane's summary is read again with the map", async () => {
+  summary = "How often we ask.";
+  await openLane();
+  await screen.findByText("How often we ask.");
+  summary = "Ask less.";
+  await comeBack();
+  expect(await screen.findByText("Ask less.")).toBeTruthy();
+});
+
+test("a refused lane has the map read again, once", async () => {
+  refuse["/village/lanes/c1"] = [404, "not found"];
+  await openLane();
+  await waitFor(() => expect(reads()).toBe(2));
+  await new Promise((r) => setTimeout(r, 20));
+  expect(reads()).toBe(2);
 });
 
 test("a match that leaves the map leaves the results, and no other takes its place", async () => {

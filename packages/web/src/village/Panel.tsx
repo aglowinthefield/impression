@@ -1,5 +1,5 @@
 import { type ReactNode, useEffect, useState } from "react";
-import { api } from "../api";
+import { ApiError, api } from "../api";
 import { Markdown } from "../Markdown";
 import { DAY, type House, short, type VillageData, type Words } from "./data";
 import type { Hamlet, Lane, Layout } from "./layout";
@@ -16,6 +16,23 @@ export interface Place {
   live: boolean;
   covering: Palette["covering"];
   open: (house: number) => void;
+  /** Changes when the map has been read again, and then so are the panel's words. */
+  reads: number;
+  /** Reads the map again. */
+  reload: () => Promise<void>;
+}
+
+/**
+ * The words behind something on the map, read again with it. `barred` means the server
+ * refused them. The map still names what they were about, so it is read again too.
+ */
+function useWords<T>({ reads, reload }: Place, path: string | null) {
+  const answer = useAnswer<T>(path, reads);
+  const barred = refused(answer.error);
+  useEffect(() => {
+    if (barred) void reload();
+  }, [barred, reload]);
+  return { ...answer, barred };
 }
 
 const dateOf = (at: number, year = false) =>
@@ -371,9 +388,11 @@ export function Vacant({ children }: { children?: ReactNode }) {
 export function LanePanel({ place, lane }: { place: Place; lane: Lane }) {
   const here = lane.houses.filter((i) => place.standings[i]?.built);
   const outskirts = lane.id.endsWith(OUTSKIRTS);
-  const { value } = useAnswer<{ summary: string }>(
+  const { value, barred } = useWords<{ summary: string }>(
+    place,
     outskirts ? null : `/village/lanes/${lane.id}`,
   );
+  if (barred) return <p role="alert">This lane isn't here any more.</p>;
   return (
     <div className="letter">
       <h2 className="lane-title" dir="auto">
@@ -479,19 +498,7 @@ function companions(place: Place, words: Words): number[] {
     .map(({ i }) => i);
 }
 
-export function HousePanel({
-  place,
-  index,
-  reads,
-  onChanged,
-}: {
-  place: Place;
-  index: number;
-  /** Changes when the map has been read again, and then so are the words. */
-  reads: number;
-  /** Something was saved, so the map must be read again. */
-  onChanged: () => Promise<void>;
-}) {
+export function HousePanel({ place, index }: { place: Place; index: number }) {
   const { data, standings, t, live } = place;
   const h = data.houses[index] as House;
   const s = standings[index] as Standing;
@@ -500,12 +507,8 @@ export function HousePanel({
     value: words,
     error: lost,
     sure,
-  } = useAnswer<Words>(`/village/houses/${h.id}`, reads);
-  // Not yours to read any more, so the map, which still has its title, is read again.
-  const barred = refused(lost);
-  useEffect(() => {
-    if (barred) void onChanged();
-  }, [barred, onChanged]);
+    barred,
+  } = useWords<Words>(place, `/village/houses/${h.id}`);
   // The words are read after the map, so they are right where the two differ. Nobody
   // should settle a dispute or an objection that isn't in front of them.
   const then = <T extends { at: number }>(x?: T | null) =>
@@ -530,9 +533,12 @@ export function HousePanel({
     try {
       await fn();
       setWriting(null);
-      await onChanged();
+      await place.reload();
     } catch (e) {
       setError((e as Error).message);
+      // Refused, or changed by somebody else: either way the page is out of date.
+      if (refused(e) || (e instanceof ApiError && e.status === 409))
+        await place.reload();
     } finally {
       setBusy(false);
     }
@@ -540,7 +546,10 @@ export function HousePanel({
   const path = `/memories/${h.id}`;
   const stillTrue = () =>
     act(() =>
-      api(`${path}/staleness`, { method: "PUT", body: { stale: false } }),
+      api(`${path}/staleness`, {
+        method: "PUT",
+        body: { stale: false, objection: words?.objection?.says ?? null },
+      }),
     );
   const write = (kind: "rewrite" | "doubt") => {
     setFrom(text ?? "");

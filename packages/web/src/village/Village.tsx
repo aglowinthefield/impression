@@ -127,7 +127,7 @@ function Standing({
   setup,
 }: {
   data: VillageData;
-  /** How often the map has been read, so an open house reads its words again too. */
+  /** How often the map has been read, so the open panel reads its words again too. */
   reads: number;
   /** The last read failed, so this is the map from before. */
   old: boolean;
@@ -378,6 +378,8 @@ function Standing({
     live: at === null,
     covering: palette.covering,
     open,
+    reads,
+    reload,
   };
   const seenLane =
     seen.kind === "lane" ? lanes.find((l) => l.id === seen.id) : undefined;
@@ -534,12 +536,7 @@ function Standing({
         )}
         <div aria-live="polite" key={JSON.stringify(seen)}>
           {selected !== null ? (
-            <HousePanel
-              place={place}
-              index={selected}
-              reads={reads}
-              onChanged={reload}
-            />
+            <HousePanel place={place} index={selected} />
           ) : seenLane ? (
             <LanePanel place={place} lane={seenLane} />
           ) : seen.kind === "village" ? (

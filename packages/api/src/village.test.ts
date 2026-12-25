@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, expect, test, vi } from "vitest";
 import { createApp } from "./app.js";
+import { Access } from "./access.js";
 import { createToken } from "./auth.js";
 import {
   conceptMemories,
@@ -441,6 +442,47 @@ test("swapping one memory for another of the same age is a change", async () => 
   const titles = words((await res.json()) as VillageMap);
   expect(titles).toContain("came in with an import");
   expect(titles).not.toContain("doubted");
+});
+
+test("reaching another repo instead is a change, even with the same calls in both", async () => {
+  const made = await t.db
+    .insert(projects)
+    .values(
+      ["a", "b"].map((name) => ({ key: `github.com/swap/${name}`, name })),
+    )
+    .returning();
+  const [practice] = await t.db
+    .insert(memories)
+    .values({ scope: "user", owner: "eve", author: "eve", content: "be kind" })
+    .returning();
+  await t.db.insert(memoryServes).values(
+    made.map((p) => ({
+      memoryId: (practice as { id: string }).id,
+      projectId: p.id,
+      principal: "eve",
+      source: "core" as const,
+      sessionKey: `in ${p.name}`,
+      createdAt: new Date(DAY_AGO),
+    })),
+  );
+  const read = (repo: string, headers = {}) => {
+    const reader = new Hono<AuthEnv>();
+    reader.use(async (c, next) => {
+      c.set("principal", "eve");
+      c.set("endUser", null);
+      c.set("access", new Access(false, null, new Set([repo])));
+      await next();
+    });
+    reader.route("/", villageRoutes(t.db));
+    return reader.request("/", { headers });
+  };
+  const first = await read("github.com/swap/a");
+  const headers = { "if-none-match": first.headers.get("etag") as string };
+  expect((await read("github.com/swap/a", headers)).status).toBe(304);
+  const second = await read("github.com/swap/b", headers);
+  expect(second.status).toBe(200);
+  const v = (await second.json()) as VillageMap;
+  expect(v.visits.map((x) => x.key)).toEqual(["in b"]);
 });
 
 test("a new day is a change, and end users never share a copy", async () => {

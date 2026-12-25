@@ -145,10 +145,13 @@ export function villageRoutes(
   /** Everything the map draws, or a 304 when nothing on it has changed. */
   app.get("/", async (c) => {
     const me = c.get("principal");
-    const read = await reader(db, c.get("access"), me);
+    const access = c.get("access");
+    const read = await reader(db, access, me);
     const today = Math.floor(Date.now() / 86_400_000) * 86_400;
     // Hashes of single rows, summed, so one memory can't stand in for another. The
     // staleness check sets an objection without touching updated_at.
+    const projects = await access.projectIds(db);
+    const reach = [me, c.get("endUser"), projects && [...projects].sort()];
     const [stamp] = await read<{ total: number; state: string }>(sql`
       SELECT count(*) FILTER (WHERE status <> 'superseded')::int AS total,
         concat_ws('/', count(*),
@@ -156,9 +159,11 @@ export function villageRoutes(
           (SELECT concat(count(*), '-', max(created_at)) FROM my_serves),
           (SELECT concat(count(*), '-', sum(hashtextextended(concat_ws(' ', id, updated_at), 0))) FROM my_concepts)) AS state
       FROM my_memories`);
+    // Who is reading and which projects they reach are in it, because another repo's
+    // calls can add up to the same count and time. Ids come in no order, so sort them.
     // The day is in it because calls, visits and the usual number of them are counted from today.
     const etag = `W/"${createHash("sha256")
-      .update(JSON.stringify([MAP_FORMAT, maxHouses, me, today, stamp]))
+      .update(JSON.stringify([MAP_FORMAT, maxHouses, reach, today, stamp]))
       .digest("base64url")
       .slice(0, 27)}"`;
     // The browser may keep the map, but asks each time whether it still holds.

@@ -35,15 +35,15 @@ flowchart TD
 - AC1: `/` opens the Village. `/memories`, `/activity` and links to one project open what they did before.
 - AC2: The map holds exactly the memories the Memories tab would show the same person, in titles, counts, names and footprints. A memory they can't see gets a 404, the same as one that doesn't exist. A session in a repo they can't reach any more leaves no footprint and isn't counted, even if it was given a memory they can still see. One query prefix decides all of this, and every village query reads through it.
 - AC3: The map carries at most 84 characters of a memory. Its text and history are fetched when its house opens. No village query reads an embedding.
-- AC4: An unchanged map costs one query and an empty 304. A new day is a change, since calls and footprints are counted from today. The page never polls; it reads the map again when a person returns to the tab after ten minutes.
+- AC4: An unchanged map costs one query and an empty 304. A new day is a change, since calls and footprints are counted from today. So is reaching other projects than last time. The page never polls; it reads the map again when a person returns to the tab after ten minutes.
 - AC5: The map holds 2,000 memories: disputed ones and ones that object first, then the newest, with retired ones last. Above that the page says how many it shows and links to the Memories tab.
 - AC6: A house keeps its place through rewrites and between visits in the same browser.
 - AC7: A memory unused for weeks is covered: by snow in winter, by ivy the rest of the year. The panel lists the same memories under "Under the snow" or "Under the ivy".
 - AC8: Every house can be opened with the arrow keys on the map, and from the list beside it. With reduced motion, nothing moves by itself.
 - AC9: Text from memories, projects and people is shown as text, never as HTML.
 - AC10: With no memories, the map is an empty green and the panel shows the setup steps.
-- AC11: A memory that objects ([objections](objections.md)) carries a placard on the map, and its panel says why. Its author can answer **The memory is right** or **The change was meant**, as on the Memories tab. Teammates read it without the buttons. No answer can be given before the objection is on the page.
-- AC12: What the page shows belongs to the current token and the last good answer. A 401, a 403 or another account signing in, in any tab, takes it all off the page. Any other failure keeps the map and says it may be old.
+- AC11: A memory that objects ([objections](objections.md)) carries a placard on the map, and its panel says why. Its author can answer **The memory is right** or **The change was meant**, as on the Memories tab. Teammates read it without the buttons. The answer that the memory is right names the objection the person read, or that they saw none. If the memory says something else by then, the server changes nothing (409) and the page shows what it says now.
+- AC12: What the page shows belongs to the current token and the last good answer. A 401, a 403 or another account signing in, in any tab, takes it all off the page. When a lane, a house or a change is refused, the map is read again. Any other failure keeps the map and says it may be old.
 - AC13: A rewrite is saved only if the memory still says what it said when the person began. Otherwise the page says so and keeps their draft.
 
 ## Setup note

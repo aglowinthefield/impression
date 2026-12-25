@@ -791,6 +791,21 @@ describe("recheck", () => {
       expect((await settle(bob)).status).toBe(200);
     });
 
+    test("AC10: an objection the person didn't see is not settled", async () => {
+      const id = await objecting();
+      const settle = (objection?: string | null) =>
+        call(alice, "PUT", `/${id}/staleness`, { stale: false, objection });
+      for (const seen of [null, "Something it said before."]) {
+        const res = await settle(seen);
+        expect(res.status).toBe(409);
+        expect((await res.json()).error).toMatch(/objection changed/);
+        expect((await row(id))?.objection).toBe(WHY);
+      }
+      expect((await settle(WHY)).status).toBe(200);
+      expect((await row(id))?.objection).toBeNull();
+      expect((await settle(null)).status).toBe(200);
+    });
+
     test("AC10: a person settles it, and it is listed first until then", async () => {
       const key = "github.com/acme/settle";
       const id = await objecting({ project: { key } });
