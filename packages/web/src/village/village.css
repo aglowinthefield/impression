@@ -1,0 +1,509 @@
+@import "@fontsource/rampart-one/400.css";
+@import "@fontsource/hachi-maru-pop/400.css";
+
+.village {
+  --pen: #3049b8;
+  --alarm: #b8342c;
+  --muted: #5c6066;
+  --line: #c8c7c2;
+  --paper: #fbfaf6;
+  --glow: #f2b63c;
+  --ink: var(--color-base-content);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 23rem;
+  min-height: 0;
+  color: var(--ink);
+  background: var(--paper);
+}
+/* The map takes whatever height the header leaves. */
+@media (min-width: 761px) {
+  .shell:has(.village) {
+    display: grid;
+    grid-template-rows: auto minmax(0, 1fr);
+    height: 100dvh;
+  }
+  .shell > main:has(.village) {
+    display: grid;
+    width: 100%;
+    min-height: 0;
+  }
+}
+.village[data-night] {
+  --pen: #a5b1f2;
+  --alarm: #ff8a78;
+  --muted: #a9b2bf;
+  --line: #465063;
+  --paper: #1b212c;
+  --glow: #ffcb5c;
+}
+.outdoors {
+  position: relative;
+  min-width: 0;
+  overflow: hidden;
+}
+.land {
+  position: absolute;
+  inset: 0;
+  touch-action: none;
+  cursor: grab;
+  user-select: none;
+}
+.land:active {
+  cursor: grabbing;
+}
+.land[data-over="true"] {
+  cursor: pointer;
+}
+.land:focus-visible {
+  outline: 2px solid var(--pen);
+  outline-offset: -3px;
+}
+.land canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+.signs {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+.signs > * {
+  position: absolute;
+  top: 0;
+  left: 0;
+  white-space: nowrap;
+}
+.signs > button {
+  pointer-events: auto;
+  cursor: pointer;
+}
+.village-name {
+  font:
+    400 34px/1 "Rampart One",
+    var(--font-sans);
+  color: var(--ink);
+  -webkit-text-stroke: 0.4px var(--ink);
+  text-shadow:
+    0 0 10px var(--paper),
+    0 0 4px var(--paper);
+}
+.signs[data-height="low"] .village-name {
+  opacity: 0.86;
+}
+.lane-sign {
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1;
+  padding: 4px 7px 5px;
+  color: var(--ink);
+  background: var(--paper);
+  border: 1px solid var(--ink);
+  border-radius: 3px;
+}
+.village[data-night] .lane-sign {
+  border-color: #7b8aa0;
+}
+.lane-sign[data-new] {
+  color: var(--pen);
+  border-color: var(--pen);
+}
+.signs[data-height="high"] .lane-sign {
+  display: none;
+}
+.lane-sign:hover,
+.lane-sign:focus-visible,
+.map-tools button:hover,
+.time button:hover,
+.deed:hover:not(:disabled) {
+  background: var(--ink);
+  color: var(--paper);
+}
+.caption {
+  max-width: 24rem;
+  padding: 4px 8px;
+  font-size: 12.5px;
+  background: var(--ink);
+  color: var(--paper);
+  border-radius: 3px;
+  z-index: 2;
+}
+.robin-says {
+  font:
+    400 13px/1.35 "Hachi Maru Pop",
+    cursive;
+  color: var(--pen);
+  background: var(--paper);
+  border: 1.5px solid var(--pen);
+  border-radius: 14px 16px 15px 3px;
+  padding: 7px 11px 8px;
+  margin: -34px 0 0 12px;
+  width: max-content;
+  max-width: 13rem;
+  white-space: normal !important;
+  text-align: left;
+  z-index: 1;
+}
+/* From high up she sits just under a village's name, so her words go below her. */
+.signs[data-height="high"] .robin-says {
+  margin-top: 40px;
+  border-radius: 3px 16px 15px 14px;
+}
+.robin-says[hidden] {
+  display: none;
+}
+.map-tools,
+.time {
+  position: absolute;
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  font-size: 12.5px;
+}
+.map-tools {
+  top: 12px;
+  right: 12px;
+}
+.map-tools button,
+.time button {
+  height: 28px;
+  padding: 0 10px;
+  background: var(--paper);
+  border: 1px solid var(--ink);
+  border-radius: 3px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.village[data-night] :is(.map-tools button, .time button, .time) {
+  border-color: #7b8aa0;
+}
+.map-tools .sign {
+  width: 28px;
+  padding: 0;
+  font-size: 16px;
+}
+.time {
+  left: 12px;
+  right: 12px;
+  bottom: 12px;
+  padding: 6px 12px 6px 6px;
+  max-width: 44rem;
+  margin-inline: auto;
+  background: var(--paper);
+  border: 1px solid var(--ink);
+  border-radius: 3px;
+}
+.time input {
+  flex: 1;
+  min-width: 0;
+  margin-left: 6px;
+  accent-color: var(--ink);
+}
+.time output {
+  min-width: 8.6rem;
+  font-variant-numeric: tabular-nums;
+}
+.village :is(button, input, textarea):focus-visible {
+  outline: 2px solid var(--pen);
+  outline-offset: 2px;
+}
+
+.indoors {
+  overflow-y: auto;
+  border-left: 1px solid var(--line);
+  padding: 14px 20px 40px;
+  font-size: 13.5px;
+  line-height: 1.5;
+}
+.find {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+}
+.find input {
+  flex: 1;
+  min-width: 0;
+  height: 30px;
+  padding: 0 9px;
+  border: 1px solid var(--muted);
+  border-radius: 3px;
+  background: transparent;
+}
+.textual {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+.letter h1 {
+  margin: 22px 0 6px;
+  font:
+    400 46px/0.98 "Rampart One",
+    var(--font-sans);
+  -webkit-text-stroke: 0.4px var(--ink);
+}
+.lane-title {
+  margin: 22px 0 6px !important;
+  font-size: 21px !important;
+  line-height: 1.2;
+}
+.small-print {
+  margin-top: 12px;
+  font:
+    11px/1.4 ui-monospace,
+    SFMono-Regular,
+    Menlo,
+    monospace;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.lead {
+  margin: 10px 0 0;
+  font-size: 14px;
+}
+.indoors section {
+  margin-top: 22px;
+}
+.indoors h2 {
+  font-size: 13.5px;
+  font-weight: 600;
+  margin-bottom: 3px;
+}
+.dreamt {
+  padding: 4px 0;
+}
+.rows li {
+  border-top: 1px solid var(--line);
+}
+.rows button {
+  display: grid;
+  grid-template-columns: 15px minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: baseline;
+  width: 100%;
+  padding: 6px 0;
+  text-align: left;
+  line-height: 1.35;
+  cursor: pointer;
+}
+.rows button:has(time) {
+  grid-template-columns: 2.6rem minmax(0, 1fr) auto;
+}
+.rows.lanes button {
+  grid-template-columns: minmax(0, 1fr) auto 1.4rem;
+}
+.rows button:hover > span:first-of-type,
+.rows button[aria-pressed="true"] > span {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.rows button[aria-pressed="true"] {
+  color: var(--pen);
+}
+.rows small,
+.rows time {
+  max-width: 8.5rem;
+  font-size: 11.5px;
+  color: var(--muted);
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.rows time {
+  text-align: left;
+}
+.rows .more {
+  display: block;
+  color: var(--muted);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.mark {
+  width: 14px;
+  height: 14px;
+  align-self: start;
+  margin-top: 2px;
+  fill: none;
+  stroke: var(--muted);
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.mark[data-kind="doubt"] {
+  stroke: var(--alarm);
+  fill: var(--alarm);
+}
+.mark[data-kind="new"] {
+  stroke: var(--pen);
+}
+.tally {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px;
+  justify-content: flex-end;
+  max-width: 8rem;
+}
+.tally i {
+  width: 7px;
+  height: 7px;
+  border: 1px solid var(--muted);
+}
+.tally [data-is="lit"] {
+  background: var(--glow);
+}
+.tally [data-is="doubt"] {
+  background: var(--alarm);
+  border-color: var(--alarm);
+}
+.tally [data-is="new"] {
+  background: var(--pen);
+  border-color: var(--pen);
+}
+.tally [data-is="cover"] {
+  border-style: dotted;
+}
+
+.house {
+  padding-top: 10px;
+}
+.says {
+  margin: 8px 0 12px;
+}
+.says .md {
+  font-size: 19px;
+  line-height: 1.42;
+}
+.says[data-gone] {
+  color: var(--muted);
+  text-decoration: line-through;
+}
+.facts {
+  margin-top: 8px;
+  color: var(--muted);
+}
+.notice {
+  position: relative;
+  margin: 18px 6px 4px 2px;
+  padding: 14px 14px 10px;
+  border: 1px solid var(--ink);
+  border-radius: 2px;
+  background: color-mix(in oklab, var(--glow) 13%, var(--paper));
+  rotate: -0.7deg;
+}
+.notice::before {
+  content: "";
+  position: absolute;
+  top: -5px;
+  left: 50%;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--alarm);
+  border: 1px solid var(--ink);
+}
+.notice p {
+  font-size: 14.5px;
+}
+.notice footer {
+  margin-top: 6px;
+  color: var(--muted);
+}
+.village:not([data-night]) .notice footer {
+  color: #54575c;
+}
+.notice footer::first-letter {
+  text-transform: uppercase;
+}
+.deeds {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  margin-top: 14px;
+}
+.deed {
+  height: 30px;
+  padding: 0 12px;
+  border: 1px solid var(--ink);
+  border-radius: 3px;
+  cursor: pointer;
+}
+.deed.first {
+  background: var(--ink);
+  color: var(--paper);
+}
+.deed.first:hover:not(:disabled) {
+  background: var(--pen);
+}
+.deed.quiet {
+  border-color: transparent;
+  padding: 0 4px;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.deed:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.write {
+  margin-top: 14px;
+}
+.write textarea {
+  display: block;
+  width: 100%;
+  margin-top: 4px;
+  padding: 8px 9px;
+  border: 1px solid var(--muted);
+  border-radius: 3px;
+  background: transparent;
+  font-size: 14px;
+}
+.before {
+  padding: 5px 0;
+}
+.before del {
+  color: var(--muted);
+}
+.indoors code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.88em;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 760px) {
+  .village {
+    grid-template-columns: 1fr;
+    grid-template-rows: 52dvh auto;
+    height: auto;
+  }
+  .indoors {
+    border-left: 0;
+    border-top: 1px solid var(--line);
+    overflow: visible;
+    padding-inline: 16px;
+  }
+  .village-name {
+    font-size: 27px;
+  }
+  .lane-sign {
+    font-size: 10.5px;
+    padding: 3px 5px 4px;
+  }
+  .time {
+    left: 8px;
+    right: 8px;
+    bottom: 8px;
+  }
+  .time output {
+    min-width: 0;
+    font-size: 11.5px;
+  }
+  .map-tools {
+    top: 8px;
+    right: 8px;
+  }
+  .map-tools .sign {
+    display: none;
+  }
+}

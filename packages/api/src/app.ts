@@ -25,6 +25,7 @@ import { setupStatusRoutes } from "./setup-status.js";
 import { tokenRoutes } from "./tokens.js";
 import { transferRoutes } from "./transfer.js";
 import { usageContext } from "./usage.js";
+import { villageRoutes } from "./village.js";
 import { webhookRoutes } from "./webhook-routes.js";
 import { Webhooks } from "./webhook-sender.js";
 
@@ -116,6 +117,7 @@ export function createApp(
   api.route("/end-user", endUserRoutes(db));
   api.route("/evals", evalRoutes(db));
   api.route("/dream", dreamRoutes(db, providers));
+  api.route("/village", villageRoutes(db));
   api.route("/activity", activityRoutes(db, providers));
   if (opts.github)
     api.route(

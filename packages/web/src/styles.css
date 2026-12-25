@@ -206,6 +206,9 @@
   main {
     @apply mx-auto max-w-6xl p-4;
   }
+  main[data-tab="Village"] {
+    @apply max-w-none p-0;
+  }
   .library {
     @apply grid items-start gap-6 md:grid-cols-[14rem_1fr];
   }
@@ -277,5 +280,28 @@
   }
   .debug tr[data-ok="false"] {
     @apply text-error;
+  }
+}
+
+/* On a phone the tabs get a line of their own that scrolls sideways. Unlayered, to outrank daisyUI. */
+@media (max-width: 760px) {
+  .shell > .navbar {
+    flex-wrap: wrap;
+    gap: 0 2px;
+    padding-bottom: 0;
+  }
+  .shell > .navbar > nav {
+    order: 1;
+    width: 100%;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    margin-inline: -8px;
+  }
+  .shell > .navbar .tab {
+    flex: none;
+    padding-inline: 8px;
+  }
+  .shell > .navbar > .btn {
+    padding-inline: 7px;
   }
 }

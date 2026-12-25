@@ -14,6 +14,7 @@ import { Debug } from "./Debug";
 import { RepoFilter } from "./RepoFilter";
 import { Settings } from "./Settings";
 import { Start } from "./Start";
+import { Village } from "./village/Village";
 import { type SetupStatus, Welcome } from "./Welcome";
 
 function Login({ onDone }: { onDone: () => void }) {
@@ -98,7 +99,7 @@ function Login({ onDone }: { onDone: () => void }) {
   );
 }
 
-const tabs = ["Memories", "Activity", "Settings", "Debug"] as const;
+const tabs = ["Village", "Memories", "Activity", "Settings", "Debug"] as const;
 type Tab = (typeof tabs)[number];
 
 /** Tabs Activity replaced; their old links open Activity. */
@@ -121,7 +122,7 @@ const parsePath = (): { tab: Tab; project: string } => {
   const last = parts.length > 0 ? parts[parts.length - 1] : "";
   const tab = oldTabs.includes(last ?? "")
     ? "Activity"
-    : (tabs.find((t) => t.toLowerCase() === last) ?? "Memories");
+    : (tabs.find((t) => t.toLowerCase() === last) ?? "Village");
   const repo = parts.length >= 2 && parts.length <= 3 ? parts.slice(0, 2) : [];
   const fromPath =
     repo.length === 2 &&
@@ -239,9 +240,11 @@ function Shell({ onSignOut }: { onSignOut: () => void }) {
           Sign out
         </button>
       </header>
-      <main>
-        {tab === "Memories" && firstRun && setup ? (
+      <main data-tab={tab}>
+        {(tab === "Memories" || tab === "Village") && firstRun && setup ? (
           <Welcome status={setup} />
+        ) : tab === "Village" ? (
+          <Village project={project} />
         ) : tab === "Memories" ? (
           <MemoriesPage project={project} projects={projects} filter={filter} />
         ) : tab === "Settings" ? (

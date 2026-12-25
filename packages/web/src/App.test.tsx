@@ -45,7 +45,7 @@ test("rejects a bad token and stays on the login form", async () => {
 });
 
 test("signs in to every repo, and the repo filter narrows it", async () => {
-  history.replaceState(null, "", "/");
+  history.replaceState(null, "", "/memories");
   respond({
     "/whoami": { name: "alice" },
     "/projects": {
@@ -63,7 +63,7 @@ test("signs in to every repo, and the repo filter narrows it", async () => {
   const select = (await screen.findByLabelText("Repo")) as HTMLSelectElement;
   expect(select.value).toBe("");
   expect(await screen.findByText("y")).toBeTruthy();
-  expect(location.pathname).toBe("/");
+  expect(location.pathname).toBe("/memories");
   fireEvent.change(select, { target: { value: "github.com/a/y" } });
   expect(location.pathname).toBe("/a/y/memories");
   fireEvent.change(screen.getByLabelText("Repo"), { target: { value: "a/x" } });
