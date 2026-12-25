@@ -3,6 +3,7 @@ import type { Db } from "./db/client.js";
 import { apiTokens, dreamRuns } from "./db/schema.js";
 import { type DreamResult, dream } from "./dream.js";
 import type { LlmProvider, ModelUsage } from "./providers/index.js";
+import { startSweeps } from "./sweep-timer.js";
 import { costMicros, withUsageContext } from "./usage.js";
 
 export type DreamTrigger = "manual" | "count" | "daily";
@@ -13,7 +14,7 @@ export const DREAM_EVERY = 20;
 export const MIN_DREAM_MEMORIES = 8;
 /** At most one scheduled run per person and project in this window, failed runs included. */
 const COOLDOWN = "1 hour";
-/** How often the schedule looks for due runs. */
+/** At least this long between two looks for due runs. */
 export const SWEEP_MS = 10 * 60_000;
 
 /**
@@ -160,27 +161,19 @@ export async function sweepDreams(
   return ran;
 }
 
-/** Sweeps every SWEEP_MS. A sweep that is still running makes the next one skip. */
+/**
+ * Looks for due runs now and when woken. Only a memory change or time passing
+ * makes a run due, and the slow fallback covers time passing with no requests.
+ */
 export function startDreamSchedule(
   db: Db,
   llm: LlmProvider,
   every = DREAM_EVERY,
-): () => void {
-  let busy = false;
-  const tick = async () => {
-    if (busy) return;
-    busy = true;
-    try {
-      await sweepDreams(db, llm, every);
-    } catch (err) {
-      console.error("dream sweep failed:", err);
-    } finally {
-      busy = false;
-    }
-  };
-  const timer = setInterval(tick, SWEEP_MS);
-  timer.unref();
-  return () => clearInterval(timer);
+) {
+  return startSweeps("dream", SWEEP_MS, async () => {
+    await sweepDreams(db, llm, every);
+    return null;
+  });
 }
 
 /** The person's last finished run in the project, for the sidebar. */

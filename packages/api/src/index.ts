@@ -22,25 +22,29 @@ const providers = createProviders(process.env, undefined, usage.record);
 const webhooks = config.github
   ? new Webhooks(db, config.github.clientSecret, { metrics: usage.metrics })
   : undefined;
-webhooks?.start();
+const sweeps = [
+  webhooks?.start(),
+  process.env.DREAM_SCHEDULE === "off"
+    ? undefined
+    : startDreamSchedule(
+        db,
+        providers.dreamLlm,
+        Number(process.env.DREAM_EVERY ?? DREAM_EVERY),
+      ),
+];
 serve({
   fetch: createApp(db, providers, {
     github: config.github,
     webhooks,
+    onRequest: () => {
+      for (const s of sweeps) s?.wake();
+    },
     backfillBudgetUsd: config.backfillBudgetUsd,
     webDir: existsSync(webDir) ? webDir : undefined,
   }).fetch,
   port: config.port,
 });
 console.log(`impression api listening on :${config.port}`);
-
-if (process.env.DREAM_SCHEDULE !== "off") {
-  startDreamSchedule(
-    db,
-    providers.dreamLlm,
-    Number(process.env.DREAM_EVERY ?? DREAM_EVERY),
-  );
-}
 
 // Prometheus metrics on a separate port, so they never reach the public listener.
 const metricsPort = Number(process.env.METRICS_PORT ?? 9091);

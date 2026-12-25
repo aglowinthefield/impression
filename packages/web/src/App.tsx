@@ -192,7 +192,10 @@ function Shell({ onSignOut }: { onSignOut: () => void }) {
         () => setPolling(false),
       );
     void load();
-    const t = setInterval(load, 10_000);
+    // Not in a hidden tab: a forgotten one would keep the database awake.
+    const t = setInterval(() => {
+      if (!document.hidden) void load();
+    }, 10_000);
     return () => clearInterval(t);
   }, [polling]);
   const firstRun = setup !== null && setup.memories === 0;

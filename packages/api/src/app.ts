@@ -50,6 +50,8 @@ export function createApp(
      * GitHub sign-in there is no key to seal URLs with, so no webhook routes.
      */
     webhooks?: Webhooks;
+    /** Called after each signed-in API request, when what it wrote is committed. */
+    onRequest?: () => void;
   } = {},
 ) {
   const backfillBudgetUsd = opts.backfillBudgetUsd ?? BACKFILL_BUDGET_USD;
@@ -87,6 +89,11 @@ export function createApp(
   // Before auth, so rejected tokens show up in the log too.
   api.use(log.middleware());
   api.use(requireAuth(db, repoAccess));
+  // After auth, so a stranger's request can't wake the sweeps.
+  api.use(async (_c, next) => {
+    await next();
+    opts.onRequest?.();
+  });
   api.use(usageContext());
   api.route("/debug", log.routes());
   api.route("/memories", recheckRoutes(db, providers));

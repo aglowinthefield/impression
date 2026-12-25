@@ -33,6 +33,7 @@ import { type Hit, type Receiver, startReceiver } from "./test-receiver.js";
 import type { Resolver } from "./webhook-address.js";
 import {
   newSecret,
+  SWEEP_MS,
   TIMEOUT_MS,
   Webhooks,
   type WebhookOptions,
@@ -1956,6 +1957,128 @@ describe("pruning and metrics (AC17, AC18)", () => {
   });
 });
 
+describe("the sweep's schedule", () => {
+  /** Starts sweeping on fake timers; `swept` waits until `n` sweeps ended. */
+  function start(h: Webhooks) {
+    vi.useFakeTimers({
+      toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"],
+    });
+    const due = vi.spyOn(h, "nextDue");
+    const timer = h.start();
+    const swept = (n: number) =>
+      until(`sweep ${n}`, () => {
+        vi.advanceTimersByTime(0); // The receiver answers on a 0 ms timer.
+        return due.mock.settledResults[n - 1]?.type === "fulfilled";
+      });
+    return { timer, due, swept };
+  }
+
+  test("with nothing waiting, it leaves the database alone for hours", async () => {
+    const h = sender();
+    const sweep = vi.spyOn(h, "sweep");
+    const { timer, due, swept } = start(h);
+    await swept(1);
+    expect(await due.mock.results[0]?.value).toBeNull();
+    await vi.advanceTimersByTimeAsync(5 * 3600_000);
+    expect(sweep).toHaveBeenCalledTimes(1);
+    timer.stop();
+  });
+
+  test("a prune that hits its cap is followed by another soon", async () => {
+    const h = sender();
+    const hook = await addHook(alice);
+    await t.db.execute(sql`
+      INSERT INTO webhook_deliveries (webhook_id, memory_id, type, state, finished_at)
+      SELECT ${hook.id}::uuid, gen_random_uuid(), 'memory.deleted', 'delivered',
+        now() - interval '31 days'
+      FROM generate_series(1, 1001)`);
+    const { timer, due, swept } = start(h);
+    await swept(1);
+    expect(await deliveries()).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(SWEEP_MS);
+    await swept(2);
+    expect(await deliveries()).toHaveLength(0);
+    await vi.advanceTimersByTimeAsync(5 * 3600_000);
+    expect(due).toHaveBeenCalledTimes(2);
+    timer.stop();
+  });
+
+  test("a change is sent once its request ends, and retried when due", async () => {
+    const h = sender();
+    let wake = () => {};
+    const waking = createApp(t.db, fakeProviders(), {
+      github: cfg,
+      githubClient: {} as never,
+      webhooks: h,
+      onRequest: () => wake(),
+    });
+    await addHook(alice);
+    rx.answer(() => ({ status: rx.hits.length === 1 ? 500 : 200 }));
+    const { timer, due, swept } = start(h);
+    wake = timer.wake;
+    await swept(1);
+    await vi.advanceTimersByTimeAsync(3600_000);
+
+    // Someone without a token can't cause a sweep.
+    expect(
+      (await call("nope", "GET", "/memories", undefined, waking)).status,
+    ).toBe(401);
+    await json(
+      call(
+        alice,
+        "POST",
+        "/memories",
+        { scope: "project", project: { key: A }, content: "sent right away" },
+        waking,
+      ),
+    );
+    await swept(2);
+    expect(due).toHaveBeenCalledTimes(2);
+    expect(rx.hits).toHaveLength(1);
+    const wait = (await due.mock.results[1]?.value) as number;
+    expect(wait).toBeGreaterThan(20_000);
+    expect(wait).toBeLessThanOrEqual(36_000);
+
+    await t.db.execute(
+      sql`UPDATE webhook_deliveries SET next_attempt_at = now() WHERE state = 'pending'`,
+    );
+    await vi.advanceTimersByTimeAsync(wait - 1);
+    expect(due).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(1);
+    await swept(3);
+    expect(rx.hits).toHaveLength(2);
+    expect(await due.mock.results[2]?.value).toBeNull();
+    timer.stop();
+  });
+
+  test("starting sends what a crashed process queued, and waits for its lease", async () => {
+    const h = sender();
+    await addHook(alice);
+    await remember(alice, "claimed by a process that died");
+    await sender({ leaseMs: 40_000 }).claim();
+    await remember(alice, "queued by a process that died");
+    const { timer, due, swept } = start(h);
+    await swept(1);
+    expect(rx.hits).toHaveLength(1);
+    const wait = (await due.mock.results[0]?.value) as number;
+    expect(wait).toBeGreaterThan(20_000);
+    expect(wait).toBeLessThanOrEqual(40_000);
+
+    await t.db.execute(
+      sql`UPDATE webhook_deliveries SET lease_until = now() WHERE state = 'sending'`,
+    );
+    await vi.advanceTimersByTimeAsync(wait);
+    await swept(2);
+    expect(rx.hits).toHaveLength(2);
+    expect((await deliveries()).map((d) => d.state)).toEqual([
+      "delivered",
+      "delivered",
+    ]);
+    timer.stop();
+  });
+});
+
 afterEach(() => {
+  vi.useRealTimers();
   vi.restoreAllMocks();
 });
