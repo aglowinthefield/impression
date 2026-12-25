@@ -14,7 +14,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
-import { configPath } from "@impression/shared";
+import { checkoutPath, configPath } from "@impression/shared";
 import {
   cut,
   gitRoot,
@@ -89,7 +89,8 @@ export async function dejaVuAfterEdit(
     const limitMs = Math.floor(opts.limitMs ?? AFTER_EDIT_MS);
     if (limitMs <= 0) return null;
     const signal = AbortSignal.timeout(limitMs);
-    const file = realpathSync(resolve(cwd, path));
+    const file = checkoutPath(resolve(cwd, path));
+    if (!file) return null;
     const told = join(toldDir(env), hash(opts.session));
     // Its history was too long to read once; another edit shouldn't wait for it again.
     const slow = `slow-${hash(file)}`;

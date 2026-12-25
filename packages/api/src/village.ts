@@ -125,7 +125,8 @@ async function reader(db: Db, access: Access, me: string): Promise<Read> {
     my_serves AS NOT MATERIALIZED (
       SELECT s.id, s.memory_id, s.project_id, s.session_key, s.agent, s.created_at
       FROM memory_serves s JOIN my_memories m ON m.id = s.memory_id
-      WHERE s.principal = ${me} AND (s.project_id IS NULL OR s.project_id IN (SELECT id FROM my_projects))),
+      WHERE s.principal = ${me} AND s.user_id IS NOT DISTINCT FROM ${access.userId}
+        AND (s.project_id IS NULL OR s.project_id IN (SELECT id FROM my_projects))),
     my_concepts AS NOT MATERIALIZED (
       SELECT id, project_id, name, summary, created_at, updated_at FROM concepts
       WHERE owner = ${me} AND project_id IN (SELECT id FROM my_projects))`;
@@ -151,7 +152,12 @@ export function villageRoutes(
     // Hashes of single rows, summed, so one memory can't stand in for another. The
     // staleness check sets an objection without touching updated_at.
     const projects = await access.projectIds(db);
-    const reach = [me, c.get("endUser"), projects && [...projects].sort()];
+    const reach = [
+      me,
+      access.userId,
+      c.get("endUser"),
+      projects && [...projects].sort(),
+    ];
     const [stamp] = await read<{ total: number; state: string }>(sql`
       SELECT count(*) FILTER (WHERE status <> 'superseded')::int AS total,
         concat_ws('/', count(*),

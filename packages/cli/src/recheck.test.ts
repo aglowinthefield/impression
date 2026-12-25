@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -318,6 +319,31 @@ describe("recheckProject", () => {
       [{ path: "src/b.ts", content: null }],
       [{ path: "src/new.ts", content: "x\n" }],
     ]);
+  });
+
+  test("waits on staged and mode-only changes, but accepts a CRLF checkout", async ({
+    onTestFinished,
+  }) => {
+    const { dir, sha } = repo();
+    onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+    const path = "src/a.ts";
+    const file = join(dir, path);
+    const client = fakeClient([
+      { id: "m", anchors: [{ id: A1, path, commitSha: sha }] },
+    ]);
+    git(dir, "config", "core.filemode", "true");
+    writeFileSync(file, "changed\n");
+    git(dir, "commit", "-qam", "two");
+    writeFileSync(file, "staged\n");
+    git(dir, "add", path);
+    writeFileSync(file, "changed\n");
+    expect(await recheckProject(client, dir)).toBe(0);
+    git(dir, "reset", "-q", "HEAD", "--", path);
+    chmodSync(file, 0o755);
+    expect(await recheckProject(client, dir)).toBe(0);
+    chmodSync(file, 0o644);
+    writeFileSync(file, "changed\r\n");
+    expect(await recheckProject(client, dir)).toBe(1);
   });
 
   test("never sends a symlink's target", async () => {

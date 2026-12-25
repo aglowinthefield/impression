@@ -4,7 +4,6 @@
  * it has already extracted; this side finds the sessions, asks for a plan,
  * and sends the new pieces oldest first, three at a time.
  */
-import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import {
   closeSync,
@@ -20,7 +19,7 @@ import {
 import { basename, dirname, join, relative } from "node:path";
 import { parseArgs } from "node:util";
 import {
-  gitPath,
+  gitLine,
   type ApiClient,
   configPath,
   pieceHash,
@@ -70,31 +69,18 @@ export interface Repo {
   name: string;
 }
 
-function git(cwd: string, ...args: string[]): string | null {
-  try {
-    return execFileSync(gitPath(), args, {
-      cwd,
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "ignore"],
-      windowsHide: true,
-    }).trim();
-  } catch {
-    return null;
-  }
-}
-
 /** The git repo `cwd` is in, or null outside one. */
 export function findRepo(cwd: string): Repo | null {
-  const checkout = git(cwd, "rev-parse", "--show-toplevel");
+  const checkout = gitLine(cwd, "rev-parse", "--show-toplevel");
   if (!checkout) return null;
   const dirs = new Set<string>([checkout]);
   // Each worktree's own top level: with a separate git dir, git lists the git
   // dir as the main worktree, and that has no top level, so it's left out.
   for (const line of (
-    git(checkout, "worktree", "list", "--porcelain") ?? ""
+    gitLine(checkout, "worktree", "list", "--porcelain") ?? ""
   ).split("\n")) {
     if (!line.startsWith("worktree ")) continue;
-    const top = git(line.slice(9), "rev-parse", "--show-toplevel");
+    const top = gitLine(line.slice(9), "rev-parse", "--show-toplevel");
     if (top) dirs.add(top);
   }
   const p = resolveProject(checkout);

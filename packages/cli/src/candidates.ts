@@ -1,5 +1,4 @@
-import { execFileSync } from "node:child_process";
-import { existsSync, realpathSync, statSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import {
   basename,
@@ -10,7 +9,7 @@ import {
   resolve,
   sep,
 } from "node:path";
-import { gitPath, resolveProject } from "@impression/shared";
+import { checkoutPath, gitLine, resolveProject } from "@impression/shared";
 
 /** A repo the session's tool calls touched, sent so extraction can file memories there. */
 export interface ProjectCandidate {
@@ -252,19 +251,6 @@ export function toolTouches(entries: unknown[]): Touch[] {
   return entries.flatMap((e) => callsOf(e).flatMap(callTouches));
 }
 
-function gitOut(cwd: string, ...args: string[]): string | null {
-  try {
-    return execFileSync(gitPath(), args, {
-      cwd,
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "ignore"],
-      windowsHide: true,
-    }).trim();
-  } catch {
-    return null;
-  }
-}
-
 /**
  * The last commit on the checkout's branch before `ms`, following first
  * parents only (a side branch's commit merged later wasn't on the branch
@@ -273,7 +259,7 @@ function gitOut(cwd: string, ...args: string[]): string | null {
  * there, so the staleness check rechecks them when their files have moved on.
  */
 export function commitBefore(checkout: string, ms: number): string | undefined {
-  const before = gitOut(
+  const before = gitLine(
     checkout,
     "rev-list",
     "-1",
@@ -284,7 +270,7 @@ export function commitBefore(checkout: string, ms: number): string | undefined {
   const sha =
     before ||
     (
-      gitOut(
+      gitLine(
         checkout,
         "rev-list",
         "--first-parent",
@@ -304,7 +290,8 @@ function existingDir(p: string): { dir: string; rest: string } | null {
   for (;;) {
     try {
       if (existsSync(cur)) {
-        const real = realpathSync(cur);
+        const real = checkoutPath(cur);
+        if (!real) return null;
         if (statSync(real).isDirectory()) return { dir: real, rest };
         return { dir: dirname(real), rest: join(basename(real), rest) };
       }
@@ -351,7 +338,7 @@ export function projectCandidates(
       if (toplevels.size >= MAX_DIRS) continue;
       toplevels.set(
         found.dir,
-        gitOut(found.dir, "rev-parse", "--show-toplevel"),
+        gitLine(found.dir, "rev-parse", "--show-toplevel"),
       );
     }
     const top = toplevels.get(found.dir);
@@ -402,7 +389,7 @@ export function projectCandidates(
       const sha = !top
         ? null
         : at === undefined
-          ? gitOut(top, "rev-parse", "HEAD")
+          ? gitLine(top, "rev-parse", "HEAD")
           : commitBefore(top, at);
       const files = [...new Set([...edited, ...read])].slice(0, MAX_FILES);
       return {

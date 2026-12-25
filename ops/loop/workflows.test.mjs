@@ -65,3 +65,15 @@ it("fetches no tool or script by a name that can move", () => {
       expect(step).toMatch(/\n +with: \{ version: \d+\.\d+\.\d+ \}$/);
   }
 });
+
+it("builds and packs without publishing authority, then publishes only that artifact", () => {
+  const job = (name) => jobs.find((j) => j.id === `release.yml ${name}`).text;
+  const pack = job("pack");
+  expect(pack).toContain("npm pack");
+  expect(pack).toContain("actions/upload-artifact@");
+  expect(pack).not.toMatch(/id-token|write|cache: pnpm|pnpm test/);
+  const publish = job("publish");
+  expect(publish).not.toMatch(/pnpm|npm (?:ci|install)\b/);
+  expect(publish).toContain("actions/download-artifact@");
+  expect(publish).toMatch(/npm publish [^\n]*\.tgz [^\n]*--ignore-scripts/);
+});

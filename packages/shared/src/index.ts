@@ -8,3 +8,4 @@ export * from "./git-path.js";
 export * from "./pi-session.js";
 export * from "./piece-hash.js";
 export * from "./saved-client.js";
+export * from "./plain-file.js";
