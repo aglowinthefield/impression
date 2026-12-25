@@ -287,7 +287,8 @@ export async function embedMemory(
         embeddingModel: providers.embeddings.model,
         embeddingDim: providers.embeddings.dimensions,
       })
-      .where(eq(memories.id, id));
+      // An edit or undo can finish while the provider is still working.
+      .where(and(eq(memories.id, id), eq(memories.content, content)));
   } catch (err) {
     console.error(
       `embedding failed for memory ${id}:`,
@@ -519,13 +520,13 @@ export async function storeMemory(
           .set({
             content: merged,
             updatedAt: new Date(),
-            ...(dup.mergedVector
-              ? {
-                  embedding: dup.mergedVector,
-                  embeddingModel: providers.embeddings.model,
-                  embeddingDim: providers.embeddings.dimensions,
-                }
-              : {}),
+            embedding: dup.mergedVector,
+            embeddingModel: dup.mergedVector
+              ? providers.embeddings.model
+              : null,
+            embeddingDim: dup.mergedVector
+              ? providers.embeddings.dimensions
+              : null,
           })
           .where(eq(memories.id, dup.id));
         if (event)

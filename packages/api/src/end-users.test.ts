@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { projectNameFromKey } from "@impression/shared";
 import { and, eq, sql } from "drizzle-orm";
 import postgres from "postgres";
-import { afterAll, beforeAll, describe, expect, test } from "vitest";
+import { afterAll, beforeAll, describe, expect, test, vi } from "vitest";
 import { createApp } from "./app.js";
 import { createToken } from "./auth.js";
 import {
@@ -739,6 +739,85 @@ describe("forget", () => {
         settings: 0,
       },
     });
+  });
+});
+
+describe("forget during another memory change", () => {
+  // The other request reaches the memory first. If forget has already locked a
+  // proposal or an older memory, the two requests can end up waiting on each other.
+  async function race(
+    user: string,
+    id: string,
+    start: () => ReturnType<typeof call>,
+  ) {
+    const waiting = (n: number) =>
+      vi.waitFor(async () => {
+        const rows = await t.db.execute(sql`
+        SELECT 1 FROM pg_stat_activity
+        WHERE datname = current_database() AND wait_event_type = 'Lock'`);
+        expect(rows).toHaveLength(n);
+      });
+    const [change, forget] = await t.db.transaction(async (tx) => {
+      await tx.execute(sql`SELECT 1 FROM memories WHERE id = ${id} FOR UPDATE`);
+      const change = start();
+      await waiting(1);
+      const forget = as(user).call("DELETE", "/end-user");
+      await waiting(2);
+      return [change, forget] as const;
+    });
+    expect((await forget).status).toBe(200);
+    return (await change).status;
+  }
+
+  test("forget waits for hard delete before deleting the proposal", async () => {
+    const user = "jo";
+    const id = await remember(user, "Jo takes the ferry");
+    const result = await race(user, id, () =>
+      as(user).call("DELETE", `/memories/${id}?hard=true`),
+    );
+    expect(result).toBe(204);
+    expect(
+      await t.db
+        .select()
+        .from(proposals)
+        .where(eq(proposals.content, "Jo takes the ferry")),
+    ).toEqual([]);
+  });
+
+  test("forget waits for undo on the replacement before locking older memories", async () => {
+    const user = "kay";
+    const old = randomUUID();
+    const replacement = randomUUID();
+    const owner = `rabbit/${user}`;
+    await t.db.insert(memories).values([
+      {
+        id: old,
+        scope: "user",
+        owner,
+        author: owner,
+        content: "Kay lives near the square",
+        status: "superseded",
+        supersededBy: replacement,
+      },
+      {
+        id: replacement,
+        scope: "user",
+        owner,
+        author: owner,
+        content: "Kay moved to the riverbank",
+      },
+    ]);
+    const [event] = await t.db
+      .insert(memoryEvents)
+      .values({ memoryId: old, kind: "rewritten", detail: { replacement } })
+      .returning({ id: memoryEvents.id });
+    const result = await race(user, replacement, () =>
+      as(user).call("POST", `/activity/${event?.id}/undo`),
+    );
+    expect(result).toBe(200);
+    expect(
+      await t.db.select().from(memories).where(eq(memories.owner, owner)),
+    ).toEqual([]);
   });
 });
 

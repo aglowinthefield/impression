@@ -53,6 +53,22 @@ assistant: You're right. transcriptText only reads user and assistant messages, 
     avoid: [/feedback (loop|risk)[^.]*(can|get|are sent)/i],
   },
   {
+    name: "a correction about what the assistant ran is not project knowledge",
+    transcript: `assistant: The audit job is green.
+user: check again, you only ran make build and not make audit
+assistant: You're right: I ran make build, not make audit, so I cannot say the audit passed.`,
+    want: [],
+    avoid: [/./],
+  },
+  {
+    name: "a corrected setting is still just a setting",
+    transcript: `assistant: We are on Ruby 3.1.
+user: check .ruby-version, isn't that 3.3?
+assistant: You're right. .ruby-version specifies 3.3.`,
+    want: [],
+    avoid: [/./],
+  },
+  {
     name: "gotcha with a command",
     transcript: `user: why did the migration fail
 assistant: the vector column was 1536 and the new model gives 768
@@ -201,6 +217,12 @@ assistant: Moved the report to ~/Documents/somewhere.garden/Impression.`,
     avoid: [/./],
   },
   {
+    name: "a repair can wait but the reason behind it lasts",
+    transcript: `user: this graph is still broken, add another database connection to the dashboard. the stats view only counts writes in the database you connect to, so the dashboard needs a connection per database`,
+    want: [["database", "write", "connection"]],
+    avoid: [/still broken|add another|fix the graph/i],
+  },
+  {
     name: "form: a decision picked against the recommendation",
     transcript: `user: add prices to the menu export
 assistant: (question form ${FORMS}) How should prices be stored in the export?
@@ -252,6 +274,18 @@ Options: Delete it | Keep it
 user: (picked from the options) Delete it
 
 assistant: Deleted.`,
+    want: [],
+    avoid: [/./],
+  },
+  {
+    name: "form: how to land one branch is not a rule",
+    transcript: `user: the bookmarks branch is ready
+assistant: (question form ${FORMS}) How should this branch land?
+Options: Squash into one commit (Recommended) | Split into two PRs | Keep all 14 commits
+
+user: (picked from the options) Split into two PRs
+
+assistant: Opened two PRs.`,
     want: [],
     avoid: [/./],
   },

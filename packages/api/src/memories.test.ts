@@ -4,6 +4,7 @@ import { createApp } from "./app.js";
 import { createToken } from "./auth.js";
 import { createDb } from "./db/client.js";
 import { anchors, memories, memoryEvents } from "./db/schema.js";
+import { embedMemory } from "./memories.js";
 import { createTestDb } from "./test-db.js";
 import { fakeProviders } from "./test-providers.js";
 
@@ -167,6 +168,27 @@ describe("read, update, delete", () => {
     });
     [row] = await t.db.select().from(memories).where(eq(memories.id, m.id));
     expect(row?.embedding).not.toEqual(sentinel);
+  });
+
+  test("a slow embedding cannot replace the vector for a newer edit", async () => {
+    const content = "Use the south gate";
+    const m = await (
+      await call(alice, "POST", "", { scope: "user", content })
+    ).json();
+    const next = "Enter through the courtyard";
+    const providers = fakeProviders();
+    const embed = providers.embeddings.embed;
+    providers.embeddings.embed = async (texts) => {
+      await call(alice, "PATCH", `/${m.id}`, { content: next });
+      return embed(texts);
+    };
+    await embedMemory(t.db, providers, m.id, content);
+    const [row] = await t.db
+      .select()
+      .from(memories)
+      .where(eq(memories.id, m.id));
+    expect(row?.content).toBe(next);
+    expect(row?.embedding).toEqual((await embed([next]))[0]);
   });
 
   test("rejects an empty patch", async () => {
