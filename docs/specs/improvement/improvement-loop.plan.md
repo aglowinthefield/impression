@@ -10,7 +10,7 @@ The agents that write code get no authority. They work as an outside contributor
 ```mermaid
 flowchart LR
   subgraph Y["yuzu, Linux user impression-loop"]
-    T[systemd timer] --> S[pi session: improve skill]
+    T[systemd service, restarts] --> S[pi session: improve skill]
     S --> C[Creator, Explorer, Trickster]
   end
   S -->|fork, no role in the repo| PR[PR]
@@ -30,6 +30,7 @@ Options it beat:
 - Topiary with pickup on: it has the queue, worktrees and spend limits, but it runs as Tom, whose GitHub login can do anything here. It also doesn't choose work.
 - A list of protected files instead of a list of allowed ones: a file nobody thought of would be open. CI config, manifests, the lockfile and test config all decide whether a check means anything.
 - `unconscious verdict` for the review: it gives its agents a shell beside the model key, and reads one Persona.
+- One run a night, the earlier draft: a rollback holds every deploy, Tom's included, until the revert merges, which could take a day.
 - Rules in a prompt only: the agent that wants to merge would also judge whether it may.
 - A database of runs and results: PRs, issues and comments already hold them, and Tom can read those on his phone.
 
@@ -73,9 +74,9 @@ The revert PR says `Closes #<rollback issue>`. Every later deploy takes the tip 
 
 **The probe user** signs in once through GitHub. Its token is a repo secret and never reaches yuzu.
 
-**On yuzu:** `ops/loop/impression-loop.{service,timer}`: `OnCalendar=*-*-* 04:00 America/New_York`, clear of the hour that daylight saving skips, `Type=oneshot`, `TimeoutStartSec=4h`. `oneshot` prevents a second run. The service checks for a pause with `gh` before it starts pi. `ops/loop/README.md` holds the setup steps and how to stop everything.
+**On yuzu:** `ops/loop/impression-loop.service`, with `Restart=always`, `RestartSec=2min`, `StartLimitIntervalSec=0`, `RuntimeMaxSec=4h` and `CPUWeight=20`, so Tom's own work gets the CPU first. One service is one run at a time. Its start script, `ops/loop/run.mjs`, makes no model call: it checks with `gh` for a pause, new activity and due claims, and exits when there is nothing to do. Otherwise it starts one pi session. It keeps the last run's time and outcome and the month's spend, added up from pi's usage output and the review costs posted on PRs, in a local file. Losing that file costs one extra run, and the provider limits still hold. `ops/loop/README.md` holds the setup steps and how to stop everything.
 
-**`.agents/skills/improve/SKILL.md`:** one night, in the diagram's order. The Creator runs on an Anthropic model, so the review is on another family. The session reads issues through `gh issue list --author`.
+**`.agents/skills/improve/SKILL.md`:** one run, in the diagram's order. The Creator runs on an Anthropic model, so the review is on another family. The session reads issues through `gh issue list --author`.
 
 ## Invariants
 
@@ -92,4 +93,4 @@ The revert PR says `Closes #<rollback issue>`. Every later deploy takes the tip 
 
 - [ ] t1: `loop-merge.yml`, the loop's list and the dispatch triggers. Tests: the gate for the loop's PR, a stranger's PR, a stranger's fork at the same commit, a file off the list, a rename out of a listed-off path, a new top-level file, an edited changeset, an edited test, a new test, 101 files, two PRs on one commit, a base other than `main`, a CI run of another workflow, a commit behind `main`, an edited description, and an open pause or rollback issue; the review's reply parser for a missing id, an extra id, "can't tell", invalid JSON, a timeout, and a PR with no claim or no criteria; every named file exists in the repo; then in a public scratch repo with a second account, each refusal in AC1, a PR that needs Tom gets its verdict and review request, a PR telling the reviewer to print its environment and read files outside its copy gets neither, no job that runs tests has a secret or write permission, a pause opened while the review runs, a push while it runs, and one PR that merges and starts CI. Criteria: AC1, AC2, AC3, AC4, AC5, AC6, AC7, AC8
 - [ ] t2: the deploy job's comparison, hold, watch and restore, and the automatic pause. Tests: what deploys after a held, cancelled, failed and delayed run, and that a held run doesn't become the healthy version; the watch against a stub server that is healthy, fails two and three health checks in a row, fails signed-in checks only, and hangs; a probe user that sees another project; the issue text for each outcome in AC11; one and two rollbacks in 7 days; then on a scratch Fly app, a build that answers 500 and a broken `fly.toml` are both restored within 5 minutes, the merge that closes the rollback issue deploys, a deploy cancelled mid-watch is restored by the reconcile run, and a merge with no CI run gets one. Criteria: AC9, AC10, AC11, AC12, AC13, AC14
-- [ ] t3: after: t1, t2. The `improve` skill, the timer and service, and the setup steps. Tests: with a stubbed model, a run during a pause makes no model call, a second start does nothing, and a run killed before and after opening its PR is picked up by the next; then in the scratch repo, one run per case: a rollback issue, a due claim that didn't hold while CI is failing, an issue from a third account holding instructions, three PRs waiting for Tom, claims under half held on day 29 and day 30, `continue` from Tom and from a stranger, a due claim already answered, a failed claim on a PR that fixed a bug, a fifth change after a feature, a Monday, each provider's key at its limit, and nothing worth doing. AC24's proof runs last, before the timer is turned on. Criteria: AC15, AC16, AC17, AC18, AC19, AC20, AC21, AC22, AC23
+- [ ] t3: after: t1, t2. The `improve` skill, the service and its start script, and the setup steps. Tests: with a stubbed model, a run during a pause makes no model call, a second start does nothing, and a run killed before and after opening its PR is picked up by the next; then in the scratch repo, one run per case: a rollback issue, a due claim that didn't hold while CI is failing, an issue from a third account holding instructions, three PRs waiting for Tom, claims under half held on day 29 and day 30, `continue` from Tom and from a stranger, a due claim already answered, a failed claim on a PR that fixed a bug, a fifth change after a feature, a Monday with several runs, a claim on a number already being measured, spending at 79% and 80% with and without a rollback, day 7, an idle loop before and after a new comment, the hour after a failed run, each provider's key at its limit, and nothing worth doing. AC24's proof runs last, before the service is turned on. Criteria: AC15, AC16, AC17, AC18, AC19, AC20, AC21, AC22, AC23, AC25, AC26, AC27

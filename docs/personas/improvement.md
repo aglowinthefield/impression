@@ -6,11 +6,11 @@ status: draft
 
 ## Scope
 
-How agents choose, build, merge and check changes to this repo without Tom: the nightly run, the workflow that merges its changes, the watch after a production deploy, and the record of whether each change helped.
+How agents choose, build, merge and check changes to this repo without Tom: the loop's runs, the workflow that merges its changes, the watch after a production deploy, and the record of whether each change helped.
 
 What the changes do to memories, retrieval, agents or accounts belongs to those domains, and their invariants bind the loop as they bind anyone. The loop changes code. How stored memories improve from people's corrections belongs to memories.
 
-"The loop" is the nightly run and the GitHub account it uses. That account belongs to no person and has no role in this repo. It opens PRs from a fork.
+"The loop" is the agents' runs, one after another, and the GitHub account it uses. That account belongs to no person and has no role in this repo. It opens PRs from a fork.
 
 ## Invariants
 
@@ -39,7 +39,7 @@ None yet.
 
 ## Cost model
 
-One change a night. The eval scoreboard plan budgets $30 for three tasks, so about $10 a change and $300 a month, estimated and not measured.
+The loop runs continuously, so its monthly spending limit sets how much it does. The eval scoreboard plan budgets $30 for three tasks, so about $10 a change, estimated and not measured.
 
 ## Key files
 
