@@ -96,6 +96,19 @@ export const help = (version?: string): CliHelp => ({
       details: `Retired memories aren't extracted again. ID is ${ID}.`,
     },
     {
+      name: "dejavu",
+      group: "Memories",
+      args: "[COMMIT]",
+      summary:
+        "earlier commits your change goes back on, and why they were made",
+      details:
+        "Compares your uncommitted changes, or those of COMMIT, with earlier commits to the same files. It lists the ones your change goes back on: it puts back something they replaced, takes out something they added as a fix, or turns a number back the way it came. Only commits that say why, and are at least a day old, are listed.\nReads git on this machine and nothing else, so it needs no sign-in. Agents in Claude Code and pi are told the same after an edit; set IMPRESSION_DEJA_VU=0 to turn that off.",
+      examples: [
+        ["impression dejavu", "before you commit"],
+        ["impression dejavu HEAD~2", "a commit you already made"],
+      ],
+    },
+    {
       name: "backfill",
       group: "Memories",
       full: "[--since DATE] [--limit N] [--agents LIST] [--repo PATH] [--yes] [--dry-run] [--undo]",
