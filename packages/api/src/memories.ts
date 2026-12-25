@@ -38,6 +38,7 @@ import {
   logEvent,
   memoryLockKey,
   queueDeliveries,
+  placeBefore,
 } from "./events.js";
 import type { Providers } from "./providers/index.js";
 import {
@@ -55,15 +56,22 @@ const PRACTICE_TAG = "practice";
 /** Statuses a memory can still be merged into; the others are history. */
 const LIVE: MemoryRow["status"][] = ["active", "possibly_stale"];
 
+/**
+ * The longest a text field beside the content may be, on a save as on an
+ * import, so an import takes whatever an export holds.
+ */
+export const MAX_FIELD_CHARS = 10_000;
+
 const projectRef = z.object({
-  key: z.string().min(1),
-  name: z.string().min(1).optional(),
+  key: z.string().min(1).max(MAX_FIELD_CHARS),
+  name: z.string().min(1).max(MAX_FIELD_CHARS).optional(),
 });
 
 /** A repo-relative path. Absolute paths and `..` would point outside the checkout. */
 export const anchorPath = z
   .string()
   .trim()
+  .max(MAX_FIELD_CHARS)
   .transform((p) => p.replace(/^(\.\/)+/, ""))
   .refine(
     (p) => p.length > 0 && !p.startsWith("/") && !p.split("/").includes(".."),
@@ -74,7 +82,7 @@ export const anchorPath = z
 
 export const anchorInput = z.object({
   path: anchorPath,
-  symbol: z.string().trim().min(1).optional(),
+  symbol: z.string().trim().min(1).max(MAX_FIELD_CHARS).optional(),
   /** Commit the memory was recorded at. */
   commitSha: z
     .string()
@@ -92,10 +100,10 @@ const createBody = z.object({
   scope: z.enum(["user", "project"]),
   content: z.string().trim().min(1).max(10_000),
   project: projectRef.optional(),
-  pathPrefix: z.string().min(1).nullable().optional(),
+  pathPrefix: z.string().min(1).max(MAX_FIELD_CHARS).nullable().optional(),
   tags: z.array(tagSchema).max(10).default([]),
   confidence: z.number().min(0).max(1).optional(),
-  agent: z.string().min(1).optional(),
+  agent: z.string().min(1).max(MAX_FIELD_CHARS).optional(),
   sessionId: z.uuid().optional(),
   /** Set false to skip the duplicate and contradiction check. */
   dedup: z.boolean().default(true),
@@ -105,15 +113,23 @@ const createBody = z.object({
 const patchBody = z
   .object({
     content: z.string().trim().min(1).max(10_000),
-    pathPrefix: z.string().min(1).nullable(),
+    pathPrefix: z.string().min(1).max(MAX_FIELD_CHARS).nullable(),
     tags: z.array(tagSchema).max(10),
     /** "team" shares the memory with everyone who can see the project. Only the author can change it. */
     scope: z.enum(["project", "team"]),
     /** Needed when removing "practice": where the memory goes back to. */
     project: projectRef,
+    /**
+     * The text the edit started from. When given, the edit is refused if the
+     * memory has since changed or been retired, instead of overwriting it.
+     */
+    expectedContent: z.string(),
   })
   .partial()
-  .refine((b) => Object.keys(b).length > 0, "nothing to update");
+  .refine(
+    ({ expectedContent: _e, ...b }) => Object.keys(b).length > 0,
+    "nothing to update",
+  );
 
 const statuses = ["active", "possibly_stale", "superseded", "retired"] as const;
 
@@ -486,7 +502,12 @@ export async function storeMemory(
       // The target may have been superseded or retired since the plan was made.
       // History is never edited, so the memory is stored as new instead.
       const [target] = await tx
-        .select({ status: memories.status })
+        .select({
+          status: memories.status,
+          content: memories.content,
+          projectId: memories.projectId,
+          tags: memories.tags,
+        })
         .from(memories)
         .where(eq(memories.id, dup.id))
         .for("update");
@@ -510,6 +531,8 @@ export async function storeMemory(
           await logEvent(tx, dup.id, "merged", event, {
             before: dup.before,
             after: merged,
+            // Edited since the plan was made, `before` may be from elsewhere.
+            ...(target.content === dup.before ? placeBefore(target) : {}),
           });
       } else {
         await tx
@@ -890,7 +913,7 @@ export function memoryRoutes(db: Db, providers: Providers) {
       if (!p) return c.json(bad("project not found"), 404);
       move = { scope: "project", projectId: p.id };
     }
-    const { project: _p, ...fields } = b;
+    const { project: _p, expectedContent, ...fields } = b;
     const m = await db
       .transaction(async (tx) => {
         // A project the move names is made here, with the memory it gains.
@@ -920,9 +943,20 @@ export function memoryRoutes(db: Db, providers: Providers) {
               ? { embedding: null, embeddingModel: null, embeddingDim: null }
               : {}),
           })
-          .where(eq(memories.id, id))
+          .where(
+            and(
+              eq(memories.id, id),
+              ...(expectedContent === undefined
+                ? []
+                : [
+                    eq(memories.content, expectedContent),
+                    inArray(memories.status, ["active", "possibly_stale"]),
+                  ]),
+            ),
+          )
           .returning(memoryColumns);
-        // Deleted since it was read: roll back, so a project made above goes too.
+        // Deleted, or no longer what the edit started from, since it was read:
+        // roll back, so a project made above goes too.
         if (!m) throw new MemoryGone();
         if (contentChanged)
           await logEvent(
@@ -933,6 +967,7 @@ export function memoryRoutes(db: Db, providers: Providers) {
             {
               before: existing.content,
               after: b.content,
+              ...placeBefore(existing),
               previous: {
                 status: existing.status,
                 staleReason: existing.staleReason,
@@ -946,6 +981,11 @@ export function memoryRoutes(db: Db, providers: Providers) {
         throw err;
       });
     if (m === null) return c.json(bad("project not found"), 404);
+    if (!m && expectedContent !== undefined)
+      return c.json(
+        bad("this memory changed since you opened it, so nothing was saved"),
+        409,
+      );
     if (!m) return c.json(bad("not found"), 404);
     let row = m as MemoryRow;
     if (contentChanged) {

@@ -8,6 +8,7 @@ import {
   sessions,
   usageEvents,
   users,
+  userSettings,
 } from "./db/schema.js";
 import { renameOwner } from "./owner-rename.js";
 import { createTestDb } from "./test-db.js";
@@ -95,4 +96,26 @@ test("moves backfill spend and keeps one copy of a piece both names stored", asy
   // Signed in with GitHub, the person's spend is what they spent before.
   const access = new Access(false, user?.id as string, new Set());
   expect(await backfillSpentMicros(t.db, access, "tomgh")).toBe(20_000);
+});
+
+test("moves settings, unless the new name has its own", async () => {
+  const floorOf = async (owner: string) =>
+    (
+      await t.db
+        .select({ floor: userSettings.extractionFloor })
+        .from(userSettings)
+        .where(eq(userSettings.owner, owner))
+    ).map((r) => r.floor);
+  await t.db
+    .insert(userSettings)
+    .values({ owner: "one", extractionFloor: 0.25 });
+  await renameOwner(t.db, "one", "two");
+  expect(await floorOf("one")).toEqual([]);
+  expect(await floorOf("two")).toEqual([0.25]);
+  await t.db
+    .insert(userSettings)
+    .values({ owner: "one", extractionFloor: 0.75 });
+  await renameOwner(t.db, "one", "two");
+  expect(await floorOf("one")).toEqual([]);
+  expect(await floorOf("two")).toEqual([0.25]);
 });

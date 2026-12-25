@@ -847,6 +847,131 @@ describe("who gets a change (AC3)", () => {
     void all;
   });
 
+  test("a change waiting for a project webhook isn't sent once its memory leaves the project", async () => {
+    await remember(alice, "a memory in B makes the project", {
+      project: { key: B },
+    });
+    await addHook(alice, { url: rx.url("/all") });
+    await addHook(alice, { url: rx.url("/a"), project: A });
+    const toPractice = await remember(alice, "Alice likes terse replies");
+    const toB = await remember(alice, "Alice moved this one along");
+    const stays = await remember(alice, "A deploys on Fridays");
+    const patch = (id: string, b: unknown) =>
+      json(call(alice, "PATCH", `/memories/${id}`, b), 200);
+    await patch(toPractice.id, { tags: ["practice"] });
+    await patch(toPractice.id, { content: "Alice's private words" });
+    await patch(toB.id, { tags: ["practice"] });
+    await patch(toB.id, { tags: [], project: { key: B } });
+    await drain();
+    const got = (path: string) =>
+      rx.hits
+        .filter((h) => h.path === path)
+        .map((h) => h.json.data.memory.id as string);
+    expect(got("/a")).toEqual([stays.id]);
+    expect(got("/all").sort()).toEqual(
+      [toPractice.id, toPractice.id, toB.id, stays.id].sort(),
+    );
+    const unsent = (await deliveries()).filter((d) => d.state !== "delivered");
+    expect(unsent.map((d) => d.state)).toEqual(["cancelled", "cancelled"]);
+  });
+
+  test("a project webhook gets the text before a change only if it could have had it then", async () => {
+    await addHook(alice, { url: rx.url("/all") });
+    await addHook(alice, { url: rx.url("/a"), project: A });
+    const m = await remember(alice, "Alice's private words");
+    const patch = (b: unknown) =>
+      json(call(alice, "PATCH", `/memories/${m.id}`, b), 200);
+    const sent = async () => {
+      await drain();
+      const got = Object.fromEntries(
+        rx.hits.map((h) => [
+          h.path,
+          [h.json.data.memory.content, h.json.data.previous],
+        ]),
+      );
+      rx.reset();
+      return got;
+    };
+    await patch({ tags: ["practice"] });
+    await sent();
+
+    await patch({ tags: [], project: { key: A }, content: "one" });
+    expect(await sent()).toEqual({
+      "/all": ["one", "Alice's private words"],
+      "/a": ["one", undefined],
+    });
+    await patch({ content: "two" });
+    expect(await sent()).toEqual({
+      "/all": ["two", "one"],
+      "/a": ["two", "one"],
+    });
+    const [edit] = await t.db
+      .select({ id: memoryEvents.id })
+      .from(memoryEvents)
+      .where(
+        sql`${memoryEvents.memoryId} = ${m.id} AND detail->>'after' = 'two'`,
+      );
+    await json(call(alice, "POST", `/activity/${edit?.id}/undo`), 200);
+    expect(await sent()).toEqual({
+      "/all": ["one", "two"],
+      "/a": ["one", "two"],
+    });
+
+    // Logged before events said where the memory was.
+    await patch({ content: "three" });
+    await t.db
+      .update(memoryEvents)
+      .set({ detail: sql`${memoryEvents.detail} - 'placeBefore'` })
+      .where(eq(memoryEvents.memoryId, m.id));
+    expect(await sent()).toEqual({
+      "/all": ["three", "one"],
+      "/a": ["three", undefined],
+    });
+  });
+
+  test("a merge tells a project webhook the text before", async () => {
+    await addHook(alice, { url: rx.url("/a"), project: A });
+    const m = await remember(alice, "Tests run with vitest");
+    await drain();
+    rx.reset();
+    reply = () =>
+      JSON.stringify({ action: "duplicate", id: m.id, merged: "Merged text" });
+    await remember(alice, "Tests run with vitest, in watch mode");
+    await drain();
+    reply = () => "";
+    expect(rx.hits.map((h) => h.json.data.previous)).toEqual([
+      "Tests run with vitest",
+    ]);
+  });
+
+  test("a project webhook gets no related memory from outside its project", async () => {
+    await addHook(alice, { url: rx.url("/all") });
+    await addHook(alice, { url: rx.url("/a"), project: A });
+    const old = await remember(alice, "A used mysql", { dedup: false });
+    const next = await remember(alice, "A uses postgres", { dedup: false });
+    await drain();
+    rx.reset();
+    await logEvent(
+      t.db,
+      next.id,
+      "superseded",
+      { actor: "extraction", principal: "alice" },
+      { replaced: [{ id: old.id }] },
+    );
+    await t.db
+      .update(memories)
+      .set({ scope: "user", projectId: null, tags: ["practice"] })
+      .where(eq(memories.id, old.id));
+    await drain();
+    const related = Object.fromEntries(
+      rx.hits.map((h) => [
+        h.path,
+        h.json.data.related.map((m: { id: string }) => m.id),
+      ]),
+    );
+    expect(related).toEqual({ "/all": [old.id], "/a": [] });
+  });
+
   test("a teammate's team memory never reaches your webhooks, even in a repo you can see", async () => {
     await addHook(alice, { url: rx.url("/alice") });
     await addHook(alice, { url: rx.url("/alice-a"), project: A });

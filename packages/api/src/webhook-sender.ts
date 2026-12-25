@@ -8,7 +8,12 @@ import {
   webhookDeliveries,
   webhooks,
 } from "./db/schema.js";
-import { memoryLockName, PASS_BY } from "./events.js";
+import {
+  mayHavePrevious,
+  memoryLockName,
+  PASS_BY,
+  webhookTakes,
+} from "./events.js";
 import { toDto } from "./memories.js";
 import { startSweeps } from "./sweep-timer.js";
 import { tokenCipher } from "./token-cipher.js";
@@ -521,7 +526,7 @@ export class Webhooks {
         for (const id of [...new Set(ids)].sort())
           await conn`SELECT pg_advisory_lock_shared(hashtextextended(${memoryLockName(id)}, 0))`;
       };
-      const payload = await this.payload(c, w.owner, hold);
+      const payload = await this.payload(c, w, hold);
       if (!payload) r = "gone";
       else if (!(await this.own(c))) r = "disowned";
       else {
@@ -539,7 +544,11 @@ export class Webhooks {
     if (r === "gone")
       return this.finish(
         c,
-        { status: null, error: "the change is gone", blocked: false },
+        {
+          status: null,
+          error: "not sent: the change is gone, or its memory left the project",
+          blocked: false,
+        },
         true,
       );
     return this.finish(c, r);
@@ -676,12 +685,13 @@ export class Webhooks {
 
   /**
    * The body of one attempt, read now: the change from its event row, and the
-   * memories as they are at send time. Null when the change is gone. `hold`
-   * takes the memories' locks (`memoryLockName`) before they are read.
+   * memories as they are at send time, leaving out any this webhook may no
+   * longer get. Null when that is the changed memory, or the change is gone.
+   * `hold` takes the memories' locks (`memoryLockName`) before they are read.
    */
   async payload(
     c: Claimed,
-    owner: string,
+    webhook: Receiver,
     hold: (memoryIds: string[]) => Promise<void> = async () => {},
   ) {
     if (c.type === "memory.deleted")
@@ -739,12 +749,12 @@ export class Webhooks {
     const memoryRows = await readMemories(
       this.db,
       [memoryId, ...related],
-      owner,
+      webhook,
     );
     const memory = memoryRows.get(memoryId);
     if (!memory) return null;
     const previous =
-      c.type !== "memory.updated"
+      c.type !== "memory.updated" || !mayHavePrevious(webhook.projectId, d)
         ? undefined
         : e.kind === "undone"
           ? d.contentBefore
@@ -800,13 +810,26 @@ export class Webhooks {
   }
 }
 
-/** Memories by id as the memory API returns them, only `owner`'s, anchors left out. */
-async function readMemories(db: Db, ids: string[], owner: string) {
+/** Whose memories a webhook gets, and from which project (null for all). */
+type Receiver = Pick<typeof webhooks.$inferSelect, "owner" | "projectId">;
+
+/** Memories by id as the memory API returns them, only those `webhook` may get, anchors left out. */
+async function readMemories(db: Db, ids: string[], webhook: Receiver) {
   const rows = await db
     .select({ m: memories, key: projects.key })
     .from(memories)
     .leftJoin(projects, eq(projects.id, memories.projectId))
-    .where(and(inArray(memories.id, ids), eq(memories.owner, owner)));
+    .where(
+      and(
+        inArray(memories.id, ids),
+        eq(memories.owner, webhook.owner),
+        webhookTakes(
+          sql`${webhook.projectId}::uuid`,
+          sql`${memories.projectId}`,
+          sql`('practice' = ANY(${memories.tags}))`,
+        ),
+      ),
+    );
   return new Map(rows.map((r) => [r.m.id, toDto(r.m, r.key)]));
 }
 

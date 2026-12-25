@@ -85,6 +85,8 @@ The server limits the text, removes secrets it recognizes, and doesn't store the
 
 The [dashboard](https://impression.quest) shows what Impression saved and how often your agents received each memory. It opens on the Village, a map where each project is a village and each memory a house; the Memories tab has the full list. Use **Share with team** to share a project memory. Only you can edit it or make it private again.
 
+In **Memories**, choose **Next session** and a repo to preview the memories an agent would get starting at its root. Editing a memory here changes the saved copy. The preview uses the default 800-token budget and doesn’t count as a use. A subdirectory, a different budget or a prompt search can change what the agent receives.
+
 <details>
 <summary>Change what gets saved, manage memories in the terminal, or turn off notices</summary>
 

@@ -304,4 +304,21 @@
   .shell > .navbar > .btn {
     padding-inline: 7px;
   }
+  .shell > .navbar > span {
+    font-size: 13px;
+  }
+  .shell > .navbar > span:not(.spacer) {
+    overflow-wrap: anywhere;
+  }
+  .library:has(.next-session) > nav .menu {
+    flex-flow: row nowrap;
+    overflow-x: auto;
+    white-space: nowrap;
+  }
+  .library:has(.next-session) > nav .menu > li {
+    flex-shrink: 0;
+  }
+  .library:has(.next-session) {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }

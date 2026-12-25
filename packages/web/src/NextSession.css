@@ -1,0 +1,119 @@
+.next-session {
+  --line: color-mix(in srgb, currentColor 30%, transparent);
+  font-size: 14px;
+  line-height: 1.5;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.next-session :is(.preview-heading, .preview-summary) {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  justify-content: space-between;
+  margin: 0 0 12px;
+}
+.next-session .preview-heading {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 40%;
+  margin-bottom: 24px;
+}
+.next-session .preview-heading .courier {
+  --ground: var(--color-base-200, transparent);
+  --paper: var(--color-base-100, transparent);
+  --pen: var(--color-primary, currentColor);
+  width: 100%;
+  height: auto;
+}
+.next-session h2 {
+  font-size: 16px;
+  font-weight: 600;
+  margin-bottom: 12px;
+}
+.next-session .preview-heading select {
+  max-width: 100%;
+}
+@media (max-width: 500px) {
+  .next-session .preview-heading {
+    grid-template-columns: minmax(0, 1fr) 33%;
+    column-gap: 8px;
+  }
+}
+
+.next-session :is(.preview-summary span, .position, .practice) {
+  font:
+    12px ui-monospace,
+    monospace;
+  font-variant-numeric: tabular-nums;
+  opacity: 0.85;
+}
+.next-session .practice {
+  display: inline-block;
+  margin-bottom: 4px;
+}
+.next-session .preview-summary {
+  font-size: 13px;
+}
+.next-session ol {
+  padding: 0;
+  margin: 16px 0;
+  list-style: none;
+}
+.next-session li {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 12px;
+  border-top: 1px solid var(--line);
+  padding: 14px 0;
+}
+.next-session li p {
+  white-space: pre-wrap;
+  margin: 0;
+}
+.next-session .position {
+  line-height: 21px;
+}
+.next-session li button,
+.next-session [role="alert"] button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 6px;
+  cursor: pointer;
+  border-radius: 3px;
+  font-size: 13px;
+  font-weight: 500;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.next-session li button:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+.next-session li button:hover:not(:disabled),
+.next-session li button.commit {
+  background: var(--color-base-content);
+  color: var(--color-base-100);
+  text-decoration: none;
+}
+.next-session .correction {
+  grid-column: 2/-1;
+}
+.next-session textarea {
+  display: block;
+  width: 100%;
+  border: 1px solid currentColor;
+  border-radius: 3px;
+  padding: 8px;
+  font: inherit;
+  margin-bottom: 8px;
+  resize: vertical;
+}
+.next-session .correction button {
+  padding: 5px 12px;
+  margin-right: 4px;
+}
+.next-session [role="alert"] {
+  margin-top: 8px;
+}

@@ -116,7 +116,51 @@ function matching(
 ): SQL {
   return sql`w.owner = ${owner} AND w.state = 'active'
       AND ${event} = ANY(w.events)
-      AND (w.project_id IS NULL OR (w.project_id = ${projectId} AND NOT ${isPractice}))`;
+      AND ${webhookTakes(sql`w.project_id`, projectId, isPractice)}`;
+}
+
+/**
+ * Whether a webhook for project `hookProject`, or for all when null, may get a
+ * memory: a webhook with a project takes only that project's, never practices.
+ * Asked when a change is queued and again when it is sent, since the memory may
+ * have moved in between.
+ */
+export function webhookTakes(
+  hookProject: SQL,
+  projectId: SQL,
+  isPractice: SQL,
+): SQL {
+  return sql`(${hookProject} IS NULL OR (${hookProject} = ${projectId} AND NOT ${isPractice}))`;
+}
+
+/**
+ * Where a memory was before a change, for the event's `detail`: with
+ * `mayHavePrevious`, it decides which webhooks may get the text from then.
+ */
+export const placeBefore = (m: {
+  projectId: string | null;
+  tags: string[];
+}) => ({
+  placeBefore: {
+    projectId: m.projectId,
+    practice: m.tags.includes("practice"),
+  },
+});
+
+/**
+ * Whether a webhook for project `hookProject`, or for all when null, could have
+ * had the text before a change, by the rule of `webhookTakes`. An event that
+ * doesn't say where the memory was counts as no for a webhook with a project.
+ */
+export function mayHavePrevious(
+  hookProject: string | null,
+  detail: Record<string, unknown>,
+): boolean {
+  if (hookProject === null) return true;
+  const was = detail.placeBefore as
+    | ReturnType<typeof placeBefore>["placeBefore"]
+    | undefined;
+  return was?.projectId === hookProject && was.practice === false;
 }
 
 /**
