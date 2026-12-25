@@ -119,9 +119,17 @@ const patchBody = z
     scope: z.enum(["project", "team"]),
     /** Needed when removing "practice": where the memory goes back to. */
     project: projectRef,
+    /**
+     * The text the edit started from. When given, the edit is refused if the
+     * memory has since changed or been retired, instead of overwriting it.
+     */
+    expectedContent: z.string(),
   })
   .partial()
-  .refine((b) => Object.keys(b).length > 0, "nothing to update");
+  .refine(
+    ({ expectedContent: _e, ...b }) => Object.keys(b).length > 0,
+    "nothing to update",
+  );
 
 const statuses = ["active", "possibly_stale", "superseded", "retired"] as const;
 
@@ -905,7 +913,7 @@ export function memoryRoutes(db: Db, providers: Providers) {
       if (!p) return c.json(bad("project not found"), 404);
       move = { scope: "project", projectId: p.id };
     }
-    const { project: _p, ...fields } = b;
+    const { project: _p, expectedContent, ...fields } = b;
     const m = await db
       .transaction(async (tx) => {
         // A project the move names is made here, with the memory it gains.
@@ -935,9 +943,20 @@ export function memoryRoutes(db: Db, providers: Providers) {
               ? { embedding: null, embeddingModel: null, embeddingDim: null }
               : {}),
           })
-          .where(eq(memories.id, id))
+          .where(
+            and(
+              eq(memories.id, id),
+              ...(expectedContent === undefined
+                ? []
+                : [
+                    eq(memories.content, expectedContent),
+                    inArray(memories.status, ["active", "possibly_stale"]),
+                  ]),
+            ),
+          )
           .returning(memoryColumns);
-        // Deleted since it was read: roll back, so a project made above goes too.
+        // Deleted, or no longer what the edit started from, since it was read:
+        // roll back, so a project made above goes too.
         if (!m) throw new MemoryGone();
         if (contentChanged)
           await logEvent(
@@ -962,6 +981,11 @@ export function memoryRoutes(db: Db, providers: Providers) {
         throw err;
       });
     if (m === null) return c.json(bad("project not found"), 404);
+    if (!m && expectedContent !== undefined)
+      return c.json(
+        bad("this memory changed since you opened it, so nothing was saved"),
+        409,
+      );
     if (!m) return c.json(bad("not found"), 404);
     let row = m as MemoryRow;
     if (contentChanged) {
