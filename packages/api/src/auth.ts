@@ -6,7 +6,11 @@ import { createMiddleware } from "hono/factory";
 import { Access, ADMIN_ACCESS } from "./access.js";
 import type { Db } from "./db/client.js";
 import { apiTokens } from "./db/schema.js";
-import { ReauthRequired, type RepoAccess } from "./repo-access.js";
+import {
+  ReauthRequired,
+  RefreshTooSoon,
+  type RepoAccess,
+} from "./repo-access.js";
 
 export const TOKEN_PREFIX = "imp_";
 
@@ -62,6 +66,10 @@ function clientIp(c: Context): string | null {
     return null;
   }
 }
+
+/** Whether the request's access must come from GitHub now, not from the cache. */
+export const wantsFreshAccess = (c: Context) =>
+  c.req.query("projects") === "fresh";
 
 /**
  * Requires `Authorization: Bearer <token>` matching an unrevoked token. Sets
@@ -139,11 +147,16 @@ export function requireAuth(db: Db, repoAccess?: RepoAccess) {
     if (!row.userId) {
       c.set("access", ADMIN_ACCESS());
     } else {
+      const fresh = wantsFreshAccess(c);
+      if (fresh && !repoAccess)
+        return c.json({ error: "GitHub sign-in isn't configured" }, 503);
       try {
         // Without GitHub sign-in configured, a GitHub user's token reaches nothing.
-        const repos = repoAccess
-          ? await repoAccess.reposFor(row.userId)
-          : new Set<string>();
+        const repos = !repoAccess
+          ? new Set<string>()
+          : fresh
+            ? await repoAccess.freshReposFor(row.userId)
+            : await repoAccess.reposFor(row.userId);
         c.set("access", new Access(false, row.userId, repos));
       } catch (err) {
         if (err instanceof ReauthRequired) {
@@ -152,6 +165,8 @@ export function requireAuth(db: Db, repoAccess?: RepoAccess) {
             401,
           );
         }
+        if (err instanceof RefreshTooSoon)
+          return c.json({ error: err.message }, 503);
         return c.json({ error: "couldn't check GitHub access" }, 503);
       }
     }
