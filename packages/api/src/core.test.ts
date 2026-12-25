@@ -286,3 +286,25 @@ test("a dashboard preview shows the same set without logging a serve or exposing
     expect.objectContaining({ id: shared, editable: true }),
   ]);
 });
+
+test("an edit made from old text or on a retired memory is refused, and one made from the current text lands", async () => {
+  const id = await add("Tide tables are in UTC.");
+  const edit = (content: string, expectedContent: string) =>
+    call("PATCH", `/memories/${id}`, { content, expectedContent });
+  expect((await edit("In local time.", "Tide tables are in GMT.")).status).toBe(
+    409,
+  );
+  expect(
+    (await edit("Tide tables are in local time.", "Tide tables are in UTC."))
+      .status,
+  ).toBe(200);
+  await t.db
+    .update(memories)
+    .set({ status: "retired" })
+    .where(eq(memories.id, id));
+  expect(
+    (await edit("Back again.", "Tide tables are in local time.")).status,
+  ).toBe(409);
+  const [m] = await t.db.select().from(memories).where(eq(memories.id, id));
+  expect(m?.content).toBe("Tide tables are in local time.");
+});

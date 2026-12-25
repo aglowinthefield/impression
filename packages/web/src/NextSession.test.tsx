@@ -64,8 +64,16 @@ test("selecting Next session previews the selected repo, with practices first, t
     "/api/memories/m1",
     expect.objectContaining({
       method: "PATCH",
-      body: JSON.stringify({ content: "One long pulse." }),
+      body: JSON.stringify({
+        content: "One long pulse.",
+        expectedContent: "Two short pulses.",
+      }),
     }),
+  );
+  await waitFor(() =>
+    expect(document.activeElement).toBe(
+      screen.getByRole("button", { name: "Edit memory 2" }),
+    ),
   );
   expect(
     fetch.mock.calls.filter(([url]) => url.startsWith("/api/core?")),

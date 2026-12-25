@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Check, Pencil } from "lucide-react";
 import { Courier } from "./Courier";
 import { api } from "./api";
@@ -37,7 +37,7 @@ function Correction({
     try {
       await api(`/memories/${item.id}`, {
         method: "PATCH",
-        body: { content: text.trim() },
+        body: { content: text.trim(), expectedContent: item.content },
       });
     } catch (e) {
       setSaving(false);
@@ -88,16 +88,22 @@ function Correction({
 export function NextSession({
   project,
   filter,
-  onChange,
 }: {
   project: string;
   filter?: ReactNode;
-  onChange?: () => void;
 }) {
   const [preview, setPreview] = useState<Preview | null>(null);
   const [error, setError] = useState("");
   const [editing, setEditing] = useState("");
   const [revision, setRevision] = useState(0);
+  const [refocus, setRefocus] = useState("");
+  const heading = useRef<HTMLHeadingElement>(null);
+  // After an edit, focus goes back to that memory, or to the heading if it left the list.
+  useEffect(() => {
+    if (!refocus || !preview) return;
+    (document.getElementById(`edit-${refocus}`) ?? heading.current)?.focus();
+    setRefocus("");
+  }, [refocus, preview]);
   useEffect(() => {
     if (!project) return;
     let current = true;
@@ -130,8 +136,8 @@ export function NextSession({
     <section className="next-session" aria-label="Next session">
       <header className="preview-heading">
         <div>
-          <h2>
-            Next <em>session</em>
+          <h2 ref={heading} tabIndex={-1}>
+            Next session
           </h2>
           {filter}
         </div>
@@ -178,11 +184,14 @@ export function NextSession({
                   {m.id === editing ? (
                     <Correction
                       item={m}
-                      cancel={() => setEditing("")}
+                      cancel={() => {
+                        setEditing("");
+                        setRefocus(m.id);
+                      }}
                       done={() => {
                         setEditing("");
+                        setRefocus(m.id);
                         reload();
-                        onChange?.();
                       }}
                     />
                   ) : (
@@ -202,6 +211,7 @@ export function NextSession({
                       {m.editable && (
                         <button
                           type="button"
+                          id={`edit-${m.id}`}
                           disabled={!!editing}
                           aria-label={`Edit memory ${i + 1}`}
                           onClick={() => setEditing(m.id)}
