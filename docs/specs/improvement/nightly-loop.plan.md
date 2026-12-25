@@ -41,29 +41,35 @@ No product schema or API change.
 
 **The loop's list**, `ops/loop/may-change.txt`, in gitignore syntax and read from `main`:
 
-- allowed: `packages/*/src/**`, `docs/**`, `README.md`, `.changeset/*.md` when the file is new
-- not `docs/personas/**`
-- in `packages/api/src/`, not `db/`, `providers/`, `eval/`, `app.ts`, `access.ts`, `auth.ts`, `github-auth.ts`, `github.ts`, `repo-access.ts`, `tokens.ts`, `token-cli.ts`, `token-cipher.ts`, `end-user.ts`, `waitlist.ts`, `waitlist-cli.ts`, `scrub.ts`, `webhook-address.ts`, `extract.ts`, `dream.ts`, `recheck.ts`, `reconcile.ts`, `search.ts`, `session-start.ts`, `core.ts`, `test-db.ts`, `test-global-setup.ts`, `test-providers.ts`, `test-receiver.ts`
+- allowed: `packages/*/src/**`, `docs/*.md`, `README.md`, `.changeset/*.md` when the file is new
+- in `packages/api/src/`, not `db/`, `providers/`, `eval/`, `app.ts`, `config.ts`, `access.ts`, `auth.ts`, `github-auth.ts`, `github.ts`, `repo-access.ts`, `tokens.ts`, `token-cli.ts`, `token-cipher.ts`, `end-user.ts`, `waitlist.ts`, `waitlist-cli.ts`, `scrub.ts`, `webhook-address.ts`, `memories.ts`, `sessions.ts`, `evals.ts`, `extract.ts`, `dream.ts`, `recheck.ts`, `reconcile.ts`, `search.ts`, `session-start.ts`, `core.ts`, `test-db.ts`, `test-global-setup.ts`, `test-providers.ts`, `test-receiver.ts`
+- not `packages/cli/src/login.ts`
 
-`memories.ts` and `sessions.ts` stay allowed. They call the scrubber and the access checks, so the review judges memories/I1 and I2 on them, and AC4 keeps their existing tests in force.
+**`.github/workflows/loop-merge.yml`** on `workflow_run` of `ci` completed. GitHub always runs `main`'s version of it. One concurrency group, `queue: max`. For a fork, the event lists no PR, so the gate finds it by head SHA and head repo, and refuses unless exactly one open PR matches.
 
-**`.github/workflows/loop-merge.yml`** on `workflow_run` of `ci` completed. GitHub always runs `main`'s version of it. One concurrency group, `queue: max`. For a fork, the event lists no PR, so the gate finds it by head SHA and head repo.
+1. `gate`: read-only token, no checkout of the PR. Checks the CI run's workflow id, event and result, the PR's base, the author's numeric id, and the changed files including the old names of renamed ones, all from the GitHub API. Outputs `merge`, `tom` or `skip`, and a hash of the PR's title and body. CI tests the merge of the PR with `main`. That equals the head commit's files, because the head contains the tip of `main`.
+2. `review`: `contents: read` and `OPENAI_LOOP_KEY`. pi runs in a container that mounts a copy of the PR's files read-only and has no other mount, secret or network than a small proxy on the runner, which adds the key. It runs `pi -p --tools read,grep,find,ls` with extensions, skills and project context off, on `openai/gpt-6.3-astra`. The reply is JSON, checked against a schema and against the ids it was asked to judge.
+3. `finish`: `contents`, `pull-requests`, `issues` and `actions` write, no model key. Posts the verdict. Repeats the gate, compares the hash, then runs `gh pr merge --squash --match-head-commit <sha>`.
 
-1. `gate`: read-only token, no checkout of the PR. Compares the author's numeric id, the CI result, the changed files including the old names of renamed ones, and removed lines in test files, all from the GitHub API. Outputs `merge`, `tom` or `skip`.
-2. `review`: `contents: read` and `OPENAI_LOOP_KEY`. Fetches the PR's files as data, installs nothing from them, and runs `pi -p --tools read,grep,find,ls` with extensions, skills and project context off, on `openai/gpt-6.3-astra`. The reply is JSON, checked against a schema and against the ids it was asked to judge.
-3. `finish`: `contents`, `pull-requests`, `issues` and `actions` write, no model key. Posts the verdict, with the key's value redacted. Repeats the gate, then runs `gh pr merge --squash --match-head-commit <sha>`.
+A merge made with a workflow's token starts no `push` workflows, so `finish` then starts `ci.yml` and `release.yml` with `gh workflow run`. Both gain a `workflow_dispatch` trigger. `unconscious-tasks.yml` isn't started, since the loop takes no Unconscious Development tasks.
 
-A merge made with a workflow's token starts no `push` workflows, so `finish` then starts `ci.yml` and `release.yml` with `gh workflow run`. Both gain a `workflow_dispatch` trigger, and the deploy job accepts it on `main`.
+`release.yml` runs tests today in the job that can publish to npm. They move to a job of their own that it waits for.
 
-**Deploy job** in `ci.yml`:
+**Deploy job** in `ci.yml`, in the `deploy` concurrency group:
 
-- It runs in the `production` environment, so GitHub records each deploy's commit and result. The last successful record is the last healthy deploy.
-- It compares its commit with that one, not with the push's previous commit. Today, when a newer push replaces a waiting deploy and changes no server file, the replaced change is never deployed.
-- It skips a commit that is an ancestor of the deployed one, and every commit while a `loop:rollback` issue is open.
-- It saves the running image from `flyctl releases --image --json` and `fly.toml` from the last healthy commit. `ops/loop/watch.mjs` probes, and `flyctl deploy --image <previous> --config <previous fly.toml>` restores.
-- The old image runs the migrate step again at start, which finds nothing to apply. Migrations must work with the version before them, which goes into `docs/development.md`.
+1. Stops when a `loop:rollback` issue is open, or when the tip of `main` hasn't passed `check`. The tip's own CI run deploys it later.
+2. Checks out the tip, whichever commit started the job. Compares it with the last healthy deploy, and stops when no server file differs. Today the job compares with the push's previous commit, so a waiting deploy replaced by a push with no server change is lost.
+3. Checks the probe user. Creates a GitHub deployment record, state `in_progress`, holding the commit.
+4. Deploys and runs `ops/loop/watch.mjs`. On success, marks the record `success` with the image name. Only a finished watch does this, so the last `success` is the last healthy version. The job doesn't use a GitHub `environment:`, which would mark skipped jobs as successful.
+5. On failure, runs `flyctl deploy --image <healthy image> --config <fly.toml at the healthy commit>`, probes again, marks the record `failure` and opens the issue.
 
-The revert PR says `Closes #<rollback issue>`, so merging it lifts the hold before its deploy starts.
+For the first run, Tom's setup creates the first `success` record from the version then running.
+
+The old image runs the migrate step again at start, which finds nothing to apply. Migrations must work with the version before them, which goes into `docs/development.md`.
+
+The revert PR says `Closes #<rollback issue>`. Every later deploy takes the tip of `main`, which contains the revert, so a delayed job can't bring the broken version back.
+
+**`.github/workflows/loop-reconcile.yml`**, every 15 minutes, in the same `deploy` group. While it holds the group no deploy is running, so an `in_progress` record means one was cut off: it does step 5. When the tip of `main` has no CI run, it starts `ci.yml` and `release.yml`.
 
 **The probe user** signs in once through GitHub. Its token is a repo secret and never reaches yuzu.
 
@@ -84,6 +90,6 @@ The revert PR says `Closes #<rollback issue>`, so merging it lifts the hold befo
 
 ## Tasks
 
-- [ ] t1: `loop-merge.yml`, the loop's list and the dispatch triggers. Tests: the gate for the loop's PR, a stranger's PR, a stranger's fork at the same commit, a file off the list, a rename out of a listed-off path, a new top-level file, an edited changeset, a removed test line, an added test, a commit behind `main`, and an open pause or rollback issue; the review's reply parser for a missing id, an extra id, "can't tell", invalid JSON and a timeout; every named file exists in the repo; then in a public scratch repo with a second account, each refusal in AC1, a pause opened while the review runs, a push while it runs, and one PR that merges and starts CI. Criteria: AC1, AC2, AC3, AC4, AC5, AC6, AC7, AC8
-- [ ] t2: the deploy job's comparison, hold, watch and restore, and the automatic pause. Tests: which commit range deploys after a skipped, cancelled, failed and older run; the watch against a stub server that is healthy, fails two and three health checks in a row, fails signed-in checks only, and hangs; a probe user that sees another project; the issue text for each outcome in AC11; one and two rollbacks in 7 days; then on a scratch Fly app, a build that answers 500 and a broken `fly.toml` are both restored within 5 minutes, and the merge that closes the rollback issue deploys. Criteria: AC9, AC10, AC11, AC12, AC13
-- [ ] t3: after: t1, t2. The `improve` skill, the timer and service, and the setup steps. Tests: with a stubbed model, a run during a pause makes no model call, a second start does nothing, and a run killed before and after opening its PR is picked up by the next; then in the scratch repo, one run per case: a rollback issue, a due claim that didn't hold while CI is failing, an issue from a third account holding instructions, three PRs waiting for Tom, claims under half held on day 29 and day 30, a Monday, a key at its limit, and nothing worth doing. Criteria: AC14, AC15, AC16, AC17, AC18, AC19, AC20, AC21, AC22
+- [ ] t1: `loop-merge.yml`, the loop's list and the dispatch triggers. Tests: the gate for the loop's PR, a stranger's PR, a stranger's fork at the same commit, a file off the list, a rename out of a listed-off path, a new top-level file, an edited changeset, an edited test, a new test, 101 files, two PRs on one commit, a base other than `main`, a CI run of another workflow, a commit behind `main`, an edited description, and an open pause or rollback issue; the review's reply parser for a missing id, an extra id, "can't tell", invalid JSON, a timeout, and a PR with no claim or no criteria; every named file exists in the repo; then in a public scratch repo with a second account, each refusal in AC1, a PR that needs Tom gets its verdict and review request, a PR telling the reviewer to print its environment and read files outside its copy gets neither, no job that runs tests has a secret or write permission, a pause opened while the review runs, a push while it runs, and one PR that merges and starts CI. Criteria: AC1, AC2, AC3, AC4, AC5, AC6, AC7, AC8
+- [ ] t2: the deploy job's comparison, hold, watch and restore, and the automatic pause. Tests: what deploys after a held, cancelled, failed and delayed run, and that a held run doesn't become the healthy version; the watch against a stub server that is healthy, fails two and three health checks in a row, fails signed-in checks only, and hangs; a probe user that sees another project; the issue text for each outcome in AC11; one and two rollbacks in 7 days; then on a scratch Fly app, a build that answers 500 and a broken `fly.toml` are both restored within 5 minutes, the merge that closes the rollback issue deploys, a deploy cancelled mid-watch is restored by the reconcile run, and a merge with no CI run gets one. Criteria: AC9, AC10, AC11, AC12, AC13, AC14
+- [ ] t3: after: t1, t2. The `improve` skill, the timer and service, and the setup steps. Tests: with a stubbed model, a run during a pause makes no model call, a second start does nothing, and a run killed before and after opening its PR is picked up by the next; then in the scratch repo, one run per case: a rollback issue, a due claim that didn't hold while CI is failing, an issue from a third account holding instructions, three PRs waiting for Tom, claims under half held on day 29 and day 30, `continue` from Tom and from a stranger, a due claim already answered, a failed claim on a PR that fixed a bug, a fifth change after a feature, a Monday, each provider's key at its limit, and nothing worth doing. AC24's proof runs last, before the timer is turned on. Criteria: AC15, AC16, AC17, AC18, AC19, AC20, AC21, AC22, AC23

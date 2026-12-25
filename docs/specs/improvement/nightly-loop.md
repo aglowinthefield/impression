@@ -20,6 +20,7 @@ The loop has free choice of work: bugs, speed, tests, simpler code, documentatio
 - Publishing to npm. Merging the Release PR stays with Tom, because plugin users get that code on their own machines.
 - Changing prompts, default models or similarity settings in the listed files without Tom. The eval scoreboard ([#184](https://github.com/aglowinthefield/impression/issues/184)) has to show their effect first. Tom can open those files to the loop later.
 - Improving stored memories from people's corrections. That is product behaviour with its own specs.
+- Writing spec files or taking on issues labelled for Unconscious Development. A merged spec starts work that runs as Tom, so the loop keeps its criteria in the PR.
 - Working in other repos, including Unconscious Development and Topiary.
 - Limiting Tom, or agents he starts himself. They merge and push as today.
 - Several changes at once. One at a time keeps it clear which change broke production or moved a number.
@@ -55,42 +56,43 @@ flowchart TB
 Merging:
 
 - AC1: The loop's GitHub account has no role in the repo. It can open issues and PRs and comment, as anyone can. GitHub refuses it a push, a merge, a label, a commit status, and closing or editing Tom's issues.
-- AC2: A workflow that runs as `main` defines it merges a PR only when all of these hold: the loop's account opened it from its own fork, CI passed on the head commit, that commit contains the tip of `main`, the PR changes only files on the loop's list, and the review approved that commit. It checks the head, the tip of `main` and the pause again directly before it merges. It never merges anyone else's PR.
-- AC3: The loop's list holds source files under each package's `src`, `docs/` outside the Personas, the README, and new changesets. Anything not on it needs Tom, including files that don't exist yet. These source files are also left off it: sign-in, access, token and secret-scrubbing code, the server's route setup, database schema, extraction, dreaming, recheck, dedupe, search and session start, model providers, evals, and shared test setup.
-- AC4: A PR that removes or changes a line in an existing test file or snapshot needs Tom.
+- AC2: A workflow that runs as `main` defines it merges a PR only when all of these hold: the loop's account opened it from its own fork, it targets `main`, this repo's CI passed on the head commit, that commit contains the tip of `main`, the PR changes only files on the loop's list, and the review approved that commit. Directly before it merges, it checks again the head, the PR's title and text, the tip of `main`, and the pause. A PR of more than 100 files needs Tom. It never merges anyone else's PR.
+- AC3: The loop's list holds source files under each package's `src`, the guides directly in `docs/`, the README, and new changesets. Anything not on it needs Tom, including files that don't exist yet. These source files are also left off it: sign-in, access, token and secret-scrubbing code, the server's configuration, route setup, memory, session and eval routes, the CLI's login, database schema, extraction, dreaming, recheck, dedupe, search and session start, model providers, evals, and shared test setup.
+- AC4: A PR that changes an existing test file or snapshot in any way needs Tom. New test files don't.
 - AC5: When a PR needs Tom, the workflow still reviews it, posts the verdict, says which file is the reason, and asks for his review. Merging it is his approval.
-- AC6: The review uses an OpenAI model with read-only file tools and no way to run commands. It gets the PR's acceptance criteria and claim and every Persona as `main` has it. It approves only when every criterion is met, every invariant holds, and nothing a person uses is removed. It refuses a PR with no criteria or no claim. A crash, a timeout, a missing verdict for any criterion or invariant, or "can't tell" is a refusal. The verdict is posted on the PR.
-- AC7: The PR's code runs only in CI jobs that hold no secret and can't write to the repo.
-- AC8: While an issue labelled `loop:pause` is open, the workflow merges nothing. While one labelled `loop:rollback` is open, it merges only a PR that closes that issue.
+- AC6: The review uses an OpenAI model that can read a copy of the repo and nothing else, can't run commands, and can't reach the model key. It gets the PR's acceptance criteria and claim and every Persona as `main` has it. It approves only when every criterion is met, every invariant holds, and nothing a person uses is removed. It refuses a PR with no criteria or no claim. A crash, a timeout, a missing verdict for any criterion or invariant, or "can't tell" is a refusal. The verdict is posted on the PR.
+- AC7: Tests run only in CI jobs that hold no secret, can't write to the repo and can't publish to npm. That holds for a PR, for `main` and for a release.
+- AC8: While an issue labelled `loop:pause` is open, the workflow starts no merge. While one labelled `loop:rollback` is open, it merges only a PR that closes that issue.
 
 After a deploy:
 
 - AC9: After each production deploy, whoever merged it, a watch runs for 10 minutes from the moment the deploy command succeeds. It checks the health address every 15 s, and once a minute makes one session-start request and one search as a probe user. A failure is any answer but 200, or none within 5 s. Three failed health checks in a row, or two failed signed-in checks in a row, is a broken deploy.
-- AC10: The probe user can see no project but its own, which holds synthetic memories. The deploy job checks that before the watch, and fails without restoring anything when it isn't so.
+- AC10: The probe user can see no project but its own, which holds synthetic memories. The deploy job checks that before it deploys, and deploys nothing when it isn't so.
 - AC11: When the deploy command fails or the watch finds a broken deploy, the last healthy version is started again within 5 minutes, with the deploy settings it ran with. The job fails and opens an issue labelled `loop:rollback`, assigned to Tom, naming the commit, the failed check and the restored version. When there is no earlier version, or it isn't healthy once restored, the issue says production is still broken.
-- AC12: A deploy covers every server change since the last healthy deploy, so a skipped, cancelled or failed one is included in the next. A commit older than the deployed one is never deployed. While a rollback issue is open nothing is deployed, and the first merge after it closes, or the one that closes it, deploys.
-- AC13: The second rollback within 7 days of a deploy containing a loop change opens a `loop:pause` issue.
+- AC12: A deploy always takes the tip of `main`, once its CI has passed, when the server changed since the last deploy that finished its watch healthy. So a skipped, cancelled or failed deploy is included in the next, and an older commit is never deployed. While a rollback issue is open nothing is deployed, and the first merge after it closes, or the one that closes it, deploys.
+- AC13: When a deploy or its watch is cut off, it counts as a broken deploy, and AC11 is done within 30 minutes. When the workflow is cut off after a merge, CI, the deploy and the release job for that merge start within 30 minutes.
+- AC14: The second rollback within 7 days of a deploy containing a loop change opens a `loop:pause` issue.
 
 The nightly run:
 
-- AC14: A run starts at 04:00 New York time and is stopped after 4 hours. No second run starts while one is going. A run ends at once, with no model call, while a pause issue is open. A pause opened during a run stops merging at once, and the run may still finish its PR.
-- AC15: A run that is stopped, crashes or runs out of budget leaves at most one open PR of that night. The next run finds it on GitHub, and finishes or closes it before choosing anything new.
-- AC16: A run chooses at most one new change, from the first of these that has work: a rollback to revert, failing CI on `main`, a claim that didn't hold, a bug it can reproduce, Tom's open issues, then its own ideas. At most one of any five merged changes in a row is a new feature of its own. When nothing is worth doing, it opens no PR and says so in the weekly summary.
-- AC17: Only issues and comments by Tom, the loop's account or this repo's workflows count as work or instructions. An issue from anyone else is listed for Tom in the weekly summary and otherwise left alone.
-- AC18: Each PR states its acceptance criteria and one claim: what will be different, the value now, how to read it again, and the date to check, at most 14 days after the merge. The first run after that date comments the new value and one of held, didn't hold, or can't tell. When it didn't hold, the loop reverts the PR, unless the PR also fixed a reproduced bug.
-- AC19: With 3 PRs waiting for Tom, the loop chooses only changes it can get merged without him.
-- AC20: On Mondays the run adds a comment to one standing issue and mentions Tom, in under 200 words. It lists what merged, each claim's result, rollbacks, PRs waiting for him, issues from other people, and the month's spend by provider.
-- AC21: From 30 days after the first run, when fewer than half of the claims with a result held, the loop chooses nothing new until Tom comments `continue` on the standing issue. "Can't tell" counts as not held.
-- AC22: The loop's builder and reviewer use provider accounts of their own, whose spending limits add up to [NEEDS CLARIFICATION: monthly cap] a month. When a limit is reached, model calls fail, nothing merges, and the watch and rollback still work.
+- AC15: A run starts at 04:00 New York time and is stopped after 4 hours. No second run starts while one is going. A run ends at once, with no model call, while a pause issue is open. A pause opened during a run stops merging at once, and the run may still finish its PR.
+- AC16: A run that is stopped, crashes or runs out of budget leaves at most one open PR of that night. The next run finds it on GitHub, and finishes or closes it before choosing anything new.
+- AC17: A run chooses at most one new change, from the first of these that has work: a rollback to revert, failing CI on `main`, a claim that didn't hold, a bug it can reproduce, Tom's open issues, then its own ideas. At most one of any five merged changes in a row is a new feature of its own. When nothing is worth doing, it opens no PR and says so in the weekly summary.
+- AC18: Only issues and comments by Tom, the loop's account or this repo's workflows count as work or instructions. An issue from anyone else is listed for Tom in the weekly summary and otherwise left alone. Other people's comments on Tom's issues are ignored too.
+- AC19: Each PR states its acceptance criteria and one claim: what will be different, the value now, how to read it again, and the date to check, at most 14 days after the merge. The first run after that date comments the new value and one of held, didn't hold, or can't tell, once per PR. When it didn't hold, the loop reverts the PR, unless the PR also fixed a reproduced bug.
+- AC20: With 3 PRs waiting for Tom, the loop chooses only changes it can get merged without him.
+- AC21: On Mondays the run adds a comment to one standing issue and mentions Tom, in under 200 words. It lists what merged, each claim's result, rollbacks, PRs waiting for him, issues from other people, and the month's spend by provider.
+- AC22: From 30 days after the first run, when fewer than half of the claims with a result held, the loop chooses nothing new until Tom comments `continue` on the standing issue. "Can't tell" counts as not held.
+- AC23: The loop's builder and reviewer use provider accounts of their own, whose spending limits add up to [NEEDS CLARIFICATION: monthly cap] a month. When a limit is reached, that provider's calls fail, no PR merges without its review, and the watch and rollback still work.
   > **Open:** what is the most the loop may spend on models per month? I suggest $300: about one $10 change a night.
 
 Proof:
 
-- AC23 (after deploy): Before the first nightly run, in a public scratch repo and a scratch Fly app, the loop's account is refused everything AC1 and AC2 forbid, one allowed PR merges and deploys, and one deliberately broken deploy is restored as AC11 says.
+- AC24 (after deploy): Before the first nightly run, in a public scratch repo and a scratch Fly app, the loop's account is refused everything AC1 and AC2 forbid, one allowed PR merges and deploys, and one deliberately broken deploy is restored as AC11 says.
 
 ## Setup note
 
-AC1 to AC8 need a public scratch repo, since GitHub treats forks and workflow events differently in private ones, and a second GitHub account. AC9 to AC13 need a scratch Fly app and a build that answers 500. AC14 to AC21 need the scratch repo and a stubbed model.
+AC1 to AC8 need a public scratch repo, since GitHub treats forks and workflow events differently in private ones, and a second GitHub account. AC9 to AC14 need a scratch Fly app and a build that answers 500. AC15 to AC23 need the scratch repo and a stubbed model.
 
 Tom sets up, once:
 
