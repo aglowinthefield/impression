@@ -25,6 +25,8 @@ const labels = ["Whole cents (Recommended)", "Decimals", "Text"];
 const options = labels.map((label) => ({ label, description: "why" }));
 const asked = `assistant: (question form) ${question}\nOptions: Whole cents (Recommended) | Decimals | Text`;
 
+const CLAUDE_SAID = `User has answered your questions: "${question}"="…"`;
+
 /** Claude Code: the call, then the answer beside the tool result. */
 const claude = (
   answers: Record<string, unknown>,
@@ -48,7 +50,7 @@ const claude = (
       message: {
         role: "user",
         content: [
-          { type: "tool_result", tool_use_id: "t1", content: "answered" },
+          { type: "tool_result", tool_use_id: "t1", content: CLAUDE_SAID },
         ],
       },
       toolUseResult: { ...input, answers, ...result },
@@ -237,6 +239,7 @@ test("AC2: ticked options and words typed beside them in a pi form", () => {
         {
           answers: [
             {
+              questionIndex: 0,
               question,
               kind: "multi",
               answer: "and log it",
@@ -249,14 +252,16 @@ test("AC2: ticked options and words typed beside them in a pi form", () => {
     ),
   ).toContain(both);
   const answer = {
+    id: "question_1",
     question,
-    answer: "",
+    answer: "Text, and log it",
     selectedOptions: ["Text", "and log it"],
     wasCustom: true,
   };
   expect(
     read(
       ...pi("ask_question", multi, {
+        questions: [{ id: "question_1", ...multi }],
         answers: [answer],
         cancelled: false,
         timedOut: false,
@@ -290,28 +295,41 @@ test("AC3: an answer to a secret question stays on the machine", () => {
   ).toBe("");
 });
 
-test("AC3: a public question whose text is a secret question's id takes only its own answer", () => {
-  const text = read(
-    ...codex(
-      {
-        api_key: { answers: ["user_note: hunter2"] },
-        pub: { answers: ["Decimals"] },
-      },
-      { id: "pub", question: "api_key" },
-      [{ id: "api_key", question: "Key?", options, isSecret: true }],
+test("AC3: a secret question drops the form, also when its id is another question's text", () => {
+  expect(
+    read(
+      ...codex(
+        {
+          api_key: { answers: ["user_note: hunter2"] },
+          pub: { answers: ["Decimals"] },
+        },
+        { id: "pub", question: "api_key" },
+        [{ id: "api_key", question: "Key?", options, isSecret: true }],
+      ),
     ),
-  );
-  expect(text).not.toContain("hunter2");
-  expect(text).toContain("assistant: (question form) api_key\n");
-  expect(text).toMatch(/\) Decimals$/);
+  ).toBe("");
 });
 
 test("AC3: a form with a password field, or any field these tools don't have, is dropped", () => {
-  const secret = { question, answer: "hunter2", wasCustom: true };
+  const secret = {
+    question,
+    options: labels,
+    answer: "hunter2",
+    wasCustom: true,
+  };
   for (const extra of [{ type: "password" }, { secret: true }, { isSecret: 1 }])
     expect(
       read(...pi("question", { question, options, ...extra }, secret)),
     ).toBe("");
+  // Only the result says so.
+  expect(read(...pi("question", { question, options }, secret))).toContain(
+    "hunter2",
+  );
+  expect(
+    read(
+      ...pi("question", { question, options }, { ...secret, isSecret: true }),
+    ),
+  ).toBe("");
   expect(
     read(...claude({ [question]: "hunter2" }, { q: { type: "password" } })),
   ).toBe("");
@@ -386,11 +404,279 @@ test("AC5: a result counts only once, for its own successful call", () => {
   const failed = {
     type: "tool_result",
     tool_use_id: "t1",
+    content: CLAUDE_SAID,
     is_error: true,
   };
   expect(
     read(use, { ...answer, message: { role: "user", content: [failed] } }),
   ).toBe("");
+});
+
+test("AC5: a call and result without a usable id never pair up", () => {
+  const [name, call, result] = PI_FORMS[0]!;
+  const forms = [
+    claude({ [question]: "Decimals" }),
+    pi(name, call, result),
+    codex({ prices: { answers: ["Decimals"] } }),
+  ];
+  for (const form of forms) {
+    expect(read(...form)).toBe(picked);
+    for (const id of [undefined, null, "", " ", 0, {}]) {
+      const lines = JSON.parse(JSON.stringify(form), (key, value) =>
+        /^(id|tool_use_id|toolCallId|call_id)$/.test(key) &&
+        /^(t1|c1|x1)$/.test(value)
+          ? id
+          : value,
+      );
+      expect(lines).not.toEqual(form);
+      expect(read(...lines)).toBe("");
+    }
+  }
+});
+
+test("AC5: Claude Code has to say the person answered", () => {
+  const [call, result] = claude({ [question]: "Decimals" });
+  const said = (content?: unknown) =>
+    read(call, {
+      ...result,
+      message: {
+        role: "user",
+        content: [{ type: "tool_result", tool_use_id: "t1", content }],
+      },
+    });
+  expect(said([{ type: "text", text: CLAUDE_SAID }])).toBe(picked);
+  expect(said("No response after 60s")).toBe("");
+  expect(said()).toBe("");
+});
+
+test("AC5: a questionnaire's stand-in for an empty field is not the person's words", () => {
+  const [name, call, result] = PI_FORMS[1]!;
+  const blank = "(no response)";
+  const answers = [{ id: "p", value: blank, label: blank, wasCustom: true }];
+  expect(read(...pi(name, call, { ...result, answers }))).toBe("");
+});
+
+/** Each form as [name, call, result], with every way each tool records an answer. */
+const typedIn = "use a library";
+const multi = { question, options, multiSelect: true };
+const plainMulti = { question, options: labels, multiSelect: true };
+const asResult = (form: [string, object, object], change: object) =>
+  [form[0], form[1], { ...form[2], ...change }] as [string, object, object];
+const KNOWN_FORMS: [string, object, object][] = [
+  ...PI_FORMS,
+  asResult(PI_FORMS[0]!, { answer: typedIn, wasCustom: true }),
+  asResult(PI_FORMS[1]!, {
+    answers: [{ id: "p", value: typedIn, label: typedIn, wasCustom: true }],
+  }),
+  asResult(PI_FORMS[2]!, {
+    answers: [{ id: "question_1", question, answer: typedIn, wasCustom: true }],
+  }),
+  [
+    "ask_question",
+    plainMulti,
+    {
+      questions: [{ id: "question_1", ...plainMulti }],
+      answers: [
+        {
+          id: "question_1",
+          question,
+          answer: `Text, ${typedIn}`,
+          selectedOptions: ["Text", typedIn],
+          wasCustom: true,
+        },
+      ],
+      cancelled: false,
+      timedOut: false,
+    },
+  ],
+  asResult(PI_FORMS[3]!, {
+    answers: [{ questionIndex: 0, question, kind: "custom", answer: typedIn }],
+  }),
+  [
+    "ask_user_question",
+    { questions: [multi] },
+    {
+      answers: [
+        {
+          questionIndex: 0,
+          question,
+          kind: "multi",
+          answer: typedIn,
+          selected: ["Text"],
+        },
+      ],
+      cancelled: false,
+    },
+  ],
+  asResult(PI_FORMS[4]!, { response: { kind: "freeform", text: typedIn } }),
+  [
+    "ask_user",
+    { question, options: titles, allowMultiple: true },
+    {
+      question,
+      options: titles,
+      response: { kind: "combined", selections: ["Text"], text: typedIn },
+      cancelled: false,
+    },
+  ],
+  ...["Decimals", typedIn].map((answer): [string, object, object] => [
+    "AskUserQuestion",
+    { questions: [{ ...multi, multiSelect: false, header: "Prices" }] },
+    {
+      questions: [{ ...multi, multiSelect: false, header: "Prices" }],
+      answers: { [question]: answer },
+      annotations: { [question]: { notes: "for the till" } },
+    },
+  ]),
+  [
+    "AskUserQuestion",
+    { questions: [multi] },
+    { questions: [multi], answers: { [question]: "Decimals, Text" } },
+  ],
+  ...["Decimals", `user_note: ${typedIn}`].map(
+    (answer): [string, object, object] => [
+      "request_user_input",
+      { questions: [{ id: "prices", header: "Prices", question, options }] },
+      { answers: { prices: { answers: [answer] } } },
+    ],
+  ),
+];
+
+const readForm = (name: string, call: object, result: object) => {
+  if (name === "AskUserQuestion") {
+    const [use, answer] = claude({});
+    const input = [{ type: "tool_use", id: "t1", name, input: call }];
+    return read(
+      { ...use, message: { content: input } },
+      { ...answer, toolUseResult: result },
+    );
+  }
+  if (name === "request_user_input") {
+    const [use, output] = codex({});
+    return read(
+      { ...use, payload: { ...use!.payload, arguments: JSON.stringify(call) } },
+      {
+        ...output,
+        payload: { ...output!.payload, output: JSON.stringify(result) },
+      },
+    );
+  }
+  return read(...pi(name, call, result));
+};
+
+const MARKS = {
+  unknownField: 1,
+  isSecret: true,
+  secret: true,
+  password: true,
+  type: "password",
+  skipped: true,
+  autoSelected: true,
+};
+const STATUSES = "answered skipped cancelled timeout option custom multi";
+
+/** Every copy of a form with one thing changed, and what was changed. */
+function* mutations(form: object): Generator<[string, any]> {
+  const objects = (v: unknown, path: string[] = []): string[][] =>
+    v && typeof v === "object"
+      ? [
+          ...(Array.isArray(v) ? [] : [path]),
+          ...Object.entries(v).flatMap(([k, x]) => objects(x, [...path, k])),
+        ]
+      : [];
+  for (const path of objects(form).filter((p) => p.length)) {
+    const change = (edit: (o: any) => void) => {
+      const copy = structuredClone(form);
+      edit(path.reduce((o: any, k) => o[k], copy));
+      return copy;
+    };
+    // Paths read the same for any question, option or answer.
+    const at = path
+      .filter((k) => !/^\d+$/.test(k))
+      .map((k) => (k === question ? "*" : k))
+      .join(".");
+    const object = path.reduce((o: any, k) => o[k], form as any);
+    for (const [key, value] of Object.entries(object)) {
+      const name = key === question ? "*" : key;
+      // Leaving out `false` or an empty list can mean the same as writing it.
+      const said = /^(true|false|\[\])$/.exec(JSON.stringify(value))?.[0];
+      yield [
+        `remove ${at}.${name}${said ? ` ${said}` : ""}`,
+        change((o) => delete o[key]),
+      ];
+      if (typeof value === "boolean")
+        yield [`flip ${at}.${name}`, change((o) => (o[key] = !value))];
+      if (key === "status" || key === "kind")
+        for (const status of STATUSES.split(" "))
+          if (status !== value)
+            yield [`${at}.${name}=${status}`, change((o) => (o[key] = status))];
+    }
+    for (const [key, value] of Object.entries(MARKS))
+      yield [`add ${at}.${key}`, change((o) => (o[key] = value))];
+    for (const key of ["cancelled", "timedOut"])
+      yield [`set ${at}.${key}`, change((o) => (o[key] = true))];
+  }
+}
+
+/** Changes that leave what the person was asked and said as clear as before. */
+const HARMLESS: Record<string, string[]> = {
+  AskUserQuestion: [
+    "remove call.questions.header",
+    "remove call.questions.multiSelect false",
+    "remove call.questions.options.description",
+    // The note goes; the answer it was on stands.
+    "remove result.annotations",
+    "remove result.annotations.*",
+    "remove result.annotations.*.notes",
+    "remove result.questions.header",
+    "remove result.questions.multiSelect false",
+    "remove result.questions.options.description",
+  ],
+  ask_question: ["remove result.questions.multiSelect false"],
+  ask_user: [
+    // The result names one pick, so whether more were allowed changes nothing.
+    "flip call.allowMultiple",
+    "remove call.allowMultiple true",
+    "remove call.questions.options []",
+    "remove result.questions.options []",
+  ],
+  ask_user_question: [
+    "remove call.questions.header",
+    "remove call.questions.options.description",
+  ],
+  question: ["remove call.options.description"],
+  questionnaire: [
+    "remove call.questions.options.description",
+    "remove result.questions.label",
+    "remove result.questions.options.description",
+  ],
+  request_user_input: [
+    "remove call.questions.header",
+    "remove call.questions.options.description",
+  ],
+};
+
+test("AC5: a known form with any one thing changed is dropped, unless the change is harmless", () => {
+  const kept: Record<string, Set<string>> = {};
+  let dropped = 0;
+  for (const [name, call, result] of KNOWN_FORMS) {
+    expect(readForm(name, call, result)).toContain("\n\nuser: (");
+    // Through JSON, so a change to the call can't reach the result.
+    const form = JSON.parse(JSON.stringify({ call, result }));
+    for (const [change, changed] of mutations(form)) {
+      if (readForm(name, changed.call, changed.result) === "") dropped++;
+      else (kept[name] ??= new Set()).add(change);
+    }
+  }
+  expect(dropped).toBeGreaterThan(1_000);
+  expect(
+    Object.fromEntries(
+      Object.entries(kept).map(([name, changes]) => [
+        name,
+        [...changes].sort(),
+      ]),
+    ),
+  ).toEqual(HARMLESS);
 });
 
 test("AC5: tool output and unknown picks never become the person's words", () => {
@@ -445,7 +731,12 @@ test("AC6: an oversized form is dropped, not repeated or cut", () => {
   const typed = { type: "user", message: { content: "use tabs" } };
   const big = "x".repeat(100_000);
   const many = Array.from({ length: 200 }, () => ({ question, options }));
-  const pasted = { question, answer: "x".repeat(4_001), wasCustom: true };
+  const pasted = {
+    question,
+    options: labels,
+    answer: "x".repeat(4_001),
+    wasCustom: true,
+  };
   for (const form of [
     pi("ask_user", { questions: many }, { questions: many, text: big }),
     claude({ [question]: big }),

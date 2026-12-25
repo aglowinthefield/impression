@@ -61,7 +61,7 @@ Setup runs `omp install npm:@aglowinthefield/impression`. It also registers the 
 
 ## Session privacy
 
-Claude Code and Codex send the transcript at session end. In pi and oh-my-pi, the extension also sends new conversation text after a turn once about 3,000 characters have accumulated. What it sends includes the questions agents ask you in a form in Claude Code, Codex and pi, with the options and your answer. Answers in a form marked secret stay on your machine, and so do forms Impression doesn't recognize, including the ones oh-my-pi's own `ask` tool shows. [Backfill](#learn-from-past-sessions) leaves form answers out.
+Claude Code and Codex send the transcript at session end. In pi and oh-my-pi, the extension also sends new conversation text after a turn once about 3,000 characters have accumulated. What it sends includes the questions agents ask you in a form in Claude Code, Codex and pi, with the options and your answer. A form with a question marked secret stays on your machine, and so do forms Impression doesn't recognize, including the ones oh-my-pi's own `ask` tool shows. [Backfill](#learn-from-past-sessions) leaves form answers out.
 
 Set `IMPRESSION_SESSION` when you launch an agent to change what runs in that session:
 

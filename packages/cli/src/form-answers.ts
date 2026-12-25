@@ -1,7 +1,8 @@
 /**
  * Answers people give in an agent's question form. Agents record them as a tool
  * result, which transcripts otherwise skip, though the choice is the person's.
- * Only results in a shape listed here are read. A form that is ambiguous,
+ * Only a call and result in a shape listed here are read, and only what the
+ * result says the person chose or typed. A form that is secret, ambiguous,
  * oversized or unfamiliar in any part is dropped whole.
  */
 
@@ -18,23 +19,38 @@ export interface FormTurn {
 }
 
 interface Question {
-  /** What the tool's answers name the question by: its id, or else its text. */
-  key: string;
+  id: unknown;
   question: string;
   options: string[];
   multi: boolean;
-  secret: boolean;
 }
 
 interface Answer {
-  key: unknown;
+  to: Question;
   /** Labels the person took. Each must be one of the question's options. */
   picked: unknown[];
-  /** What the person typed. */
+  /** What the person typed. None of it may be an option. */
   own: unknown[];
 }
 
 type Rec = Record<string, unknown>;
+
+interface Tool {
+  /** The fields its questions always have, then those they may have, in the call or repeated in the result. */
+  question: [needed: string, allowed: string];
+  /** Every field its options have, when they aren't plain text. */
+  option: string;
+  /** Fields a call has beside `questions`. Without it, `questions` stands alone. */
+  beside?: string;
+  /** Whether a call can be one question, without `questions`. */
+  single?: true;
+  /** The answers in a result. `same` drops the form unless given the questions the call asked. */
+  read: (
+    result: unknown,
+    asked: Question[],
+    same: (questions: unknown) => void,
+  ) => Answer[];
+}
 
 /** Drops the form being read: `formReader` catches this. */
 function must(ok: boolean): asserts ok {
@@ -43,6 +59,14 @@ function must(ok: boolean): asserts ok {
 function rec(v: unknown): Rec {
   must(typeof v === "object" && v !== null && !Array.isArray(v));
   return v as Rec;
+}
+/** A record with every `needed` field and no field beyond those and `allowed`: one we don't know may change what the answer is, or mark it secret. */
+function fields(v: unknown, needed: string, allowed = ""): Rec {
+  const r = rec(v);
+  const known = `${needed} ${allowed}`.split(" ");
+  must(Object.keys(r).every((k) => known.includes(k)));
+  must(needed.split(" ").every((k) => !k || r[k] !== undefined));
+  return r;
 }
 function list(v: unknown, max: number): unknown[] {
   must(Array.isArray(v) && v.length <= max);
@@ -54,147 +78,241 @@ function text(v: unknown, max: number): string {
 }
 const oneLine = (s: string) => s.replace(/\s+/g, " ");
 const line = (v: unknown, max: number) => oneLine(text(v, max));
-const onlyKeys = (r: Rec, keys: string[]) =>
-  must(Object.keys(r).every((k) => keys.includes(k)));
 
-/** Every field these tools' questions have. Another one, like a password type, may change what the answer is. */
-const QUESTION_KEYS =
-  "id header label question prompt context options multiSelect allowMultiple allowOther allowFreeform allowComment isOther isSecret".split(
-    " ",
-  );
-const OPTION_KEYS = ["label", "title", "value", "description", "preview"];
+function readQuestion(tool: Tool, raw: unknown): Question {
+  const q = fields(raw, ...tool.question);
+  must((q.isSecret ?? false) === false);
+  const question = line(q.prompt ?? q.question, MAX_QUESTION_CHARS);
+  const options = list(q.options ?? [], MAX_OPTIONS).map((o) => {
+    if (typeof o === "string") return line(o, MAX_OPTION_CHARS);
+    const { label, title } = fields(o, "", tool.option);
+    return line(title ?? label, MAX_OPTION_CHARS);
+  });
+  must(question !== "" && !options.includes(""));
+  must(new Set(options).size === options.length);
+  const multi = q.multiSelect === true || q.allowMultiple === true;
+  return { id: q.id, question, options, multi };
+}
 
 /** The questions in a call's input: a list under `questions`, or the input itself. */
-function questionsIn(input: unknown, byId: boolean): Question[] {
-  const form = rec(input);
-  onlyKeys(form, [...QUESTION_KEYS, "questions"]);
-  return list(form.questions ?? [form], MAX_QUESTIONS).map((raw) => {
-    const q = rec(raw);
-    if (q !== form) onlyKeys(q, QUESTION_KEYS);
-    must(q.prompt === undefined || q.question === undefined);
-    const question = line(q.prompt ?? q.question, MAX_QUESTION_CHARS);
-    const options = list(q.options ?? [], MAX_OPTIONS).map((o) => {
-      if (typeof o === "string") return line(o, MAX_OPTION_CHARS);
-      onlyKeys(rec(o), OPTION_KEYS);
-      return line(rec(o).label ?? rec(o).title, MAX_OPTION_CHARS);
-    });
-    must(question !== "" && !options.includes(""));
-    must(new Set(options).size === options.length);
-    return {
-      key: byId ? line(q.id, MAX_QUESTION_CHARS) : question,
-      question,
-      options,
-      multi: q.multiSelect === true || q.allowMultiple === true,
-      secret: [form, q].some((x) => (x.isSecret ?? false) !== false),
-    };
-  });
+function questionsIn(tool: Tool, input: unknown): Question[] {
+  if (tool.single && rec(input).questions === undefined)
+    return [readQuestion(tool, input)];
+  const { questions } = fields(input, "questions", tool.beside);
+  return list(questions, MAX_QUESTIONS).map((q) => readQuestion(tool, q));
+}
+
+/** The one question an answer names, by its id or its text. */
+function named(asked: Question[], by: "id" | "question", v: unknown): Question {
+  const key = line(v, MAX_QUESTION_CHARS);
+  const [q, ...others] = asked.filter((x) => x[by] === key);
+  must(key !== "" && q !== undefined && !others.length);
+  return q;
 }
 
 /** An answer from a tool that says whether the person typed it. */
-function flagged(key: unknown, answer: unknown, wasCustom: unknown): Answer {
+function flagged(to: Question, answer: unknown, wasCustom: unknown): Answer {
   must(typeof wasCustom === "boolean");
   return wasCustom
-    ? { key, picked: [], own: [answer] }
-    : { key, picked: [answer], own: [] };
+    ? { to, picked: [], own: [answer] }
+    : { to, picked: [answer], own: [] };
 }
 
-/** An answer from a tool that doesn't say which parts are options and which the person typed. */
-function unflagged(q: Question, said: string[], note?: unknown): Answer {
-  const isOption = (s: string) => q.options.includes(oneLine(s));
-  const own = said.filter((s) => !isOption(s));
-  return { key: q.key, picked: said.filter(isOption), own: [...own, note] };
+function askUserResponse(to: Question, response: unknown): Answer {
+  const { kind } = rec(response);
+  if (kind === "freeform")
+    return { to, picked: [], own: [fields(response, "kind text").text] };
+  must(kind === "selection" || kind === "combined");
+  const needed = kind === "combined" ? "selections text" : "selections";
+  const r = fields(response, `kind ${needed}`, "comment");
+  const picked = list(r.selections, MAX_OPTIONS);
+  must(picked.length > 0);
+  return { to, picked, own: [r.text, r.comment] };
 }
 
-/** The answers in a pi form the person submitted. */
-function submitted(r: Rec): Rec[] {
-  must(r.cancelled === false && !r.timedOut && !r.error);
-  return list(r.answers, MAX_QUESTIONS).map(rec);
-}
-
-/** Reads a result's answers. `find` gives the question an answer names. */
-type Reader = (result: Rec, find: (key: unknown) => Question) => Answer[];
-
-const askUserResponse = (key: unknown, response: unknown): Answer => {
-  const r = rec(response);
-  must(["selection", "freeform", "combined"].includes(String(r.kind)));
-  const picked = r.kind === "freeform" ? [] : list(r.selections, MAX_OPTIONS);
-  return { key, picked, own: [r.text, r.comment] };
-};
+/** How Claude Code begins a result the person submitted. After a timeout it says nobody responded. */
+const CLAUDE_ANSWERED =
+  /^(User has answered your questions|Your questions have been answered|The user answered)\b/;
 
 /** Before what the person typed in a Codex form, beside an option or `CODEX_OTHER`, which every form offers. */
 const CODEX_NOTE = "user_note: ";
 const CODEX_OTHER = "None of the above";
 
-/** How each known tool records answers, by agent and tool name. */
-const READERS = new Map<string, Reader>(
-  Object.entries({
-    "claude AskUserQuestion": (r, find) => {
-      onlyKeys(r, ["questions", "answers", "annotations"]);
-      const notes = rec(r.annotations ?? {});
-      return Object.entries(rec(r.answers)).map(([key, v]) => {
-        const q = find(key);
+/** The tools whose forms we read, by agent and name. */
+const TOOLS: Record<string, Tool> = {
+  "claude AskUserQuestion": {
+    question: ["question options", "header multiSelect"],
+    option: "label description preview",
+    // The result doesn't mark typed answers. Its form offers only these options
+    // and a text field, so once the person answered, another answer was typed.
+    read: (result, asked, same) => {
+      const r = fields(result, "questions answers", "annotations");
+      same(r.questions);
+      const answers = rec(r.answers);
+      const about = rec(r.annotations ?? {});
+      must(Object.keys(about).every((key) => key in answers));
+      return Object.entries(answers).map(([key, v]) => {
+        const to = named(asked, "question", key);
         const said = text(v, MAX_ANSWER_CHARS);
-        const note = rec(notes[key] ?? {}).notes;
-        if (!q.multi) return unflagged(q, [said], note);
+        const { notes, preview } = fields(
+          about[key] ?? {},
+          "",
+          "notes preview",
+        );
+        const isOption = (s: string) => to.options.includes(oneLine(s));
+        if (!to.multi) {
+          const picked = isOption(said) ? [said] : [];
+          must(preview === undefined || picked.length > 0);
+          return { to, picked, own: picked.length ? [notes] : [said, notes] };
+        }
         // Ticked labels and typed words are joined alike, so a mix can't be told apart.
-        must(!q.options.some((o) => o.includes(", ")));
+        must(!to.options.some((o) => o.includes(", ")));
         const parts = said.split(", ");
-        const labels = parts.filter((p) => q.options.includes(p)).length;
-        must(labels === 0 || labels === parts.length);
-        return unflagged(q, labels ? parts : [said], note);
+        if (parts.every(isOption)) return { to, picked: parts, own: [notes] };
+        must(!parts.some(isOption));
+        return { to, picked: [], own: [said, notes] };
       });
     },
-    "codex request_user_input": (r, find) => {
-      onlyKeys(r, ["answers"]);
-      return Object.entries(rec(r.answers)).map(([id, v]) => {
-        const said = list(rec(v).answers, MAX_OPTIONS).map((s) =>
+  },
+  "codex request_user_input": {
+    question: ["id question options", "header isOther isSecret"],
+    option: "label description",
+    read: (result, asked) =>
+      Object.entries(rec(fields(result, "answers").answers)).map(([id, v]) => {
+        const to = named(asked, "id", id);
+        must(!to.options.some((o) => o.startsWith(CODEX_NOTE)));
+        const said = list(fields(v, "answers").answers, MAX_OPTIONS).map((s) =>
           text(s, MAX_ANSWER_CHARS),
         );
-        must(!find(id).options.some((o) => o.startsWith(CODEX_NOTE)));
         const typed = said.filter((s) => s.startsWith(CODEX_NOTE));
         return {
-          key: id,
+          to,
           picked: said.filter((s) => !typed.includes(s) && s !== CODEX_OTHER),
           own: typed.map((s) => s.slice(CODEX_NOTE.length)),
         };
+      }),
+  },
+  // pi's example extensions
+  "pi question": {
+    question: ["question options", ""],
+    option: "label description",
+    single: true,
+    read: (result, asked, same) => {
+      // A dismissed form has no `wasCustom`.
+      const r = fields(result, "question options answer wasCustom");
+      same([{ question: r.question, options: r.options }]);
+      return asked.map((q) => flagged(q, r.answer, r.wasCustom));
+    },
+  },
+  "pi questionnaire": {
+    question: ["id prompt options", "label allowOther"],
+    option: "value label description",
+    read: (result, asked, same) => {
+      const r = fields(result, "questions answers cancelled");
+      must(r.cancelled === false);
+      same(r.questions);
+      return list(r.answers, MAX_QUESTIONS).map((raw) => {
+        const a = fields(raw, "id value label wasCustom", "index");
+        const to = named(asked, "id", a.id);
+        const label = line(a.label, MAX_ANSWER_CHARS);
+        if (a.wasCustom === true) {
+          must(a.index === undefined && a.value === a.label);
+          // What the tool writes when the person submits an empty field.
+          if (label === "(no response)") return { to, picked: [], own: [] };
+        } else must(to.options.indexOf(label) + 1 === a.index);
+        return flagged(to, a.label, a.wasCustom);
       });
     },
-    "pi question": (r) =>
-      r.answer === null ? [] : [flagged(r.question, r.answer, r.wasCustom)],
-    "pi questionnaire": (r) =>
-      submitted(r).map((a) => flagged(a.id, a.label, a.wasCustom)),
-    // @fitchmultz/pi-ask-question
-    "pi ask_question": (r, find) =>
-      submitted(r).map((a) => {
-        if (a.selectedOptions === undefined)
-          return flagged(a.question, a.answer, a.wasCustom);
-        const said = list(a.selectedOptions, MAX_OPTIONS + 1);
-        return unflagged(
-          find(a.question),
-          said.map((s) => text(s, MAX_ANSWER_CHARS)),
+  },
+  // @fitchmultz/pi-ask-question
+  "pi ask_question": {
+    question: ["question", "id options multiSelect"],
+    option: "",
+    single: true,
+    read: (result, asked, same) => {
+      const r = fields(result, "questions answers cancelled timedOut");
+      must(r.cancelled === false && r.timedOut === false);
+      same(r.questions);
+      const ids = list(r.questions, MAX_QUESTIONS).map((q) => rec(q).id);
+      return list(r.answers, MAX_QUESTIONS).map((raw) => {
+        const base = "id question answer wasCustom";
+        const to = named(asked, "question", rec(raw).question);
+        const a = fields(raw, to.multi ? `${base} selectedOptions` : base);
+        must(typeof a.id === "string" && a.id === ids[asked.indexOf(to)]);
+        if (!to.multi) return flagged(to, a.answer, a.wasCustom);
+        const said = list(a.selectedOptions, MAX_OPTIONS + 1).map((s) =>
+          text(s, MAX_ANSWER_CHARS),
         );
-      }),
-    // @juicesharp/rpiv-ask-user-question
-    "pi ask_user_question": (r) =>
-      submitted(r).map(({ question: key, kind, answer, selected, notes }) => {
-        if (kind === "option") return { key, picked: [answer], own: [notes] };
-        must(kind === "custom" || kind === "multi");
-        const picked = kind === "multi" ? list(selected, MAX_OPTIONS) : [];
-        return { key, picked, own: [answer, notes] };
-      }),
-    // pi-ask-user
-    "pi ask_user": (r) => {
-      must(r.cancelled === false);
-      if (r.kind !== "batch") return [askUserResponse(r.question, r.response)];
-      const questions = list(r.questions, MAX_QUESTIONS).map(rec);
-      return list(r.answers, questions.length).flatMap((a, i) =>
-        rec(a).status === "skipped"
-          ? []
-          : [askUserResponse(questions[i]?.question, rec(a).response)],
-      );
+        const own = said.filter((s) => !to.options.includes(oneLine(s)));
+        must(a.answer === said.join(", ") && a.wasCustom === own.length > 0);
+        return { to, picked: said.filter((s) => !own.includes(s)), own };
+      });
     },
-  } satisfies Record<string, Reader>),
-);
+  },
+  // @juicesharp/rpiv-ask-user-question
+  "pi ask_user_question": {
+    question: ["question options", "header multiSelect"],
+    option: "label description preview",
+    read: (result, asked) => {
+      const r = fields(result, "answers cancelled", "globalNote unanswered");
+      must(r.cancelled === false);
+      return list(r.answers, MAX_QUESTIONS).map((raw) => {
+        const base = "questionIndex question kind answer";
+        const { kind } = rec(raw);
+        must(kind === "option" || kind === "custom" || kind === "multi");
+        const a =
+          kind === "multi"
+            ? fields(raw, `${base} selected`, "notes")
+            : fields(raw, base, kind === "option" ? "notes preview" : "notes");
+        const to = named(asked, "question", a.question);
+        must(asked[a.questionIndex as number] === to);
+        must(to.multi === (kind === "multi"));
+        if (kind === "option")
+          return { to, picked: [a.answer], own: [a.notes] };
+        if (kind === "custom") must(text(a.answer, MAX_ANSWER_CHARS) !== "");
+        const picked = kind === "multi" ? list(a.selected, MAX_OPTIONS) : [];
+        return { to, picked, own: [a.answer, a.notes] };
+      });
+    },
+  },
+  // pi-ask-user
+  "pi ask_user": {
+    question: [
+      "question",
+      "context options allowMultiple allowFreeform allowComment",
+    ],
+    option: "title label description",
+    beside: "question context allowComment",
+    single: true,
+    read: (result, asked, same) => {
+      if (rec(result).kind === undefined) {
+        const r = fields(
+          result,
+          "question options response cancelled",
+          "context",
+        );
+        must(r.cancelled === false);
+        same([{ question: r.question, options: r.options }]);
+        return asked.map((q) => askUserResponse(q, r.response));
+      }
+      const r = fields(result, "kind questions answers cancelled", "heading");
+      must(r.kind === "batch" && r.cancelled === false);
+      same(r.questions);
+      const answers = list(r.answers, MAX_QUESTIONS);
+      must(answers.length === asked.length);
+      return asked.flatMap((q, i) => {
+        const { status } = rec(answers[i]);
+        must(status === "answered" || status === "skipped");
+        if (status === "answered")
+          return [
+            askUserResponse(q, fields(answers[i], "status response").response),
+          ];
+        fields(answers[i], "status");
+        return [];
+      });
+    },
+  },
+};
 
 const recommended = (label: string) => /\(recommended\)/i.test(label);
 
@@ -207,37 +325,40 @@ function howGiven(picked: string[], options: string[]): string {
 }
 
 interface Call {
-  tool: unknown;
-  read: Reader;
+  name: unknown;
+  tool: Tool;
   input: unknown;
 }
 
-function formTurns({ tool, read, input }: Call, result: unknown): FormTurn[] {
-  const byId = tool === "questionnaire" || tool === "request_user_input";
-  const questions = questionsIn(
-    // Codex writes a call's input as JSON text.
-    typeof input === "string" ? JSON.parse(input) : input,
-    byId,
-  );
-  const open = new Map(questions.map((q) => [q.key, q]));
-  must(open.size === questions.length);
-  const find = (key: unknown) => {
-    const q = open.get(line(key, MAX_QUESTION_CHARS));
-    must(q !== undefined);
-    return q;
+function formTurns({ tool, input }: Call, result: unknown): FormTurn[] {
+  // Codex writes a call's input as JSON text.
+  const form = typeof input === "string" ? JSON.parse(input) : input;
+  const asked = questionsIn(tool, form);
+  const same = (questions: unknown) => {
+    const again = list(questions, MAX_QUESTIONS).map((q) =>
+      readQuestion(tool, q),
+    );
+    // pi-ask-user leaves `allowMultiple` out of its result.
+    const multi = tool.question[1].includes("multiSelect");
+    const matches = (a: Question, q: Question | undefined) =>
+      a.question === q?.question &&
+      JSON.stringify(a.options) === JSON.stringify(q.options) &&
+      (q.id === undefined || a.id === q.id) &&
+      (!multi || a.multi === q.multi);
+    must(again.length === asked.length);
+    must(again.every((a, n) => matches(a, asked[n])));
   };
-  return read(rec(result), find).flatMap((a) => {
-    const q = find(a.key);
-    open.delete(q.key);
+  const answers = tool.read(result, asked, same);
+  must(new Set(answers.map((a) => a.to)).size === answers.length);
+  return answers.flatMap(({ to: q, ...a }) => {
     const picked = a.picked.map((p) => line(p, MAX_OPTION_CHARS));
     must(picked.every((p) => q.options.includes(p)));
     must(new Set(picked).size === picked.length);
     must(q.multi || picked.length <= 1);
-    const own = a.own
-      .map((s) => text(s ?? "", MAX_ANSWER_CHARS))
-      .filter(Boolean)
-      .join("\n");
-    if (q.secret || (!picked.length && !own)) return [];
+    const typed = a.own.map((s) => text(s ?? "", MAX_ANSWER_CHARS));
+    must(!typed.some((s) => q.options.includes(oneLine(s))));
+    const own = typed.filter(Boolean).join("\n");
+    if (!picked.length && !own) return [];
     const words =
       picked.length && own ? `(added in their own words) ${own}` : own;
     return [
@@ -258,16 +379,23 @@ function formTurns({ tool, read, input }: Call, result: unknown): FormTurn[] {
  * the forms answered on a line, and none for any other line.
  */
 export function formReader(): (entry: unknown) => FormTurn[] {
-  /** Calls waiting for a result by id. Null once answered, or if two calls share the id. */
-  const calls = new Map<unknown, Call | null>();
-  const ask = (agent: string, tool: unknown, id: unknown, input: unknown) => {
-    const read = READERS.get(`${agent} ${tool}`);
-    calls.set(id, read && !calls.has(id) ? { tool, read, input } : null);
+  /** Calls waiting for a result, by agent and id. Null once answered, or if two calls share the id. */
+  const calls = new Map<string, Call | null>();
+  const keyOf = (agent: string, id: unknown) =>
+    typeof id === "string" && id.trim() ? `${agent} ${id}` : undefined;
+  const ask = (agent: string, name: unknown, id: unknown, input: unknown) => {
+    const key = keyOf(agent, id);
+    if (key === undefined) return;
+    const known = typeof name === "string" && !calls.has(key);
+    const tool = known ? TOOLS[`${agent} ${name}`] : undefined;
+    calls.set(key, tool ? { name, tool, input } : null);
   };
-  const answer = (id: unknown, failed: unknown, result: () => unknown) => {
-    const call = calls.get(id);
-    calls.set(id, null);
-    return call && !failed ? formTurns(call, result()) : [];
+  const answer = (agent: string, id: unknown, result: (c: Call) => unknown) => {
+    const key = keyOf(agent, id);
+    const call = key === undefined ? undefined : calls.get(key);
+    if (key === undefined || !call) return [];
+    calls.set(key, null);
+    return formTurns(call, result(call));
   };
   const read = (entry: unknown): FormTurn[] => {
     const e = rec(entry);
@@ -277,15 +405,15 @@ export function formReader(): (entry: unknown) => FormTurn[] {
       if (p.type === "function_call")
         ask("codex", p.name, p.call_id, p.arguments);
       return p.type === "function_call_output"
-        ? answer(p.call_id, false, () => JSON.parse(p.output as string))
+        ? answer("codex", p.call_id, () => JSON.parse(p.output as string))
         : [];
     }
     const m = rec(e.message);
-    if (m.role === "toolResult") {
-      const known = calls.get(m.toolCallId)?.tool === m.toolName;
-      const failed = !known || m.isError !== false;
-      return answer(m.toolCallId, failed, () => m.details);
-    }
+    if (m.role === "toolResult")
+      return answer("pi", m.toolCallId, (call) => {
+        must(m.toolName === call.name && m.isError === false);
+        return m.details;
+      });
     if (!Array.isArray(m.content)) return [];
     const blocks = m.content.filter((b) => b && typeof b === "object") as Rec[];
     for (const b of blocks) {
@@ -295,7 +423,15 @@ export function formReader(): (entry: unknown) => FormTurn[] {
     // Claude Code keeps what the tool returned beside the message, so it has to be the only result.
     const [r, ...others] = blocks.filter((b) => b.type === "tool_result");
     if (!r || others.length) return [];
-    return answer(r.tool_use_id, r.is_error, () => e.toolUseResult);
+    return answer("claude", r.tool_use_id, () => {
+      must((r.is_error ?? false) === false);
+      const [said] =
+        typeof r.content === "string"
+          ? [r.content]
+          : list(r.content, 1).map((b) => rec(b).text);
+      must(typeof said === "string" && CLAUDE_ANSWERED.test(said));
+      return e.toolUseResult;
+    });
   };
   return (entry) => {
     try {
