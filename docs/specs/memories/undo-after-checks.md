@@ -11,6 +11,11 @@ surfaces:
 
 Let an author undo a change without losing a teammate's later warning or being asked to undo a check that has no Undo button. This would narrow [Activity AC8](activity.md) and qualify AC6: undo restores the earlier text without dropping a current warning or treating that text as checked against newer code.
 
+## Non-goals
+
+- No undo for a flag, clear, keep or objection itself.
+- No merging of the restored text with a later edit. That edit still has to be undone first.
+
 ## Evidence
 
 On `9febf6e`, edit a team memory, then have a teammate flag it. Undo on the edit returns 409 and asks the author to undo the flag first. Clear the flag and the same request still returns 409. A `kept` or `objected` check entry after an edit also blocks it. None of these four entries offers undo. Ignoring the entries alone would let undo overwrite a teammate's flag with the status before the edit.
