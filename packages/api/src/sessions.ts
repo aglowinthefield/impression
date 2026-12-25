@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { canonicalProjectKey, isAgentKey, pieceHash } from "@impression/shared";
-import { and, desc, eq, gt, sql } from "drizzle-orm";
+import { and, desc, eq, getTableColumns, gt, sql } from "drizzle-orm";
 import { type Context, Hono } from "hono";
 import { z } from "zod";
 import { canReach, findProject } from "./access.js";
@@ -19,6 +19,7 @@ import { sessions } from "./db/schema.js";
 import {
   candidatesSchema,
   extractProposals,
+  MAX_PROMPT_CHARS,
   type SessionCandidate,
 } from "./extract.js";
 import type { ModelUsage, Providers } from "./providers/index.js";
@@ -67,7 +68,14 @@ function storedCandidates(list: SessionCandidate[] | undefined) {
   return kept.length ? kept : null;
 }
 
-function dto(s: typeof sessions.$inferSelect, redactions?: unknown) {
+const { transcript: _transcript, ...withoutTranscript } =
+  getTableColumns(sessions);
+
+function dto(
+  s: Omit<typeof sessions.$inferSelect, "transcript">,
+  transcriptChars: number,
+  redactions?: unknown,
+) {
   return {
     id: s.id,
     project: s.projectKey,
@@ -78,7 +86,7 @@ function dto(s: typeof sessions.$inferSelect, redactions?: unknown) {
     source: s.source,
     startedAt: s.startedAt,
     extractedAt: s.extractedAt,
-    transcriptChars: s.transcript.length,
+    transcriptChars,
     createdAt: s.createdAt,
     ...(redactions ? { redactions } : {}),
   };
@@ -154,14 +162,14 @@ export function sessionRoutes(
               startedAt: b.startedAt ? new Date(b.startedAt) : null,
             })
             .onConflictDoNothing()
-            .returning();
-      if (s) return c.json(dto(s, clean.redactions), 201);
+            .returning(withoutTranscript);
+      if (s) return c.json(dto(s, clean.text.length, clean.redactions), 201);
       // Lost a race with another upload of the same piece: hand back its row.
       const [dup] = had ? [had] : await existing();
       if (!dup) return c.json({ error: "upload failed, try again" }, 503);
       return c.json(
         {
-          ...dto(dup),
+          ...dto(dup, dup.transcript.length),
           duplicate: true,
           extracted: dup.extractedAt !== null,
         },
@@ -178,7 +186,7 @@ export function sessionRoutes(
         sql`SELECT pg_advisory_xact_lock(hashtextextended(${lockKey}, 0))`,
       );
       const [dup] = await tx
-        .select()
+        .select(withoutTranscript)
         .from(sessions)
         .where(
           and(
@@ -202,11 +210,15 @@ export function sessionRoutes(
           candidates: storedCandidates(b.candidates),
           sessionKey: b.sessionKey,
         })
-        .returning();
-      return { s: s as typeof sessions.$inferSelect };
+        .returning(withoutTranscript);
+      return { s: s! };
     });
-    if (out.dup) return c.json({ ...dto(out.dup), duplicate: true }, 200);
-    return c.json(dto(out.s!, clean.redactions), 201);
+    if (out.dup)
+      return c.json(
+        { ...dto(out.dup, clean.text.length), duplicate: true },
+        200,
+      );
+    return c.json(dto(out.s!, clean.text.length, clean.redactions), 201);
   });
 
   app.get("/", async (c) => {
@@ -224,7 +236,7 @@ export function sessionRoutes(
       )
       .orderBy(desc(sessions.createdAt))
       .limit(50);
-    return c.json({ items: rows.map((r) => dto(r)) });
+    return c.json({ items: rows.map((r) => dto(r, r.transcript.length)) });
   });
 
   app.get("/:id", async (c) => {
@@ -242,7 +254,7 @@ export function sessionRoutes(
         ),
       );
     if (!r) return c.json({ error: "not found" }, 404);
-    return c.json(dto(r));
+    return c.json(dto(r, r.transcript.length));
   });
 
   /** Runs extraction on a stored session and stores what it finds as memories. */
@@ -251,7 +263,11 @@ export function sessionRoutes(
     if (!z.uuid().safeParse(id).success)
       return c.json({ error: "not found" }, 404);
     const [s] = await db
-      .select()
+      .select({
+        ...withoutTranscript,
+        // Extraction and its cost estimate use no more than this.
+        transcript: sql<string>`right(${sessions.transcript}, ${MAX_PROMPT_CHARS})`,
+      })
       .from(sessions)
       .where(
         and(
