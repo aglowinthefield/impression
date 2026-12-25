@@ -14,10 +14,12 @@ import {
   CLAUDE_INSTALL,
   CODEX_INSTALL,
   formatSetup,
+  type Harness,
   OMP_INSTALL,
   oldHookFiles,
   PI_PACKAGE,
   setup,
+  setupOutro,
 } from "./setup.js";
 
 let home: string;
@@ -39,7 +41,32 @@ describe("setup", () => {
     const r = setup({ home });
     expect(r.changes).toEqual([]);
     expect(r.missing).toEqual(["claude", "pi", "codex"]);
-    expect(formatSetup(r)).toContain("No supported harness found.");
+    expect(
+      setupOutro(r, { dryRun: false, signedIn: true, url: "http://imp" }),
+    ).toContain("run setup again");
+  });
+
+  it("only invites a new session after the selected agents are set up", () => {
+    put(".claude/settings.json", "{}");
+    put(".pi/agent/settings.json", "{}");
+    const agents: Harness[] = ["claude", "pi"];
+    const failed = setup({ home, agents, install: () => false });
+    expect(
+      setupOutro(failed, { dryRun: false, signedIn: true, url: "http://imp" }),
+    ).toContain("Claude Code");
+    expect(
+      setupOutro(failed, { dryRun: false, signedIn: true, url: "http://imp" }),
+    ).not.toContain("Done");
+    const ready = setup({ home, agents, install: () => true });
+    expect(
+      setupOutro(ready, { dryRun: false, signedIn: true, url: "http://imp" }),
+    ).toContain("Start a session");
+    expect(
+      setupOutro(ready, { dryRun: true, signedIn: true, url: "http://imp" }),
+    ).toContain("No changes");
+    expect(
+      setupOutro(ready, { dryRun: false, signedIn: false, url: "http://imp" }),
+    ).toContain("login --url http://imp");
   });
 
   it("removes Claude Code hooks and MCP an earlier setup wrote, keeping the rest", () => {
@@ -348,6 +375,7 @@ describe("setup", () => {
   it("reports omp missing only when asked for by name", () => {
     expect(setup({ home }).missing).not.toContain("omp");
     expect(setup({ home, only: "omp" }).missing).toEqual(["omp"]);
+    expect(setup({ home, agents: ["omp"] }).missing).toEqual(["omp"]);
   });
 
   it("refuses to touch a file that isn't valid JSON", () => {

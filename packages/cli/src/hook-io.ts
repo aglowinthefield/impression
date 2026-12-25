@@ -55,6 +55,8 @@ export function sessionMode(env: NodeJS.ProcessEnv = process.env): SessionMode {
 /** The fields hooks read from their stdin JSON, across agents. */
 export interface HookInput {
   cwd?: string;
+  /** Why the session started, in Claude Code and Codex: startup, resume, clear or compact. */
+  source?: string;
   prompt?: string;
   transcript_path?: string | null;
   transcriptPath?: string | null;

@@ -158,7 +158,7 @@ describe("Claude Code and Codex hooks", () => {
 
     server.save("Use pnpm");
     expect(parse(await start("codex"))?.systemMessage).toBe(
-      "Impression is on. Memories from this session will show at http://imp.\nImpression saved: Use pnpm",
+      "Impression is on. To save a decision now, tell your agent: “Remember this in Impression.” Review memories at http://imp.\nImpression saved: Use pnpm",
     );
     // Shown once on this machine: Claude Code's next prompt doesn't repeat it.
     expect(await prompt("claude")).toBeNull();
@@ -312,7 +312,7 @@ describe("Claude Code and Codex hooks", () => {
     server.save("Made while on");
     expect(await prompt("claude", off)).toBeNull();
     expect(parse(await start("codex", off))?.systemMessage).toBe(
-      "Impression is on. Memories from this session will show at http://imp.",
+      "Impression is on. To save a decision now, tell your agent: “Remember this in Impression.” Review memories at http://imp.",
     );
     expect(server.since.slice(1)).toEqual([null, null]);
     expect(existsSync(cursorPath(KEY))).toBe(false);

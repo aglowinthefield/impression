@@ -112,18 +112,21 @@ export const memoriesCount = (n: number) =>
 
 /**
  * One line for the person (not the agent) at session start, so they can see
- * Impression at work: how many memories it gave the agent, that the first ones are
- * on their way, or that this repo's sessions can't be saved.
+ * Impression at work: how many memories it gave the agent, how to save one,
+ * or why this repo's sessions can't be saved. A session that isn't `fresh`
+ * (resumed, cleared or compacted) has had the tip already.
  */
 export function sessionStartNotice(
   s: SessionStart | null,
   url: string,
+  fresh = true,
 ): string | null {
   if (!s) return null;
   if (s.reachable === false)
     return `Impression can't reach ${s.key}, so this session won't be saved. Install the Impression GitHub app on that repo's account: ${url.replace(/\/+$/, "")}/start#repos`;
+  if (!s.context && !fresh) return null;
   if (!s.context)
-    return `Impression is on. Memories from this session will show at ${url.replace(/\/+$/, "")}.`;
+    return `Impression is on. To save a decision now, tell your agent: “Remember this in Impression.” Review memories at ${url.replace(/\/+$/, "")}.`;
   return `Impression gave the agent ${memoriesCount(s.count)} for ${s.name}.`;
 }
 

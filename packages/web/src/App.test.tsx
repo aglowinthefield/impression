@@ -197,6 +197,36 @@ test("shows the setup steps until the first memory, ticking off what's done", as
   ).toBeTruthy();
 });
 
+test("token setup names this server and offers a first memory even after a session", async () => {
+  history.replaceState(null, "", "/memories");
+  localStorage.setItem("impression.token", "imp_ok");
+  const setup = {
+    name: "June",
+    admin: true,
+    repos: null,
+    cliSignedIn: false,
+    sessions: 0,
+    memories: 0,
+  };
+  respond({
+    "/whoami": { name: "June" },
+    "/projects": { items: [] },
+    "/setup": setup,
+  });
+  render(<App />);
+  expect(await screen.findByText(/login --url/)).toHaveProperty(
+    "textContent",
+    expect.stringContaining(location.origin),
+  );
+  expect(screen.getByText(/Remember this in Impression/)).toBeTruthy();
+  cleanup();
+  setup.sessions = 1;
+  render(<App />);
+  await screen.findByText(/Your first session arrived/);
+  expect(screen.queryByText(/login --url/)).toBeNull();
+  expect(screen.getByText(/Remember this in Impression/)).toBeTruthy();
+});
+
 test("serves the Get started page at /start, signed in or not", async () => {
   history.replaceState(null, "", "/start");
   vi.stubGlobal(

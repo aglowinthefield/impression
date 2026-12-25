@@ -87,7 +87,7 @@ describe("commands", () => {
         fake(() => ({ items: [] })),
         repo(),
       ),
-    ).toBe("No memories yet.");
+    ).toContain("impression add");
   });
   test("status summarizes server, user, project and queues", async () => {
     const c = fake((p) =>
