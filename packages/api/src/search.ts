@@ -25,6 +25,8 @@ const body = z.object({
   query: z.string().trim().min(1).max(2000),
   scope: z.enum(["user", "project"]).optional(),
   project: z.string().min(1).transform(canonicalProjectKey).optional(),
+  /** Other repos the session's last tool calls were in, searched beside `project`. Ignored without one, or when malformed. */
+  alsoProjects: z.array(z.string().min(1)).max(5).optional().catch(undefined),
   tag: z.string().min(1).optional(),
   /** Working path relative to the repo root. Memories narrowed to other paths are left out. */
   path: z.string().min(1).optional(),
@@ -82,11 +84,22 @@ export function searchRoutes(db: Db, providers: Providers) {
     if (q.tag) conds.push(sql`${q.tag} = ANY(m.tags)`);
     let changesProject: ChangesProject | null = null;
     if (q.project) {
-      const p = await findProject(db, c.get("access"), q.project);
+      const [p, ...others] = await Promise.all(
+        [q.project, ...(q.alsoProjects ?? [])].map((key) =>
+          findProject(db, c.get("access"), key),
+        ),
+      );
       // A repo whose sessions left only practices has no project, but its practices' changes show.
       if (p || canReach(c.get("access"), q.project))
         changesProject = { id: p?.id ?? null, key: q.project };
-      conds.push(p ? sql`m.project_id = ${p.id}` : sql`false`);
+      // The session's path is in its own repo, so another repo's narrowed memories never fit it.
+      const elsewhere = others.flatMap((o) =>
+        o && o.id !== p?.id
+          ? [sql`(m.project_id = ${o.id} AND m.path_prefix IS NULL)`]
+          : [],
+      );
+      const own = p ? sql`m.project_id = ${p.id}` : sql`false`;
+      conds.push(sql`(${sql.join([own, ...elsewhere], sql` OR `)})`);
     }
     // What session start already gave this session is in its context; don't repeat it.
     if (q.session)

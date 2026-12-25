@@ -36,8 +36,15 @@ import {
   sessionMode,
   showsNotice,
 } from "./hook-io.js";
+import {
+  LATE_LIMIT_MS,
+  latePrompt,
+  type MissedPrompt,
+  startLatePrompt,
+  takeLate,
+} from "./late-prompt.js";
 import { recheckProject, startRecheck } from "./recheck.js";
-import { sendSession } from "./session-end.js";
+import { lastEntries, sendSession } from "./session-end.js";
 import { writeOut } from "./write-out.js";
 
 /** Stdin as text. Gives up after `ms`, and reads nothing from a terminal. */
@@ -57,13 +64,26 @@ function readStdin(ms: number): Promise<string> {
 /** How long the prompt hook waits for the server before the prompt goes on without it (agents/I2). */
 export const PROMPT_TIMEOUT_MS = 2000;
 
-/** `p`'s result, or null once `ms` pass first. A late result is dropped. */
-function within<T>(p: Promise<T>, ms: number): Promise<T | null> {
+const LATE = Symbol("late");
+
+/** `p`'s result, or LATE once `ms` pass first. */
+function within<T>(p: Promise<T>, ms: number): Promise<T | typeof LATE> {
   return Promise.race([
     p,
-    new Promise<null>((r) => setTimeout(r, ms, null).unref()),
+    new Promise<typeof LATE>((r) => setTimeout(r, ms, LATE).unref()),
   ]);
 }
+
+/** Memory lines from two searches under the first one's header, each line once. */
+function mergeContexts(a: string | null, b: string | null): string | null {
+  if (!a || !b) return a ?? b;
+  return [...new Set([...a.split("\n"), ...b.split("\n")])].join("\n");
+}
+
+const foundNotice = (context: string | null) =>
+  context
+    ? `Impression found ${memoriesCount(promptCount(context))} for this prompt.`
+    : null;
 
 /** Joins the lines of a notice for the person, or null when there are none. */
 const noticeOf = (lines: (string | null)[]) =>
@@ -102,6 +122,8 @@ export async function sessionStartOutput(
 /**
  * The prompt hook's output. The search, and the change notices that ride on it,
  * get PROMPT_TIMEOUT_MS; a late answer shows nothing and leaves the cursor alone.
+ * `onLate` then gets the prompt, to ask again without anyone waiting. Memories an
+ * earlier prompt missed that way come first.
  */
 export async function promptOutput(
   agent: Agent,
@@ -109,30 +131,28 @@ export async function promptOutput(
   client: ApiClient,
   config: { showChanges?: boolean },
   timeoutMs = PROMPT_TIMEOUT_MS,
+  onLate?: (missed: MissedPrompt) => void,
 ): Promise<string | null> {
   // pi pipes the prompt text itself; the other agents send their hook JSON.
   const input = agent === "pi" ? {} : parseHookInput(stdin);
   const prompt = agent === "pi" ? stdin : (input.prompt ?? "");
-  const r = await within(
+  const session = hookSessionId(input);
+  const transcript = hookTranscript(input);
+  const answer = await within(
     promptSearch(client, hookCwd(input), prompt, {
-      session: hookSessionId(input),
+      session,
+      entries: lastEntries(transcript),
       agent: sessionAgent(agent),
       showChanges: showsNotice(agent) ? config.showChanges : undefined,
     }),
     timeoutMs,
   );
-  const ctx = r?.context ?? null;
+  if (answer === LATE && session)
+    onLate?.({ cwd: hookCwd(input), prompt, session, transcript });
+  const r = answer === LATE ? null : answer;
+  const ctx = mergeContexts(takeLate(session), r?.context ?? null);
   const lines = showsNotice(agent) ? acceptChanges(r?.changes) : [];
-  return formatPrompt(
-    agent,
-    ctx,
-    noticeOf([
-      ctx
-        ? `Impression found ${memoriesCount(promptCount(ctx))} for this prompt.`
-        : null,
-      ...lines,
-    ]),
-  );
+  return formatPrompt(agent, ctx, noticeOf([foundNotice(ctx), ...lines]));
 }
 
 /**
@@ -145,6 +165,7 @@ export async function promptHook(
   client: ApiClient,
   config: { showChanges?: boolean },
   budgetMs = PROMPT_TIMEOUT_MS,
+  onLate?: (missed: MissedPrompt) => void,
 ): Promise<string | null> {
   const deadline = Date.now() + budgetMs;
   const stdin = await read(budgetMs);
@@ -154,6 +175,7 @@ export async function promptHook(
     client,
     config,
     Math.max(0, deadline - Date.now()),
+    onLate,
   );
 }
 
@@ -173,20 +195,22 @@ export async function runHook(
   if (mode === "off" || (mode === "read" && sub === "session-end")) return;
   const config = loadConfig();
   if (sub === "after-edit") {
-    // Reads local git only, so it works signed out and never asks the server.
-    if (!config.dejaVu) return;
+    // Reads local files only, so it works signed out and never asks the server.
     // Counted from the start of this process, which the edit has waited for too.
     const left = () => afterEditMs - performance.now();
     const input = parseHookInput(await readStdin(Math.max(0, left())));
-    const voice = await dejaVuAfterEdit(
-      hookCwd(input),
-      input.tool_input?.file_path,
-      { session: hookSessionId(input), limitMs: left() },
-    );
-    if (voice)
-      await writeOut(
-        `${formatAfterEdit(agent, voice.context, voice.notice)}\n`,
-      );
+    const session = hookSessionId(input);
+    const voice = config.dejaVu
+      ? await dejaVuAfterEdit(hookCwd(input), input.tool_input?.file_path, {
+          session,
+          limitMs: left(),
+        })
+      : null;
+    const late = takeLate(session);
+    const context = noticeOf([late, voice?.context ?? null]);
+    const notice = noticeOf([foundNotice(late), voice?.notice ?? null]);
+    if (context && notice)
+      await writeOut(`${formatAfterEdit(agent, context, notice)}\n`);
     return;
   }
   if (!config.token) {
@@ -218,8 +242,25 @@ export async function runHook(
   }
 
   if (sub === "prompt") {
-    const out = await promptHook(agent, readStdin, client(), config);
+    const out = await promptHook(
+      agent,
+      readStdin,
+      client(),
+      config,
+      PROMPT_TIMEOUT_MS,
+      (missed) => startLatePrompt(agent, missed),
+    );
     if (out) await writeOut(`${out}\n`);
+    return;
+  }
+
+  if (sub === "late-prompt") {
+    const session = flagArg(args, "--session");
+    if (session)
+      await within(
+        latePrompt(client(), session, { agent: sessionAgent(agent) }),
+        LATE_LIMIT_MS,
+      );
     return;
   }
 
@@ -278,8 +319,11 @@ function handOff(
 }
 
 /** The checkout `hook recheck` works on, from `--cwd <dir>`. */
-export function cwdArg(args: string[]): string | undefined {
-  const i = args.indexOf("--cwd");
+export const cwdArg = (args: string[]) => flagArg(args, "--cwd");
+
+/** The value after `name`, unless it is missing or another flag. */
+function flagArg(args: string[], name: string): string | undefined {
+  const i = args.indexOf(name);
   const v = i >= 0 ? args[i + 1] : undefined;
   return v && !v.startsWith("--") ? v : undefined;
 }

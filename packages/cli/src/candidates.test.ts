@@ -10,7 +10,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
-import { projectCandidates, toolTouches } from "./candidates.js";
+import { projectCandidates, recentRepos, toolTouches } from "./candidates.js";
 import { entries, sendSession } from "./session-end.js";
 
 const lines = (...es: unknown[]) => es.map((e) => JSON.stringify(e)).join("\n");
@@ -300,5 +300,59 @@ describe("projectCandidates", () => {
         { key: "github.com/acme/impression", reads: 1 },
       ],
     });
+  });
+});
+
+describe("recentRepos", () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "imp-recent-")));
+  const repo = (name: string, remote = true) => {
+    const dir = join(root, name);
+    mkdirSync(dir);
+    execFileSync("git", ["init", "-q"], { cwd: dir });
+    if (remote)
+      execFileSync(
+        "git",
+        ["remote", "add", "origin", `git@github.com:acme/${name}.git`],
+        { cwd: dir },
+      );
+    return dir;
+  };
+  const [home, b, c, d] = ["home", "b", "c", "d"].map((n) => repo(n)) as [
+    string,
+    string,
+    string,
+    string,
+  ];
+  const local = repo("local", false);
+  const read = (dir: string) => ({
+    type: "message",
+    message: {
+      role: "assistant",
+      content: [
+        {
+          type: "toolCall",
+          name: "read",
+          arguments: { path: join(dir, "a.ts") },
+        },
+      ],
+    },
+  });
+  const recent = (...es: unknown[]) =>
+    recentRepos(es, home, "github.com/acme/home");
+
+  test("the latest two other repos with a remote, latest first", () => {
+    expect(recent(read(b), read(c), read(d), read(home), read(local))).toEqual([
+      "github.com/acme/d",
+      "github.com/acme/c",
+    ]);
+  });
+
+  test("only the last turns count", () => {
+    const talk = Array.from({ length: 60 }, () => read(home));
+    expect(recent(read(b), ...talk)).toEqual([]);
+  });
+
+  test("a malformed transcript names none", () => {
+    expect(recent(null, 3, { message: null })).toEqual([]);
   });
 });

@@ -186,6 +186,8 @@ export default function (pi: ExtensionAPI, deps: Deps = { loadCli }) {
   };
   let injected = false;
   const seen = new Set<string>();
+  /** Goes up when a session starts or ends, so a late answer never lands in another one. */
+  let current = 0;
   let lib: ReturnType<typeof connect> = null;
   // biome-ignore lint/suspicious/noExplicitAny: the library is loaded at runtime
   let loaded: any = null;
@@ -308,7 +310,35 @@ export default function (pi: ExtensionAPI, deps: Deps = { loadCli }) {
     });
   };
 
+  /** The memories in a search's answer not shown this session yet, as text for the agent. */
+  const unseen = (
+    ctx: Parameters<typeof showGiven>[0],
+    context: string | null | undefined,
+  ): string | null => {
+    const found = (context ?? "")
+      .split("\n")
+      .filter((l) => l.startsWith("- ") && !seen.has(l));
+    if (!found.length) return null;
+    for (const l of found) seen.add(l);
+    given += found.length;
+    showGiven(ctx);
+    return `Memories from Impression that match this prompt:\n${found.join("\n")}`;
+  };
+
+  /**
+   * Hands over what a prompt's search found after the prompt went on without it. pi
+   * adds it once the running tools are done, so the agent reads it with its next step,
+   * and it never makes the agent take one more. omp would, so there it waits for the
+   * next prompt.
+   */
+  const deliverLate = (content: string) =>
+    pi.sendMessage(
+      { customType: "impression", content, display: false },
+      process.versions.bun ? { deliverAs: "nextTurn" } : { triggerTurn: false },
+    );
+
   pi.on("session_start", async (_event, ctx) => {
+    current++;
     injected = false;
     seen.clear();
     given = 0;
@@ -391,6 +421,7 @@ export default function (pi: ExtensionAPI, deps: Deps = { loadCli }) {
       session: sessionId(ctx),
       agent: "pi",
       showChanges: showChanges(ctx),
+      entries: ctx.sessionManager.getEntries(),
     };
     // Older bundles have only promptContext.
     const search = (l: NonNullable<typeof lib>) =>
@@ -399,28 +430,37 @@ export default function (pi: ExtensionAPI, deps: Deps = { loadCli }) {
         : l.cli
             .promptContext(l.client, ctx.cwd, prompt, opts)
             .then((context: string | null) => ({ context }));
-    const result: { context?: string | null; changes?: unknown } | null =
-      lib && prompt.length >= MIN_PROMPT_CHARS
-        ? await Promise.race([
-            search(lib),
-            new Promise<null>((r) => setTimeout(r, 2_000, null).unref()),
-          ])
-        : null;
-    // A late answer shows nothing and leaves the cursor, so its changes show next time.
+    type Found = { context?: string | null; changes?: unknown } | null;
+    let result: Found = null;
+    if (lib && prompt.length >= MIN_PROMPT_CHARS) {
+      let late = false;
+      const session = current;
+      const answer: Promise<Found> = search(lib);
+      result = await Promise.race([
+        answer,
+        new Promise<null>((r) =>
+          setTimeout(() => {
+            late = true;
+            r(null);
+          }, 2_000).unref(),
+        ),
+      ]);
+      // The server or its database was asleep. The prompt goes on, and the answer follows.
+      if (late)
+        answer
+          .then((r) => {
+            const text = session === current && unseen(ctx, r?.context);
+            if (text) deliverLate(text);
+          })
+          .catch(() => {});
+    }
+    // A late answer shows no changes and leaves the cursor, so they show next time.
     notifyAll(
       ctx,
       changeLines(ctx, result?.changes).map((text) => ({ text })),
     );
-    const found = (result?.context ?? "")
-      .split("\n")
-      .filter((l: string) => l.startsWith("- ") && !seen.has(l));
-    for (const l of found) seen.add(l);
-    given += found.length;
-    if (found.length) showGiven(ctx);
-    if (found.length)
-      parts.push(
-        `Memories from Impression that match this prompt:\n${found.join("\n")}`,
-      );
+    const found = unseen(ctx, result?.context);
+    if (found) parts.push(found);
     if (!parts.length) return;
     return {
       message: {
@@ -464,6 +504,7 @@ export default function (pi: ExtensionAPI, deps: Deps = { loadCli }) {
   pi.on("agent_end", async (_event, ctx) => flush(ctx, CHUNK_CHARS));
 
   pi.on("session_shutdown", async (event, ctx) => {
+    current++;
     if ((event as { reason?: string }).reason === "reload") return;
     flush(ctx, 1, true);
   });

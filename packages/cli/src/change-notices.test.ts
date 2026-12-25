@@ -335,6 +335,7 @@ describe("pi extension", () => {
   const session = async (config = { showChanges: true }, hasUI = true) => {
     const lib = await import("./lib.js");
     const handlers: Record<string, Handler> = {};
+    const sendMessage = vi.fn<(message: unknown, opts: unknown) => void>();
     const fakeCli = {
       ...lib,
       loadConfig: () => ({ url: "http://imp", token: "imp_t", ...config }),
@@ -343,7 +344,10 @@ describe("pi extension", () => {
     };
     const mod = await import(/* @vite-ignore */ PI);
     mod.default(
-      { on: (name: string, fn: Handler) => (handlers[name] = fn) },
+      {
+        on: (name: string, fn: Handler) => (handlers[name] = fn),
+        sendMessage,
+      },
       {
         loadCli: async () => fakeCli,
       },
@@ -361,6 +365,7 @@ describe("pi extension", () => {
         .filter((t) => t.includes("Impression saved"));
     return {
       notify,
+      sendMessage,
       shown,
       start: () => handlers.session_start?.({}, ctx),
       prompt: (text = "how do we deploy this service") =>
@@ -439,6 +444,53 @@ describe("pi extension", () => {
     expect(a.shown()).toEqual([]);
     await a.prompt();
     expect(a.shown()).toEqual(["Impression saved: Use pnpm"]);
+  });
+
+  /** A prompt that went on after 2 s while the server still held its search. */
+  const missed = async (a: Awaited<ReturnType<typeof session>>) => {
+    server.results = [{ content: "Deploy with fly" }];
+    vi.useFakeTimers({ toFake: ["setTimeout"] });
+    const release = server.hold();
+    const prompt = a.prompt();
+    await server.arrived(2);
+    vi.advanceTimersByTime(2000);
+    expect(await prompt).toBeUndefined();
+    vi.useRealTimers();
+    return release;
+  };
+  const settled = () => new Promise((r) => setTimeout(r, 20));
+
+  test("memories a timed-out prompt missed follow without starting a turn, once", async () => {
+    const a = await session();
+    await a.start();
+    const release = await missed(a);
+    expect(a.sendMessage).not.toHaveBeenCalled();
+    release();
+    await settled();
+    expect(a.sendMessage.mock.calls).toEqual([
+      [
+        {
+          customType: "impression",
+          content:
+            "Memories from Impression that match this prompt:\n- Deploy with fly",
+          display: false,
+        },
+        { triggerTurn: false },
+      ],
+    ]);
+    // The agent has it now, so the next match says nothing.
+    expect(await a.prompt()).toBeUndefined();
+  });
+
+  test("a late answer never lands in the session that came after", async () => {
+    const a = await session();
+    await a.start();
+    const release = await missed(a);
+    const next = a.start();
+    release();
+    await next;
+    await settled();
+    expect(a.sendMessage).not.toHaveBeenCalled();
   });
 
   test("two sessions prompting at once show a change once between them", async () => {

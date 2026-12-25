@@ -48,7 +48,7 @@ Search makes one embedding call (OpenAI, 768 dimensions) and no other model call
 - `packages/api/src/session-start.ts`: the concept map version of session start, used by its eval.
 - `packages/cli/src/hook.ts`: builds the session-start and per-prompt text, and the notice the person sees.
 - `packages/pi/impression.ts`: per-session dedupe and the in-session count in pi's footer.
-- `packages/api/src/eval/`: the retrieval, latency and session-start evals.
+- `packages/api/src/eval/`: the first-prompt, retrieval, latency and session-start evals.
 
 ## Recent decisions
 
@@ -59,4 +59,4 @@ The decision log lives in the vault: `Impression/Decisions.md`.
 
 ## How to run things here
 
-`pnpm lint && pnpm typecheck && pnpm test` from the root; API tests start the compose Postgres, so Docker must be running. From `packages/api`, with `OPENAI_API_KEY` set: `pnpm eval` sweeps the similarity floor for hit@3, MRR and off-topic hits, `pnpm eval:latency [sizes...]` splits per-prompt latency into the embedding call and the database, and `pnpm eval:session-start` compares the concept map against the top-N set.
+`pnpm lint && pnpm typecheck && pnpm test` from the root; API tests start the compose Postgres, so Docker must be running. From `packages/api`, with `OPENAI_API_KEY` set: `pnpm eval` sweeps the similarity floor for hit@3, MRR and off-topic hits, `pnpm eval:latency [sizes...]` splits per-prompt latency into the embedding call and the database, and `pnpm eval:session-start` compares the concept map against the top-N set. After `pnpm build`, `pnpm eval:first-prompt` runs invented prompts through the real pi extension and Claude Code hooks, with the database awake and asleep, and reports how often the right memory arrives, the noise beside it and the wait.

@@ -1,4 +1,9 @@
-import { type ApiClient, resolveProject } from "@impression/shared";
+import {
+  type ApiClient,
+  projectNameFromKey,
+  resolveProject,
+} from "@impression/shared";
+import { recentRepos } from "./candidates.js";
 import { openChanges, type PendingChanges } from "./changes.js";
 
 /** Who is being served, so the server can log which memories reached which session. */
@@ -148,28 +153,40 @@ export async function promptSearch(
   client: ApiClient,
   cwd: string,
   prompt: string,
-  opts: ServeOptions & { limit?: number } = {},
+  opts: ServeOptions & {
+    limit?: number;
+    /** The session's transcript so far, to also search the repos it last worked in. */
+    entries?: unknown[];
+  } = {},
 ): Promise<PromptSearch | null> {
   try {
     const query = prompt.trim().slice(0, 2000);
     if (!query) return null;
     const p = resolveProject(cwd);
     const changes = openChanges(p.key, opts.showChanges);
+    const others = opts.entries ? recentRepos(opts.entries, cwd, p.key) : [];
     const r = (await client.post("/search", {
       query,
       project: p.key,
       limit: opts.limit ?? 5,
       strict: true,
       source: "prompt",
+      ...(others.length ? { alsoProjects: others } : {}),
       ...(p.pathPrefix ? { path: p.pathPrefix } : {}),
       ...(opts.session ? { session: opts.session } : {}),
       ...(opts.agent ? { agent: opts.agent } : {}),
       ...(changes ? { changesSince: changes.since } : {}),
-    })) as { results?: { content: string }[]; changes?: unknown };
+    })) as {
+      results?: { content: string; project?: string | null }[];
+      changes?: unknown;
+    };
+    // The agent would take an unnamed memory to be about the repo it started in.
+    const from = (key?: string | null) =>
+      key && others.includes(key) ? `In ${projectNameFromKey(key)}: ` : "";
     const context = r.results?.length
       ? [
           "Memories from Impression that match this prompt:",
-          ...r.results.map((m) => `- ${m.content}`),
+          ...r.results.map((m) => `- ${from(m.project)}${m.content}`),
         ].join("\n")
       : null;
     return {

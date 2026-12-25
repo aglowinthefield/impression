@@ -1,5 +1,11 @@
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import {
+  closeSync,
+  fstatSync,
+  openSync,
+  readFileSync,
+  readSync,
+} from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import {
@@ -206,6 +212,27 @@ export function readInstructions(
     if (text) parts.push(`# ${file}\n${text.slice(0, MAX_INSTRUCTION_CHARS)}`);
   }
   return parts.length ? parts.join("\n\n") : undefined;
+}
+
+/** How much of a transcript's end holds the last few turns, in bytes. */
+const TAIL_BYTES = 1024 * 1024;
+
+/** The last entries of a transcript, for a hook every prompt waits on. Empty when it can't be read. */
+export function lastEntries(file: string | undefined): unknown[] {
+  if (!file) return [];
+  let fd: number | undefined;
+  try {
+    fd = openSync(file, "r");
+    const { size } = fstatSync(fd);
+    const bytes = Buffer.alloc(Math.min(size, TAIL_BYTES));
+    const read = readSync(fd, bytes, 0, bytes.length, size - bytes.length);
+    // A line cut in half isn't JSON, so `entries` leaves it out.
+    return entries(bytes.toString("utf8", 0, read));
+  } catch {
+    return [];
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
 }
 
 function headSha(cwd: string): string | undefined {

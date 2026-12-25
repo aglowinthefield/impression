@@ -2,7 +2,8 @@ import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { createApp } from "./app.js";
 import { createToken } from "./auth.js";
-import { memories, memoryServes } from "./db/schema.js";
+import { memories, memoryServes, users } from "./db/schema.js";
+import type { RepoAccess } from "./repo-access.js";
 import { toTsQuery } from "./search.js";
 import { createTestDb } from "./test-db.js";
 import { fakeProviders } from "./test-providers.js";
@@ -474,5 +475,87 @@ describe("after session start", () => {
     expect((await prompt("sess-other")).results.map((x) => x.id)).toContain(
       given.id,
     );
+  });
+});
+
+describe("the other repos a session works in", () => {
+  const home = "github.com/acme/start";
+  const moved = "github.com/acme/moved";
+  const find = (token: string, body: Record<string, unknown>) =>
+    search(token, { query: "narwhal tusks spiral", project: home, ...body });
+
+  test("alsoProjects adds their memories, without the path-narrowed ones", async () => {
+    const dana = await createToken(t.db, "dana");
+    const put = (key: string, content: string, pathPrefix?: string) =>
+      add(dana, {
+        scope: "project",
+        project: { key },
+        content,
+        dedup: false,
+        ...(pathPrefix ? { pathPrefix } : {}),
+      });
+    await put(home, "narwhal tusks spiral at home");
+    await put(moved, "narwhal tusks spiral elsewhere");
+    await put(moved, "narwhal tusks spiral in a package", "packages/a");
+    await put("github.com/acme/third", "narwhal tusks spiral unasked");
+
+    const texts = async (body: Record<string, unknown>) =>
+      (await find(dana, body)).results.map((r) => r.content).sort();
+    const own = ["narwhal tusks spiral at home"];
+    const both = [...own, "narwhal tusks spiral elsewhere"];
+    expect(await texts({})).toEqual(own);
+    expect(await texts({ alsoProjects: [moved] })).toEqual(both);
+    expect(await texts({ alsoProjects: [moved], path: "packages/a" })).toEqual(
+      both,
+    );
+    // A malformed list never costs the prompt its own repo's memories.
+    expect(await texts({ alsoProjects: "nope" })).toEqual(own);
+    // The start repo may have no memories yet.
+    expect(
+      await texts({ project: "github.com/acme/new", alsoProjects: [moved] }),
+    ).toEqual(["narwhal tusks spiral elsewhere"]);
+  });
+
+  test("a repo the person can't reach stays out", async () => {
+    const keys = new Set([home, moved]);
+    const gated = createApp(t.db, providers, {
+      repoAccess: { reposFor: async () => keys } as unknown as RepoAccess,
+    });
+    const [user] = await t.db
+      .insert(users)
+      .values({ githubId: 9001, login: "erin" })
+      .returning();
+    const erin = await createToken(t.db, "erin", {
+      userId: user?.id,
+      source: "web",
+    });
+    const post = async (path: string, body: unknown) =>
+      (
+        await gated.request(`/api${path}`, {
+          method: "POST",
+          headers: {
+            authorization: `Bearer ${erin}`,
+            "content-type": "application/json",
+          },
+          body: JSON.stringify(body),
+        })
+      ).json();
+    await post("/memories", {
+      scope: "project",
+      project: { key: moved },
+      content: "narwhal tusks spiral elsewhere",
+      dedup: false,
+    });
+    const ask = async () => {
+      const r = (await post("/search", {
+        query: "narwhal tusks spiral",
+        project: home,
+        alsoProjects: [moved],
+      })) as { results: { content: string }[] };
+      return r.results.map((x) => x.content);
+    };
+    expect(await ask()).toContain("narwhal tusks spiral elsewhere");
+    keys.delete(moved);
+    expect(await ask()).not.toContain("narwhal tusks spiral elsewhere");
   });
 });

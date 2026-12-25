@@ -20,7 +20,7 @@ A practice reaches a session at start when it was learned in that project, and a
 - No model call at session start or in search.
 - No per-person setting for how many practices to show.
 - No change to the concept version of session start, which runs only in its eval.
-- No practices in prompt search. That is a follow-up: adding user-scoped memories to strict prompt search raised off-topic hits per prompt from 0.33 to 0.83 on the realistic-prompt eval.
+- No practices in prompt search. That is a follow-up, now drafted in [practice-triggers](practice-triggers.md): adding user-scoped memories to strict prompt search raised off-topic hits per prompt from 0.33 to 0.83 on the realistic-prompt eval.
 
 ## Acceptance criteria
 
