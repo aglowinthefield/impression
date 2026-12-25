@@ -24,3 +24,9 @@ jq -c '.rules[]' alerts.json | while read -r rule; do
     api POST /api/v1/provisioning/alert-rules "$rule" >/dev/null
   echo "alert: $uid"
 done
+
+# Each check wakes the database, which costs money until it goes idle again. So all the rules
+# are in one group, checked together every 6 hours. dream-failed looks back a little further.
+group=/api/v1/provisioning/folder/impression/rule-groups/impression
+api PUT "$group" "$(api GET "$group" | jq -c '.interval = 21600')" >/dev/null
+echo "alerts: checked every 6 hours"
