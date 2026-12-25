@@ -7,6 +7,7 @@ import { type ChangesProject, changesField, changesSince } from "./changes.js";
 import type { Db } from "./db/client.js";
 import { memories, memoryColumns, projects } from "./db/schema.js";
 import { toDto, withAnchors } from "./memories.js";
+import { spoken } from "./objection.js";
 import type { Providers } from "./providers/index.js";
 import { logServes } from "./serves.js";
 
@@ -186,6 +187,10 @@ export function searchRoutes(db: Db, providers: Providers) {
       return [
         {
           ...toDto(r.m, r.projectKey),
+          // The dashboard shows the objection beside the text, to people only.
+          ...(q.source === "web"
+            ? { mine: r.m.owner === principal }
+            : { content: spoken(r.m), objection: undefined }),
           score,
           stale: r.m.status === "possibly_stale",
           warning:

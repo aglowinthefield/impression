@@ -9,6 +9,8 @@ type Item = {
   content: string;
   tags: string[];
   editable: boolean;
+  /** Its check found code that breaks its reason, so the agent is told to ask. */
+  objecting?: boolean;
   scope: "user" | "team" | "project";
 };
 interface Preview {
@@ -207,6 +209,12 @@ export function NextSession({
                           </span>
                         )}
                         <p>{m.content}</p>
+                        {m.objecting && (
+                          <p className="practice">
+                            The code no longer follows this. Your agent is told
+                            to ask which is right.
+                          </p>
+                        )}
                       </div>
                       {m.editable && (
                         <button

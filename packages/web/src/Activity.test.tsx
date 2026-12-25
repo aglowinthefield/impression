@@ -186,3 +186,26 @@ test("an entry without undo shows no button", async () => {
   expect(await screen.findByText(/undone/)).toBeTruthy();
   expect(screen.queryByText("Undo")).toBeNull();
 });
+
+test("AC11: an objection shows the memory and why", async () => {
+  pages = {
+    "": {
+      items: [
+        entry({
+          kind: "objected",
+          actor: "check",
+          reason: "src/a.ts changed",
+          why: "40 gets us banned.",
+          canUndo: false,
+        }),
+      ],
+      next: null,
+    },
+  };
+  render(<Activity project="a/x" />);
+  expect(
+    await screen.findByText(/Objected to the code by the staleness check/),
+  ).toBeTruthy();
+  expect(screen.getByText("Builds use tsrs")).toBeTruthy();
+  expect(screen.getByText(/40 gets us banned\./)).toBeTruthy();
+});
