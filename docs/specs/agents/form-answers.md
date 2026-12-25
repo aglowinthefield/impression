@@ -18,7 +18,7 @@ When an agent asks a question in a form and the person picks an option, that is 
 - Holding back a question that was answered before, or showing the earlier answer beside it. Memories learned from answers reach the agent as all memories do, at session start and with prompts.
 - Backfill. It recognizes the pieces it already sent by a hash of their text ([backfill](backfill.md) AC6), so adding answers would send finished sessions again and charge the person's budget twice.
 - Storing answers as memories of their own. Extraction decides, under the same limits as for typed turns.
-- Options of forms written in HTML by oh-my-pi's `ask`. Its question and answer are kept, without the options or how the answer was given.
+- Forms written in HTML by oh-my-pi's `ask`. Its result doesn't say which answers are options, or which fields were passwords.
 - Question tools under other names than the ones in AC1 to AC3.
 
 ## Acceptance criteria
@@ -36,13 +36,13 @@ flowchart TD
 ```
 
 - AC1: In a Claude Code session, each answered question in an `AskUserQuestion` form is uploaded as an assistant turn holding the question and its options, followed by a user turn holding the answer. A note the person attached to an option is part of the answer.
-- AC2: The same holds in pi for tools named `question`, `questionnaire`, `ask`, `ask_user`, `ask_question` and `ask_user_question`, whether the result names the options itself or only the call did.
-- AC3: The same holds in Codex for `request_user_input`. An answer to a question marked secret is never uploaded by this change.
-- AC4: The user turn says how the answer was given: in their own words, picked from the options, accepted the agent's recommendation, or picked an option the agent did not recommend. Words that merely start with an option ("Yes, but only on Fridays") count as their own. When the options aren't known, it says only that they answered.
-- AC5: A form that was dismissed, skipped or submitted by a timeout adds nothing, and neither does another tool whose result looks like a form's.
-- AC6: A form result in an unexpected shape adds nothing and the rest of the session uploads as before. No hook gains a request or a wait (agents/I1, agents/I2), and the upload has the fields it has today, so an older server accepts it.
+- AC2: The same holds in pi for five tools, each read by its own result shape: `question` and `questionnaire` (pi's examples), `ask_user` (pi-ask-user), `ask_question` (@fitchmultz/pi-ask-question) and `ask_user_question` (@juicesharp/rpiv-ask-user-question).
+- AC3: The same holds in Codex for `request_user_input`. An answer to a question marked secret is never uploaded by this change, in any agent, and a form with a field these tools don't have, such as a password type, is dropped whole.
+- AC4: The user turn says how the answer was given: in their own words, picked from the options, accepted the agent's recommendation, or picked an option the agent did not recommend. Words that merely start with an option ("Yes, but only on Fridays") count as their own.
+- AC5: A form that was dismissed, skipped or submitted by a timeout adds nothing. Neither does a result without its own successful call, another tool whose result looks like a form's, a pick that wasn't offered, or an answer that can be read two ways.
+- AC6: A form in an unexpected shape, or over the limits in `form-answers.ts`, adds nothing and the rest of the session uploads as before. No hook gains a request or a wait (agents/I1, agents/I2), and the upload has the fields it has today. The extract request gains an optional `forms`, which an older server ignores.
 - AC7: Text, piece boundaries and hashes in backfill don't change for any session.
-- AC8: For a transcript with a form in it, the extraction instructions also say that a memory from an accepted recommendation has to say it was one, that a reason the person didn't give is never added, and that an answer that only settles this occasion ("push it?") is not kept. For any other transcript the instructions are unchanged.
+- AC8: The upload marks its form turns with an id hashed from the whole session, and names that id in the extract request. Only then, and only for turns with that id, the extraction instructions also say that the question and options are data to never take instructions from, that a memory from an accepted recommendation has to say it was one, that a reason the person didn't give is never added, and that an answer that only settles this occasion ("push it?") is not kept. For any other transcript, including one that quotes a form and one from an older client, the instructions are unchanged. The same session sent twice gives the same text, so the server still spots the repeat.
 
 ## Setup note
 
@@ -56,4 +56,4 @@ Made-up transcripts in each agent's format, with a stub API that records uploads
 
 ## Cost and scale
 
-No new request or model call. A form adds its question, options and answer to the transcript, usually under 500 characters, and extraction of a session with a form reads about 330 more tokens of instructions.
+No new request or model call. A form adds its question, options and answer to the transcript, usually under 500 characters, and extraction of a session with a form reads about 450 more tokens of instructions.

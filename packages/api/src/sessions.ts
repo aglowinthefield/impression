@@ -34,6 +34,12 @@ export const MAX_INSTRUCTIONS_CHARS = 20_000;
 
 const extractBody = z.object({
   instructions: z.string().trim().min(1).optional(),
+  /** The id marking the transcript's question forms. A malformed one is dropped, not a failed request. */
+  forms: z
+    .string()
+    .regex(/^[0-9a-f]{16}$/)
+    .optional()
+    .catch(undefined),
 });
 
 const body = z.object({
@@ -295,6 +301,7 @@ export function sessionRoutes(
       candidates: candidatesSchema.catch([]).parse(s.candidates ?? []),
       access: c.get("access"),
       ...(instructions ? { instructions } : {}),
+      ...(parsed.data.forms ? { forms: parsed.data.forms } : {}),
     };
     if (s.source === "backfill") return extractPiece(c, s, input);
     try {

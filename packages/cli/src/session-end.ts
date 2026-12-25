@@ -1,10 +1,11 @@
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { type ApiClient, resolveProject } from "@impression/shared";
 import { projectCandidates } from "./candidates.js";
-import { formReader } from "./form-answers.js";
+import { type FormTurn, formReader } from "./form-answers.js";
 
 /** Keep well under the API's 2M character limit. */
 const MAX_CHARS = 1_500_000;
@@ -125,25 +126,55 @@ export function entries(raw: string): Entry[] {
   return out;
 }
 
+const joined = (turns: string[]) => {
+  const all = turns.join("\n\n");
+  return all.length > MAX_CHARS ? all.slice(-MAX_CHARS) : all;
+};
+
 /**
  * Flattens an agent's transcript to "role: text" lines, skipping tool noise. Reads
- * Claude Code, pi, Codex, Cursor, Gemini CLI and Copilot CLI transcripts. With
- * `forms`, answers given in question forms are included. Backfill leaves them out:
- * it knows the pieces it already sent by their exact text.
+ * Claude Code, pi, Codex, Cursor, Gemini CLI and Copilot CLI transcripts. Leaves out
+ * question forms: backfill knows the pieces it already sent by this exact text.
  */
-export function transcriptText(
-  raw: string,
-  opts: { forms?: boolean } = {},
-): string {
-  const out: string[] = [];
-  const form = opts.forms ? formReader() : () => [];
-  for (const e of entries(raw)) {
-    for (const [role, text] of form(e)) out.push(`${role}: ${text}`);
+export function transcriptText(raw: string): string {
+  return joined(
+    entries(raw).flatMap((e) => {
+      const t = turn(e);
+      return t?.[1] ? [`${t[0]}: ${t[1]}`] : [];
+    }),
+  );
+}
+
+/**
+ * The text a session upload sends: `transcriptText` with the answers given in
+ * question forms. `forms` is the id that marks those turns, so the server can tell
+ * them from text that only looks like a form. It is a hash of the whole session:
+ * nothing in the session can know it, and sending the session again gives the
+ * same text, which the server needs to spot the repeat.
+ */
+export function sessionTranscript(raw: string): {
+  transcript: string;
+  forms?: string;
+} {
+  const read = formReader();
+  const turns = entries(raw).flatMap((e): (string | FormTurn)[] => {
     const t = turn(e);
-    if (t?.[1]) out.push(`${t[0]}: ${t[1]}`);
-  }
-  const all = out.join("\n\n");
-  return all.length > MAX_CHARS ? all.slice(-MAX_CHARS) : all;
+    return [...read(e), ...(t?.[1] ? [`${t[0]}: ${t[1]}`] : [])];
+  });
+  const id = createHash("sha256")
+    .update(JSON.stringify(turns))
+    .digest("hex")
+    .slice(0, 16);
+  const transcript = joined(
+    turns.map((t) =>
+      typeof t === "string"
+        ? t
+        : `assistant: (question form ${id}) ${t.question}\n\nuser: ${t.answer}`,
+    ),
+  );
+  return turns.some((t) => typeof t !== "string")
+    ? { transcript, forms: id }
+    : { transcript };
 }
 
 const MAX_INSTRUCTION_CHARS = 8_000;
@@ -244,7 +275,7 @@ export async function uploadSession(
   opts: UploadOptions = {},
 ): Promise<UploadResult | null> {
   const { raw, cwd } = input;
-  const transcript = transcriptText(raw, { forms: true });
+  const { transcript, forms } = sessionTranscript(raw);
   if (!transcript) return null;
   const p = resolveProject(cwd);
   const candidates = safeCandidates(raw, cwd, p.key);
@@ -263,10 +294,11 @@ export async function uploadSession(
     const instructions = opts.sendInstructions
       ? readInstructions(cwd)
       : undefined;
-    const summary = await client.post(
-      `/sessions/${id}/extract`,
-      instructions ? { instructions } : {},
-    );
+    const summary = await client.post(`/sessions/${id}/extract`, {
+      ...(instructions ? { instructions } : {}),
+      // Older servers ignore this and read the forms as ordinary turns.
+      ...(forms ? { forms } : {}),
+    });
     result.extracted =
       summary && typeof summary === "object" ? (summary as ExtractSummary) : {};
   }
