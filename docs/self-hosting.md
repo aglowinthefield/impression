@@ -204,6 +204,7 @@ SELECT DISTINCT owner FROM (
   UNION SELECT owner FROM eval_turns UNION SELECT owner FROM memory_ratings UNION SELECT owner FROM user_settings
   UNION SELECT owner FROM concepts UNION SELECT owner FROM dream_runs
   UNION SELECT principal FROM memory_serves UNION SELECT principal FROM usage_events
+  UNION SELECT principal FROM memory_events
 ) o WHERE lower(owner) = lower('<login>');
 ```
 

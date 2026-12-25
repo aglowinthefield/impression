@@ -251,20 +251,20 @@ test("transcriptText reads pi session files", () => {
   expect(transcriptText(jsonl)).toBe("user: use pnpm\n\nassistant: ok");
 });
 
-test("a transcript path in a repo cannot link out", async ({
+test("sends a transcript the agent keeps behind a link, even in a home folder that is a repo", async ({
   onTestFinished,
 }) => {
   const { dir } = setup();
-  const home = mkdtempSync(join(tmpdir(), "imp-private-"));
+  const dotfiles = mkdtempSync(join(tmpdir(), "imp-dotfiles-"));
   onTestFinished(() => {
-    for (const path of [dir, home])
+    for (const path of [dir, dotfiles])
       rmSync(path, { recursive: true, force: true });
   });
-  const transcript_path = join(dir, "transcript.jsonl");
-  writeFileSync(join(home, "private"), jsonl);
-  symlinkSync(join(home, "private"), transcript_path);
+  writeFileSync(join(dotfiles, "session.jsonl"), jsonl);
+  symlinkSync(dotfiles, join(dir, ".claude"));
   const client = { get: async () => null, post: async () => ({ id: "sent" }) };
-  expect(await sendSession(client, { cwd: dir, transcript_path })).toBeNull();
+  const transcript_path = join(dir, ".claude", "session.jsonl");
+  expect(await sendSession(client, { cwd: dir, transcript_path })).toBe("sent");
 });
 
 describe("instructions", () => {

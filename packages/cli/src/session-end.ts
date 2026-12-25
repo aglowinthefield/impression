@@ -4,7 +4,6 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import {
   type ApiClient,
-  checkoutPath,
   gitLine,
   readPlainFile,
   resolveProject,
@@ -315,9 +314,7 @@ export async function sendSession(
 ): Promise<string | null> {
   try {
     if (!input.transcript_path) return null;
-    const source = checkoutPath(input.transcript_path);
-    if (!source) return null;
-    const raw = readFileSync(source, "utf8");
+    const raw = readFileSync(input.transcript_path, "utf8");
     const result = await uploadSession(
       client,
       {

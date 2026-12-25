@@ -4,6 +4,7 @@ import { Access } from "./access.js";
 import { backfillSpentMicros } from "./backfill.js";
 import {
   memories,
+  memoryEvents,
   memoryServes,
   projects,
   sessions,
@@ -71,6 +72,11 @@ test("moves backfill spend and keeps one copy of a piece both names stored", asy
     costMicros: 20_000,
   });
 
+  await t.db.insert(memoryEvents).values({
+    memoryId: m?.id as string,
+    kind: "edited",
+    principal: "tomtok",
+  });
   await t.db.insert(memoryServes).values({
     memoryId: m?.id as string,
     principal: "tomtok",
@@ -78,6 +84,8 @@ test("moves backfill spend and keeps one copy of a piece both names stored", asy
     sessionKey: "manual",
   });
   const moved = await renameOwner(t.db, "tomtok", "tomgh");
+  const events = await t.db.select().from(memoryEvents);
+  expect(events.map((e) => e.principal)).not.toContain("tomtok");
   expect(await t.db.select().from(memoryServes)).toMatchObject([
     { principal: "tomgh", userId: user?.id, sessionKey: "manual" },
   ]);

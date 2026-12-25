@@ -79,6 +79,10 @@ export async function renameOwner(db: Queryer, from: string, to: string) {
       webhooks: await n(
         sql`UPDATE webhooks SET owner = ${to} WHERE owner = ${from}`,
       ),
+      // A notice says what somebody else changed, so the changes follow the person too.
+      events: await n(
+        sql`UPDATE memory_events SET principal = ${to} WHERE principal = ${from}`,
+      ),
       concepts,
     };
   });
@@ -95,7 +99,8 @@ export async function freeOwner(db: Db, login: string) {
         UNION ALL SELECT owner FROM eval_turns UNION ALL SELECT owner FROM memory_ratings
         UNION ALL SELECT owner FROM user_settings UNION ALL SELECT owner FROM concepts
         UNION ALL SELECT owner FROM dream_runs UNION ALL SELECT principal FROM usage_events
-        UNION ALL SELECT principal FROM memory_serves UNION ALL SELECT name FROM api_tokens
+        UNION ALL SELECT principal FROM memory_serves UNION ALL SELECT principal FROM memory_events
+        UNION ALL SELECT name FROM api_tokens
         UNION ALL SELECT login FROM users
       ) names WHERE lower(owner) = lower(${name})`);
     const archives = [];

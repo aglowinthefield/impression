@@ -3,9 +3,9 @@ name: release
 # writes them into packages/impression/CHANGELOG.md. Merging it lands an untagged version,
 # which the publish job sends to npm and tags v<version>.
 #
-# Tests and the full build run in a job of their own that can neither write to the repo nor
-# publish. The jobs that can don't use the pnpm cache, since a test run on main could have
-# written to it.
+# Tests and the full build run in a job of their own, and the package is packed in another.
+# Neither can write to the repo or publish. The jobs that can, and the one that packs, don't
+# use the pnpm cache, since a test run on main could have written to it.
 on:
   push:
     branches: [main]
@@ -63,16 +63,29 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
       - run: pnpm test
-      - name: Pack the built package
+  # Apart from the tests and the shared cache, so neither can change what is packed, and
+  # without the right to publish, which installing and building would hand to dependencies.
+  pack:
+    needs: version
+    if: needs.version.outputs.pending == 'false' && needs.version.outputs.version != ''
+    runs-on: ubuntu-latest
+    permissions: { contents: read }
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with: { node-version: 24 }
+      - run: pnpm install --frozen-lockfile
+      # Only the package: building the web app would run its source, since its CSS can load a plugin.
+      - run: node build.mjs && mv "$(npm pack --silent --ignore-scripts)" impression.tgz
         working-directory: packages/impression
-        run: mv "$(npm pack --silent --ignore-scripts)" impression.tgz
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           path: packages/impression/impression.tgz
           archive: false
           if-no-files-found: error
   publish:
-    needs: [version, test]
+    needs: [version, test, pack]
     if: needs.version.outputs.pending == 'false' && needs.version.outputs.version != ''
     runs-on: ubuntu-latest
     permissions:
@@ -100,5 +113,11 @@ jobs:
           '
           grep -q "^## \[\?$VERSION\b" packages/impression/CHANGELOG.md
       # Node 24 ships npm with trusted publishing (OIDC) and provenance.
-      - run: npm publish ./impression.tgz --ignore-scripts --access public
+      # A rerun after the tag failed finds this very package on npm already, and only tags.
+      - name: Publish
+        shell: bash
+        run: |
+          ours="sha512-$(openssl dgst -sha512 -binary impression.tgz | openssl base64 -A)"
+          theirs=$(npm view "@aglowinthefield/impression@$VERSION" dist.integrity 2>/dev/null || true)
+          [ "$ours" = "$theirs" ] || npm publish ./impression.tgz --ignore-scripts --access public
       - run: git tag "v$VERSION" && git push origin "v$VERSION"

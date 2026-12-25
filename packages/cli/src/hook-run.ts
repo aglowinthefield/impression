@@ -8,7 +8,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { type ApiClient, checkoutPath, createClient } from "@impression/shared";
+import { type ApiClient, createClient } from "@impression/shared";
 import { acceptChanges } from "./changes.js";
 import { loadConfig } from "./config.js";
 import { AFTER_EDIT_MS, dejaVuAfterEdit } from "./deja-vu-voice.js";
@@ -245,10 +245,8 @@ function handOff(
   extract: boolean,
 ): void {
   try {
-    const source = checkoutPath(transcript);
-    if (!source) return;
     const dir = mkdtempSync(join(tmpdir(), "impression-end-"));
-    copyFileSync(source, join(dir, "transcript"));
+    copyFileSync(transcript, join(dir, "transcript"));
     writeFileSync(
       join(dir, "input.json"),
       JSON.stringify({ cwd, session_id: sessionKey }),
