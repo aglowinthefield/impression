@@ -2,6 +2,42 @@
 
 What changed in each release of `@aglowinthefield/impression`, for people who use it. pi shows the new entries once, at the first session after an update.
 
+## 0.13.0
+
+### Minor Changes
+
+- Agents can flag a memory the code or you contradict, with the new `flag` tool. A flagged memory stays out of session start and per-prompt memories, and ranks lower in search with the reason as a warning, until you clear it with `impression keep`.
+- The staleness check no longer clears a flag when it keeps a memory.
+- Your agent now tells you, one line each, when Impression saves, updates or retires one of your memories in the repo you're working in. Turn it off with `"showChanges": false` in your config or `IMPRESSION_SHOW_CHANGES=0`.
+- Conversations uploaded to an `agent:` project are read for what the person said about themselves (preferences, plans, circumstances, corrections), cost each person at most $1 in extraction, and the extract response lists the memories each conversation saved or updated.
+- When your agent's edit undoes something an earlier commit did for a reason, Claude Code and pi now tell you and the agent what that commit said, once per session. It reads your local git history, needs no sign-in and never blocks the edit. Turn it off with `"dejaVu": false` in your config or `IMPRESSION_DEJA_VU=0`.
+- `impression dejavu` shows the same for your uncommitted changes, and `impression dejavu <commit>` for a commit.
+- Impression now runs only the git on your PATH, never one in the folder it is working in.
+- An admin token can keep separate memories for each of an agent's users: send `X-Impression-End-User: <id>` with each request, file them under an `agent:<name>` project, and forget a user with `DELETE /api/end-user`.
+- `impression export > memories.json` writes every memory you can see to one file, and `impression import memories.json` loads it into another server as your memories, history included. Set `IMPRESSION_URL` and `IMPRESSION_TOKEN` for the one call to import without signing out of your usual server.
+- Answers you give in an agent's question form, in Claude Code, pi and Codex, can now become memories. Before, Impression only learned from what you typed as a message. It notes whether you used your own words, picked an option, or took what the agent recommended, so an agent's idea isn't remembered as yours. One-off answers like "yes, push it" are meant to stay out.
+- Open Next session in Memories to see what an agent would get at the repo root and correct it before you start. Previews don’t count as uses.
+- When code breaks a memory that gives a reason or a limit, and no commit message says why, the staleness check no longer rewrites the memory to match. The memory keeps its words, and your next agent hears that the two disagree and asks you which is right. Settle it on the Memories tab with **The memory is right** or **The change was meant**, or with `impression keep` or `impression retire`. It settles itself when the code follows the memory again.
+- Village: the dashboard now opens on a map of what your agents know. Each project is a village, each concept a lane and each memory a house that stays where it is, so you learn your way around. Last night's agents leave footprints, disputed memories fly a red flag, ones that object to the code hold up a placard you can answer on the spot, memories your agents haven't used in weeks disappear under snow (ivy outside winter), and a slider shows how it all grew. The Memories tab still has the full list, and old links still work.
+- Signing in with GitHub to a server that doesn't allow your account yet puts you on its waitlist, and the server's owner can let you in without a restart. The sign-in page and `impression setup` say whether you just joined, how long you've waited, or that you don't have access.
+- Webhooks: add an HTTPS URL under Settings, pick which changes it hears about (saved, updated, retired, superseded, deleted) and optionally one project, and Impression POSTs each change to your memories there, signed with the webhook's secret, so a chat or a notes vault can follow along without polling.
+
+### Patch Changes
+
+- Signing in with a GitHub login that another account or an API token has already used on the server is refused, so memories saved under a name stay with whoever saved them. If you signed in under that login before, you keep it.
+- Requests made for an agent's end user can't import team memories.
+- A webhook limited to one project no longer gets a memory that has since moved out of that project or become a practice, or the earlier text of one that wasn't in the project then.
+- `impression import` links a replaced memory only to a newer one that is yours and in the same project.
+- Requests to the server are limited to 16 MB, or 32 MB for `impression eval push`, above the largest the CLI sends.
+- Webhook signing secrets (`whsec_...`) are scrubbed from memories and session transcripts before they're stored.
+- In pi, `/impression` run before your first prompt now lists the memories waiting to go in with it, instead of saying there are none while the footer counts them.
+- Automatic memory checks no longer run programs configured by a Git checkout.
+- Instruction uploads skip links in the repo and read only a bounded part of each file.
+- The Village keeps session visits private when a GitHub login changes hands.
+- Grafana service account and Cloud tokens, and other tokens shaped like a short prefix and a long random tail (npm, Hugging Face, GitLab, DigitalOcean and similar), are now scrubbed from memories and session transcripts before they're stored.
+- Session start, search and the memory list read far less from the database, so self-hosted servers on a metered Postgres use less data transfer.
+- Signing in with a GitHub login that matches an API token's name now puts you on the waitlist like anyone else, instead of refusing you with a message about API tokens. The token-name refusal is only for people who would get in.
+
 ## 0.12.0
 
 ### Minor Changes
