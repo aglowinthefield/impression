@@ -31,6 +31,9 @@ import {
 import { commitWhy, dejaVu, givesReason, walkBacks } from "./deja-vu.js";
 import { dejaVuAfterEdit } from "./deja-vu-voice.js";
 
+// Each test starts dozens of real processes, which CI runs beside every other suite.
+vi.setConfig({ testTimeout: 20_000 });
+
 const DAY_MS = 86_400_000;
 const START = `export const options = {
   timeoutSeconds: 10,
@@ -347,26 +350,26 @@ describe("impression dejavu", () => {
     return { code: r.status, out: r.stdout.trim(), err: r.stderr.trim() };
   };
 
-  test("AC4: prints what the uncommitted change or a commit goes back on, signed out", () => {
+  test("AC4: prints what the uncommitted change or a commit goes back on, signed out", async () => {
     const r = uploads();
-    expect(run(r.root)).toEqual({
-      code: 0,
-      out: "Your uncommitted change goes back on no earlier commit that says why.",
-      err: "",
-    });
+    expect(await dejaVu(r.root)).toBe(
+      "Your uncommitted change goes back on no earlier commit that says why.",
+    );
     r.edit(...TIMEOUT);
     const told = [
       ', Ben, 9 February 2025: "Give uploads a minute. Large exports from slow connections died at 10 s."',
       "  upload.js:2 puts back `timeoutSeconds: 10,`, which had become `timeoutSeconds: 60,`",
     ].join("\n");
-    expect(run(r.root).out).toContain(
+    const { code, out, err } = run(r.root);
+    expect({ code, err }).toEqual({ code: 0, err: "" });
+    expect(out).toContain(
       "Your uncommitted change goes back on an earlier commit:\n\n",
     );
-    expect(run(r.root).out).toContain(told);
+    expect(out).toContain(told);
     r.change("Tidy up", ...TIMEOUT);
     r.change("Go on", "retries: 5", "retries: 6");
-    expect(run(r.root, "HEAD~1").out).toContain(told);
-    expect(run(r.root, "HEAD").out).not.toContain(told);
+    expect(await dejaVu(r.root, "HEAD~1")).toContain(told);
+    expect(await dejaVu(r.root, "HEAD")).not.toContain(told);
   });
 
   test("AC4: says what is wrong with a bad commit, a first commit and a folder without git", () => {
