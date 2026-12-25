@@ -13,6 +13,11 @@ export class ReauthRequired extends Error {}
 export const repoKey = (fullName: string) =>
   `github.com/${fullName}`.toLowerCase();
 
+/** How long after one forced refresh a person has to wait for the next. */
+const FRESH_EVERY_MS = 10_000;
+
+export class RefreshTooSoon extends Error {}
+
 /**
  * Which repos a signed-in person can reach, from GitHub, cached per user. The
  * cache keeps the prompt hook fast, at the cost of revocation lagging by up to `ttlMs`.
@@ -20,6 +25,8 @@ export const repoKey = (fullName: string) =>
 export class RepoAccess {
   private cache = new Map<string, { at: number; repos: Set<string> }>();
   private inflight = new Map<string, Promise<Set<string>>>();
+  /** When each person last forced a refresh, whether or not it worked. */
+  private forcedAt = new Map<string, number>();
   private cipher;
   private ttlMs: number;
   private now: () => number;
@@ -39,22 +46,42 @@ export class RepoAccess {
   async reposFor(userId: string): Promise<Set<string>> {
     const hit = this.cache.get(userId);
     if (hit && this.now() - hit.at < this.ttlMs) return hit.repos;
-    let p = this.inflight.get(userId);
-    if (!p) {
-      p = this.load(userId).finally(() => this.inflight.delete(userId));
-      this.inflight.set(userId, p);
-    }
     try {
-      return await p;
+      return await this.loadOnce(userId);
     } catch (err) {
-      if (err instanceof ReauthRequired) {
-        this.cache.delete(userId);
-        throw err;
-      }
       // GitHub is down or slow: the last known set beats locking everyone out.
-      if (hit) return hit.repos;
+      if (hit && !(err instanceof ReauthRequired)) return hit.repos;
       throw err;
     }
+  }
+
+  /**
+   * As `reposFor`, but always asks GitHub, and throws when it can't answer. Refuses
+   * within 10 s of the last call, and while a lookup runs, whose answer may be older
+   * than this call. The cache stays for the person's other requests, unless they have
+   * to sign in again.
+   */
+  async freshReposFor(userId: string): Promise<Set<string>> {
+    const last = this.forcedAt.get(userId) ?? -Infinity;
+    if (this.inflight.has(userId) || this.now() - last < FRESH_EVERY_MS)
+      throw new RefreshTooSoon("asked GitHub a moment ago, try again in 10 s");
+    this.forcedAt.set(userId, this.now());
+    return this.loadOnce(userId);
+  }
+
+  /** Joins a load that is already running: GitHub's refresh tokens work only once. */
+  private loadOnce(userId: string): Promise<Set<string>> {
+    let p = this.inflight.get(userId);
+    if (!p) {
+      p = this.load(userId)
+        .catch((err) => {
+          if (err instanceof ReauthRequired) this.cache.delete(userId);
+          throw err;
+        })
+        .finally(() => this.inflight.delete(userId));
+      this.inflight.set(userId, p);
+    }
+    return p;
   }
 
   private async load(userId: string): Promise<Set<string>> {

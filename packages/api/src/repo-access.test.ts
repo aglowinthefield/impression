@@ -1,5 +1,13 @@
 import { eq } from "drizzle-orm";
-import { afterAll, beforeAll, describe, expect, test } from "vitest";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  test,
+} from "vitest";
 import { createApp } from "./app.js";
 import { createToken } from "./auth.js";
 import type { GithubConfig } from "./config.js";
@@ -82,9 +90,10 @@ const github: GithubClient = {
     email: null,
   }),
   listInstallations: async (t) => {
-    if (githubDown) throw new Error("github down");
     githubCalls++;
-    return (world[t]?.installs ?? []).map(({ id, account }) => ({
+    if (githubDown) throw new Error("github down");
+    if (!world[t]) throw new GithubAuthError("bad credentials");
+    return world[t].installs.map(({ id, account }) => ({
       id,
       account,
     }));
@@ -423,6 +432,169 @@ describe("RepoAccess cache", () => {
     (stale as unknown as { github: GithubClient }).github = broken;
     now += 5000;
     expect((await stale.reposFor(id)).has("github.com/kim/own")).toBe(true);
+  });
+});
+
+describe("GET /whoami?projects=fresh", () => {
+  let now = Date.now();
+  let cached: ReturnType<typeof createApp>;
+  let token: string;
+  const get = (path: string) =>
+    cached.request(`/api${path}`, {
+      headers: { authorization: `Bearer ${token}` },
+    });
+  const fresh = () => get("/whoami?projects=fresh");
+  /** The repos an ordinary request sees, from the cache. */
+  const cachedRepos = async () =>
+    ((await (await get("/setup")).json()) as { repos: number }).repos;
+  const grant = (...repos: string[]) => {
+    world["tok-probe"] = {
+      id: 60,
+      login: "probe",
+      installs: [{ id: 10, account: "acme", repos }],
+    };
+  };
+
+  /** A server that has cached nothing yet. */
+  const start = (githubClient = github) =>
+    createApp(t.db, fakeProviders(), {
+      github: cfg,
+      githubClient,
+      repoAccess: new RepoAccess(t.db, githubClient, cfg, { now: () => now }),
+    });
+
+  beforeEach(async () => {
+    grant();
+    cached = start();
+    const res = await cached.request(
+      "/auth/github/callback?code=tok-probe&state=s",
+      { headers: { cookie: "imp_oauth_state=s" } },
+    );
+    token = decodeURIComponent(
+      (res.headers.get("location") ?? "").split("#token=")[1] ?? "",
+    );
+    await cachedRepos();
+  });
+  afterEach(() => {
+    githubDown = false;
+  });
+
+  test("shows a repo granted right after the cache was filled", async () => {
+    grant("acme/new");
+    expect(await cachedRepos()).toBe(0);
+    expect(await (await fresh()).json()).toEqual({
+      name: "probe",
+      admin: false,
+      projects: ["github.com/acme/new"],
+    });
+  });
+
+  test("lists your own path project after its last memory is retired", async () => {
+    const [me] = await t.db.select().from(users).where(eq(users.githubId, 60));
+    const [project] = await t.db
+      .insert(projects)
+      .values({ key: "path:probe-own", name: "own", createdBy: me?.id })
+      .returning();
+    await t.db.insert(memories).values({
+      owner: "probe",
+      author: "probe",
+      scope: "project",
+      projectId: project?.id,
+      content: "Old.",
+      status: "retired",
+    });
+    expect(await (await fresh()).json()).toMatchObject({
+      projects: ["path:probe-own"],
+    });
+  });
+
+  test("asks GitHub at most every 10 s, and never answers from the cache instead", async () => {
+    expect((await fresh()).status).toBe(200);
+    const calls = githubCalls;
+    now += 9_000;
+    expect((await fresh()).status).toBe(503);
+    expect(githubCalls).toBe(calls);
+    now += 1_000;
+    expect((await fresh()).status).toBe(200);
+  });
+
+  test("counts a failed refresh towards the 10 s, and keeps the cache for other requests", async () => {
+    githubDown = true;
+    expect((await fresh()).status).toBe(503);
+    githubDown = false;
+    const calls = githubCalls;
+    expect((await fresh()).status).toBe(503);
+    expect(githubCalls).toBe(calls);
+    expect(await cachedRepos()).toBe(0);
+    now += 10_000;
+    expect((await fresh()).status).toBe(200);
+  });
+
+  test("asks GitHub once, whether or not anything is cached", async () => {
+    for (const age of ["warm", "expired", "none"]) {
+      now += age === "expired" ? 11 * 60_000 : 10_000;
+      if (age === "none") cached = start();
+      const calls = githubCalls;
+      expect((await fresh()).status).toBe(200);
+      expect(githubCalls).toBe(calls + 1);
+    }
+  });
+
+  test.each(["expired", "none"])(
+    "doesn't ask GitHub again within 10 s of a failure (cache: %s)",
+    async (cache) => {
+      if (cache === "expired") now += 11 * 60_000;
+      else cached = start();
+      githubDown = true;
+      const calls = githubCalls;
+      expect((await fresh()).status).toBe(503);
+      expect((await fresh()).status).toBe(503);
+      expect(githubCalls).toBe(calls + 1);
+    },
+  );
+
+  test("refuses while another lookup runs, whose answer may be older", async () => {
+    let stalling = false;
+    let finish = () => {};
+    const stalled = new Promise<void>((resolve) => (finish = resolve));
+    let reached = () => {};
+    const stalledNow = new Promise<void>((resolve) => (reached = resolve));
+    grant();
+    world["tok-probe"]?.installs.push({ id: 11, account: "kim", repos: [] });
+    cached = start({
+      ...github,
+      listInstallationRepos: async (token, id) => {
+        const repos = await github.listInstallationRepos(token, id);
+        if (stalling && id === 11) {
+          reached();
+          await stalled;
+        }
+        return repos;
+      },
+    });
+    expect(await cachedRepos()).toBe(0);
+    stalling = true;
+    const first = fresh();
+    await stalledNow;
+    world["tok-probe"]?.installs[0]?.repos.push("acme/new");
+    now += 10_000;
+    const second = fresh();
+    // Lets a second request that joined the first one finish too.
+    setTimeout(finish, 200);
+    expect((await second).status).toBe(503);
+    await first;
+  });
+
+  test("answers 503 when the server has no GitHub sign-in to ask", async () => {
+    cached = createApp(t.db, fakeProviders());
+    expect((await get("/whoami")).status).toBe(200);
+    expect((await fresh()).status).toBe(503);
+  });
+
+  test("answers 401 when GitHub refuses the sign-in, and drops the cache", async () => {
+    delete world["tok-probe"];
+    expect((await fresh()).status).toBe(401);
+    expect((await get("/setup")).status).toBe(401);
   });
 });
 

@@ -2,7 +2,7 @@ import { relative } from "node:path";
 import { serveStatic } from "@hono/node-server/serve-static";
 import { Hono } from "hono";
 import { activityRoutes } from "./activity.js";
-import { type AuthEnv, requireAuth } from "./auth.js";
+import { type AuthEnv, requireAuth, wantsFreshAccess } from "./auth.js";
 import { EXTRACT_DEADLINE_MS, backfillRoutes } from "./backfill.js";
 import { BACKFILL_BUDGET_USD, type GithubConfig } from "./config.js";
 import { coreRoutes } from "./core.js";
@@ -128,9 +128,15 @@ export function createApp(
   api.route("/settings", settingsRoutes(db));
   api.route("/tokens", tokenRoutes(db));
   api.route("/setup", setupStatusRoutes(db));
-  api.get("/whoami", (c) =>
-    c.json({ name: c.get("principal"), admin: c.get("access").admin }),
-  );
+  api.get("/whoami", async (c) => {
+    const access = c.get("access");
+    const me = { name: c.get("principal"), admin: access.admin };
+    // `?projects=fresh` adds every project the caller can reach, which requireAuth
+    // has just asked GitHub about. For the deploy job of #187, which checks that its
+    // probe user reaches only its own.
+    if (access.admin || !wantsFreshAccess(c)) return c.json(me);
+    return c.json({ ...me, projects: await access.reachableKeys(db) });
+  });
   app.route("/api", api);
 
   if (opts.webDir) {

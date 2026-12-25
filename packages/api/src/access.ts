@@ -39,6 +39,18 @@ export class Access {
     return this.ids;
   }
 
+  /** Keys of every project this person can reach, whether or not it holds a memory or even exists yet. */
+  async reachableKeys(db: Queryer): Promise<string[]> {
+    const rows = await db
+      .select({ key: projects.key })
+      .from(projects)
+      .where(this.projectCond());
+    const others = rows
+      .map((r) => r.key)
+      .filter((key) => !this.repos.has(key.toLowerCase()));
+    return [...this.repos, ...others];
+  }
+
   /** SQL for "this projects row is visible". Only for non-admin access. */
   private projectCond(): SQL {
     const byRepo = inArray(sql`lower(${projects.key})`, [...this.repos]);
