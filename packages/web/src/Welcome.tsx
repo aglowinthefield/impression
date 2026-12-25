@@ -37,6 +37,9 @@ function Step({
 export function Welcome({ status }: { status: SetupStatus }) {
   const installUrl = useInstallUrl();
   const reposOk = status.repos === null || status.repos > 0;
+  // A manual token has no separate CLI sign-in. The first upload confirms it works.
+  const machineReady =
+    status.cliSignedIn || (status.admin && status.sessions > 0);
   return (
     <section className="welcome card bg-base-100 border-base-300 border p-6">
       <h2 className="text-lg font-semibold">Welcome, {status.name}</h2>
@@ -65,35 +68,52 @@ export function Welcome({ status }: { status: SetupStatus }) {
           </p>
         </Step>
         <Step
-          done={status.cliSignedIn}
+          done={machineReady}
           title={
-            status.cliSignedIn
+            machineReady
               ? "A machine is set up"
-              : "Run setup on the machine you code on"
+              : status.admin
+                ? "Set up your machine if you haven't already"
+                : "Run setup on the machine you code on"
           }
         >
+          {status.admin && (
+            <>
+              <p className="text-sm opacity-80">
+                Sign in to this server first. Replace <code>imp_...</code> with
+                your token.
+              </p>
+              <Command
+                text={`npx @aglowinthefield/impression login --url ${location.origin} --token imp_...`}
+              />
+            </>
+          )}
           <Command text={SETUP_COMMAND} />
           <p className="text-sm opacity-80">
-            It signs the machine in and installs Impression into your agents.
-            Needs Node 22 or later.
+            Setup installs Impression into your agents. Needs Node 22 or later.
+            {status.admin &&
+              " This step ticks off when your first session arrives."}
           </p>
         </Step>
         <Step
           done={status.sessions > 0}
           title={
             status.sessions > 0
-              ? "Your first session arrived. Memories appear here as they're extracted."
+              ? "Your first session arrived."
               : "Start a session in one of those repos"
           }
         >
           <p className="text-sm opacity-80">
-            Your agent shows <em>Impression is on</em> at session start. Work as
-            usual; memories show up here a minute or so after the session sends.
-            Later, ask your agent{" "}
-            <em>"What does Impression know about this repo?"</em>
+            Look for <em>Impression is on</em> when you start. Impression looks
+            for decisions to remember after your agent sends the session.
           </p>
         </Step>
       </ol>
+      <p>
+        To save a decision now, tell your agent what matters and say{" "}
+        <em>“Remember this in Impression.”</em> Then start a new session in the
+        same repo and ask about it.
+      </p>
       <p className="text-sm">
         <a className="link" href="/start">
           More about how it works

@@ -57,7 +57,9 @@ export async function list(client: ApiClient, cwd: string) {
   const p = resolveProject(cwd);
   const qs = new URLSearchParams({ project: p.key, limit: "50" });
   const r = (await client.get(`/memories?${qs}`)) as { items: Mem[] };
-  return r.items.length ? r.items.map(line).join("\n") : "No memories yet.";
+  return r.items.length
+    ? r.items.map(line).join("\n")
+    : "No memories yet. To save one here, run impression add followed by the decision you want to keep.";
 }
 
 export async function status(client: ApiClient, cwd: string, url: string) {

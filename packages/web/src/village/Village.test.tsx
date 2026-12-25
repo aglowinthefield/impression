@@ -187,6 +187,24 @@ test("arrow keys on the map open a house, and Escape closes it", async () => {
   expect(location.search).toBe("");
 });
 
+test("Escape goes back from a house to the search results before clearing the search", async () => {
+  results = [{ id: "m2" }];
+  render(<App />);
+  const box = await screen.findByLabelText("Search memories");
+  box.focus();
+  fireEvent.change(box, { target: { value: "poller" } });
+  await screen.findByText("1 house");
+  fireEvent.keyDown(box, { key: "Enter" });
+  expect(location.search).toBe("?house=m1");
+  fireEvent.keyDown(box, { key: "Escape" });
+  expect(location.search).toBe("");
+  expect(screen.getByText("1 house")).toBeTruthy();
+  expect(box).toHaveProperty("value", "poller");
+  expect(document.activeElement).toBe(box);
+  fireEvent.keyDown(box, { key: "Escape" });
+  expect(box).toHaveProperty("value", "");
+});
+
 test("every house can be reached through the list, without the map", async () => {
   render(<App />);
   const list = await screen.findByRole("complementary");

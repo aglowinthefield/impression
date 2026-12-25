@@ -16,6 +16,7 @@ import {
   HARNESSES,
   type Harness,
   setup,
+  setupOutro,
 } from "./setup.js";
 
 /** Parses `--agent a,b` (or the older `--only a`). Undefined when neither is given. */
@@ -73,7 +74,7 @@ export async function runSetup(
   if (!agents) {
     if (!present.length) {
       p.outro(
-        "No supported agent found. Install Claude Code, Codex, pi or oh-my-pi, then run this again.",
+        "No supported agent found. Open Claude Code, Codex, pi or oh-my-pi once, then run setup again.",
       );
       return;
     }
@@ -104,7 +105,10 @@ export async function runSetup(
     if (ok) s.stop(line);
     else s.error(line);
     if (!ok) {
-      const why = r.error?.message ?? (r.stderr || r.stdout).trim();
+      const why =
+        (r.error as NodeJS.ErrnoException | undefined)?.code === "ENOENT"
+          ? `Couldn't find the ${command} command. Check that you can run it in this terminal.`
+          : (r.error?.message ?? (r.stderr || r.stdout).trim());
       if (why) p.log.error(why.split("\n").slice(-5).join("\n"));
     }
     return ok;
@@ -149,11 +153,7 @@ export async function runSetup(
       },
       start: startBackfill,
     });
-    p.outro(
-      saved.token
-        ? "Done. Start a session in any repo the Impression GitHub app can reach."
-        : "Not signed in yet. Run: impression login --github",
-    );
+    p.outro(setupOutro(result, { dryRun, signedIn: Boolean(saved.token) }));
   } catch (e) {
     p.cancel((e as Error).message);
     process.exit(1);

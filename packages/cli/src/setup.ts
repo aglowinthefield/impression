@@ -53,6 +53,8 @@ export interface SetupResult {
   notes: string[];
   /** Harnesses not found on this machine. */
   missing: Harness[];
+  /** Agents that still need the manual install commands in `notes`. */
+  failed: Harness[];
   backups: string[];
 }
 
@@ -212,6 +214,7 @@ export function setup(opts: SetupOptions): SetupResult {
   const changes: Change[] = [];
   const notes: string[] = [];
   const missing: Harness[] = [];
+  const failed: Harness[] = [];
   const want = (h: Harness) =>
     opts.agents ? opts.agents.includes(h) : !opts.only || opts.only === h;
   const found = detect(home);
@@ -238,15 +241,21 @@ export function setup(opts: SetupOptions): SetupResult {
         return opts.install?.(cmd as string, args) ?? false;
       });
     if (ok) changes.push({ harness, file, what: "plugin", status });
-    else
+    else {
+      failed.push(harness);
       notes.push(
         `${harness}: install the plugin with\n  ${commands.join("\n  ")}`,
       );
+    }
   };
 
   // omp is newer and rarer, so it is only reported missing when asked for by name.
   for (const h of HARNESSES)
-    if (want(h) && !found[h] && (h !== "omp" || opts.only === "omp"))
+    if (
+      want(h) &&
+      !found[h] &&
+      (h !== "omp" || opts.only === "omp" || opts.agents?.includes("omp"))
+    )
       missing.push(h);
 
   if (want("claude") && found.claude) {
@@ -417,7 +426,27 @@ export function setup(opts: SetupOptions): SetupResult {
     );
   }
 
-  return { changes, notes, missing, backups: w.backups };
+  return { changes, notes, missing, failed, backups: w.backups };
+}
+
+export function setupOutro(
+  { missing, failed }: SetupResult,
+  { dryRun, signedIn }: { dryRun: boolean; signedIn: boolean },
+): string {
+  if (dryRun) return "Preview only. No changes made.";
+  const next: string[] = [];
+  if (missing.length)
+    next.push("Open the missing agents once, then run setup again.");
+  if (failed.length) {
+    const names = new Intl.ListFormat("en").format(
+      failed.map((h) => HARNESS_NAMES[h]),
+    );
+    next.push(`To finish setting up ${names}, run the install commands above.`);
+  }
+  if (!signedIn) next.push("Not signed in yet. Run: impression login --github");
+  return next.length
+    ? next.join("\n")
+    : "Done. Start a session in a repo Impression can reach.";
 }
 
 export function formatSetup(r: SetupResult, dryRun = false): string {
@@ -428,7 +457,6 @@ export function formatSetup(r: SetupResult, dryRun = false): string {
   if (r.missing.length) lines.push(`not found: ${r.missing.join(", ")}`);
   lines.push(...r.notes);
   for (const b of r.backups) lines.push(`backup: ${b}`);
-  if (!r.changes.length && !r.notes.length)
-    lines.push("No supported harness found.");
+  if (!lines.length) lines.push("No supported agent found.");
   return lines.join("\n");
 }

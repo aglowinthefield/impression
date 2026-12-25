@@ -342,11 +342,15 @@ function Standing({
       const el = e.target as HTMLElement;
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       if (e.key === "Escape") {
+        // A search field's native Escape would also clear the results under the house.
+        e.preventDefault();
         if (playing) {
           setPlaying(null);
           setAt(null);
+        } else if (seen.kind !== "letter") {
+          look({ kind: "letter" });
+          if (query) return searchBox.current?.focus();
         } else if (query) setQuery("");
-        else look({ kind: "letter" });
         map.current?.focus();
         return;
       }

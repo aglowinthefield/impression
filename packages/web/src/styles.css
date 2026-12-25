@@ -202,6 +202,7 @@
   }
   .welcome {
     @apply mx-auto grid max-w-2xl gap-5;
+    overflow-wrap: anywhere;
   }
   main {
     @apply mx-auto max-w-6xl p-4;
@@ -318,7 +319,19 @@
   .library:has(.next-session) > nav .menu > li {
     flex-shrink: 0;
   }
-  .library:has(.next-session) {
+  .library {
     grid-template-columns: minmax(0, 1fr);
+    overflow-wrap: anywhere;
+  }
+  .library .filters {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .library .filters input {
+    grid-column: 1 / -1;
+  }
+  .library .filters :is(input, select) {
+    min-width: 0;
+    width: 100%;
   }
 }
