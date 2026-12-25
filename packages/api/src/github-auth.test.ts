@@ -1,10 +1,21 @@
+import { readFileSync } from "node:fs";
 import { and, eq, isNull, ne, sql } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { createApp } from "./app.js";
 import { type GithubConfig, loadConfig } from "./config.js";
 import { createToken } from "./auth.js";
-import { apiTokens, users, waitlist } from "./db/schema.js";
+import {
+  apiTokens,
+  evalTurns,
+  memories,
+  sessions,
+  userSettings,
+  users,
+  waitlist,
+  webhooks,
+} from "./db/schema.js";
 import type { DevicePoll, GithubClient } from "./github.js";
+import { renameOwner } from "./owner-rename.js";
 import { createTestDb } from "./test-db.js";
 import { fakeProviders } from "./test-providers.js";
 import { approve, remove } from "./waitlist.js";
@@ -248,24 +259,25 @@ describe("device flow", () => {
   });
 });
 
+const deviceAs = async (tok: string) => {
+  devicePoll = { status: "ok", tokens: tokens(tok) };
+  const res = await app.request("/auth/github/device/poll", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ deviceCode: "dev1" }),
+  });
+  return { status: res.status, body: (await res.json()) as never };
+};
+const whoami = async (tok: string) =>
+  (await (
+    await app.request("/api/whoami", {
+      headers: { authorization: `Bearer ${tok}` },
+    })
+  ).json()) as { name: string };
+
 describe("waitlist", () => {
   const entry = (githubId: number) =>
     t.db.select().from(waitlist).where(eq(waitlist.githubId, githubId));
-  const deviceAs = async (tok: string) => {
-    devicePoll = { status: "ok", tokens: tokens(tok) };
-    const res = await app.request("/auth/github/device/poll", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ deviceCode: "dev1" }),
-    });
-    return { status: res.status, body: (await res.json()) as never };
-  };
-  const whoami = async (tok: string) =>
-    (await (
-      await app.request("/api/whoami", {
-        headers: { authorization: `Bearer ${tok}` },
-      })
-    ).json()) as { name: string };
   /** A refused sign-in leaves no users row and mints no token. */
   const noAccount = async (githubId: number, login: string) => {
     expect(
@@ -455,6 +467,186 @@ describe("waitlist", () => {
     expect(taker.status).toBe(403);
     expect(await taker.text()).toContain("joined the waitlist");
     expect(await entry(9)).toMatchObject([{ state: "waiting" }]);
+  });
+});
+
+describe("a name another account or API token has used", () => {
+  const taken = "already used by an API token or another account";
+  const userRow = (githubId: number) =>
+    t.db.select().from(users).where(eq(users.githubId, githubId));
+  const tokensNamed = (name: string) =>
+    t.db.select().from(apiTokens).where(eq(apiTokens.name, name));
+  const revokeAll = (name: string) =>
+    t.db
+      .update(apiTokens)
+      .set({ revokedAt: new Date() })
+      .where(eq(apiTokens.name, name));
+  const is = (id: number, login: string) => {
+    people[`tok-${id}`] = { id, login, installs: ["acme"] };
+    return `tok-${id}`;
+  };
+
+  test("an allowed account that takes over a login someone else signed in with is refused, and its first holder can come back", async () => {
+    expect((await callback(is(20, "first"))).status).toBe(302);
+    const renamed = await callback(is(20, "first-renamed"));
+    expect(await whoami(tokenFrom(renamed))).toMatchObject({
+      name: "first-renamed",
+    });
+    const before = await tokensNamed("first");
+
+    const page = await callback(is(21, "First"));
+    expect(page.status).toBe(403);
+    expect(await page.text()).toContain(taken);
+    const cli = await deviceAs("tok-21");
+    expect(cli.status).toBe(403);
+    expect((cli.body as { error: string }).error).toContain(taken);
+    expect(await userRow(21)).toEqual([]);
+    expect(await tokensNamed("first")).toEqual(before);
+    expect(await tokensNamed("First")).toEqual([]);
+
+    const back = await callback(is(20, "first"));
+    expect(await whoami(tokenFrom(back))).toMatchObject({ name: "first" });
+  });
+
+  test("renaming to a used login is refused before the user row or browser token changes", async () => {
+    await callback(is(22, "holder"));
+    const mine = tokenFrom(await callback(is(23, "mover")));
+    const before = await userRow(23);
+    expect((await callback(is(23, "holder"))).status).toBe(403);
+    expect(await userRow(23)).toEqual(before);
+    expect(await whoami(mine)).toMatchObject({ name: "mover" });
+  });
+
+  test("a revoked API token's name is still refused", async () => {
+    await createToken(t.db, "oldbot");
+    await revokeAll("oldbot");
+    const res = await callback(is(24, "OldBot"));
+    expect(res.status).toBe(403);
+    expect(await res.text()).toContain(taken);
+    expect(await userRow(24)).toEqual([]);
+  });
+
+  test("someone who signed in under the name before keeps it, though their own revoked API token had it too", async () => {
+    await callback(is(25, "tomtom"));
+    await createToken(t.db, "tomtom");
+    expect((await callback("tok-25")).status).toBe(403); // while it is active, as before
+    await revokeAll("tomtom");
+    const res = await callback("tok-25");
+    expect(res.status).toBe(302);
+    expect(await whoami(tokenFrom(res))).toMatchObject({ name: "tomtom" });
+  });
+
+  test("a name whose holder is unknown, or known only from the user row, is refused", async () => {
+    await callback(is(26, "ghost"));
+    await t.db
+      .update(apiTokens)
+      .set({ userId: null })
+      .where(eq(apiTokens.name, "ghost"));
+    await t.db.delete(users).where(eq(users.githubId, 26));
+    expect((await callback(is(27, "ghost"))).status).toBe(403);
+    await t.db.insert(users).values({ githubId: 28, login: "restored" });
+    expect((await callback(is(29, "restored"))).status).toBe(403);
+    expect((await callback(is(28, "restored"))).status).toBe(302);
+  });
+
+  // As after restoring a database without `api_tokens`: rows under a name, and
+  // no token that says who held it.
+  const remember = (owner: string) =>
+    t.db
+      .insert(memories)
+      .values({ scope: "user", owner, author: owner, content: `${owner}'s` });
+
+  test("a name with data and no record of its holder is refused, whatever kind the data is", async () => {
+    const kinds: [string, (owner: string) => PromiseLike<unknown>][] = [
+      ["memory", remember],
+      [
+        "webhook",
+        (owner) =>
+          t.db.insert(webhooks).values({
+            owner,
+            urlSealed: "x",
+            urlHost: "x",
+            secretSealed: "x",
+            events: ["saved"],
+          }),
+      ],
+      [
+        "session",
+        (owner) =>
+          t.db
+            .insert(sessions)
+            .values({ owner, projectKey: "github.com/a/b", transcript: "x" }),
+      ],
+      [
+        "settings",
+        (owner) =>
+          t.db.insert(userSettings).values({ owner, extractionFloor: 0.5 }),
+      ],
+      [
+        "eval",
+        (owner) =>
+          t.db.insert(evalTurns).values({
+            owner,
+            agentSessionId: "s",
+            turnIndex: 0,
+            prompt: "x",
+            reply: "x",
+          }),
+      ],
+    ];
+    for (const [i, [kind, add]] of kinds.entries()) {
+      await add(`Lost-${kind}`);
+      const res = await callback(is(40 + i, `lost-${kind}`));
+      expect([kind, res.status]).toEqual([kind, 403]);
+      expect(await userRow(40 + i)).toEqual([]);
+    }
+  });
+
+  test("the account whose user row has the name keeps it, and after it renames nobody gets the old one", async () => {
+    await remember("kept");
+    await t.db.insert(users).values({ githubId: 50, login: "Kept" });
+    expect((await callback(is(50, "kept"))).status).toBe(302);
+
+    await remember("before");
+    await t.db.insert(users).values({ githubId: 51, login: "before" });
+    expect((await callback(is(51, "after"))).status).toBe(302);
+    expect((await callback(is(52, "before"))).status).toBe(403);
+  });
+
+  test("the self-hosting guide's steps free a name, and give one to an account", async () => {
+    const guide = readFileSync(
+      new URL("../../../docs/self-hosting.md", import.meta.url),
+      "utf8",
+    );
+    const run = async (step: string, id: number, login: string) => {
+      const block = guide
+        .split(`**${step}**`)[1]
+        ?.match(/```sql\n([\s\S]*?)```/)?.[1];
+      await t.db.execute(
+        sql.raw(
+          (block as string)
+            .replaceAll("<login>", login)
+            .replaceAll("<github-id>", String(id)),
+        ),
+      );
+    };
+    await callback(is(60, "usedname"));
+    await remember("usedname");
+    await t.db
+      .insert(userSettings)
+      .values({ owner: "usedname", extractionFloor: 0.5 });
+    expect((await callback(is(61, "usedname"))).status).toBe(403);
+    await renameOwner(t.db, "usedname", "usedname (old)");
+    await run("Free a name", 61, "usedname");
+    expect((await callback("tok-61")).status).toBe(302);
+
+    await callback(is(62, "given"));
+    await remember("given");
+    await createToken(t.db, "given");
+    expect((await callback(is(63, "given"))).status).toBe(403);
+    await run("Give a name to an account", 63, "given");
+    expect((await callback("tok-63")).status).toBe(302);
+    expect((await callback("tok-62")).status).toBe(403);
   });
 });
 

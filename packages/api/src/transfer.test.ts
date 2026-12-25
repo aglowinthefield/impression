@@ -4,6 +4,7 @@ import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { createApp } from "./app.js";
 import { createToken } from "./auth.js";
 import { createDb } from "./db/client.js";
+import { MAX_FIELD_CHARS } from "./memories.js";
 import {
   anchors,
   conceptMemories,
@@ -544,6 +545,115 @@ describe("import", () => {
       status: "superseded",
       supersededBy: null,
     });
+  });
+
+  test("links only to a successor of the importer's own in the same project and a matching scope", async () => {
+    const a = await person();
+    const b = await person();
+    const [key, other] = [repo(), repo()];
+    const [pid, otherId] = [await projectId(key), await projectId(other)];
+    const inKey = { scope: "project" as const, projectId: pid };
+    const next = {
+      mine: await seed(a.name, { ...inKey, content: "mine" }),
+      shared: await seed(a.name, { ...inKey, scope: "team", content: "s" }),
+      practice: await seed(a.name, { content: "practice" }),
+      elsewhere: await seed(a.name, {
+        scope: "project",
+        projectId: otherId,
+        content: "elsewhere",
+      }),
+      theirs: await seed(b.name, { ...inKey, content: "theirs" }),
+      theirTeam: await seed(b.name, { ...inKey, scope: "team", content: "t" }),
+      theirPractice: await seed(b.name, { content: "their practice" }),
+    };
+    const old = (to: { id: string }, over: Partial<Exported>) =>
+      exported(a.name, `replaced by ${to.id}`, {
+        status: "superseded",
+        supersededBy: to.id,
+        ...over,
+      });
+    const p = { scope: "project", project: key };
+    const cases: [Exported, string | null][] = [
+      [old(next.mine, p), next.mine.id],
+      [old(next.shared, p), next.shared.id],
+      [old(next.mine, { ...p, scope: "team" }), next.mine.id],
+      [old(next.practice, {}), next.practice.id],
+      [old(next.practice, p), null],
+      [old(next.mine, {}), null],
+      [old(next.elsewhere, p), null],
+      [old(next.theirs, p), null],
+      [old(next.theirTeam, p), null],
+      [old(next.theirPractice, {}), null],
+    ];
+    const file: File = {
+      format: "impression-memories",
+      version: 1,
+      principal: a.name,
+      memories: cases.map(([m]) => m),
+    };
+    expect((await importFile(s, a.token, file)).body).toMatchObject({
+      imported: cases.length,
+    });
+    const got = new Map(
+      (await rows(cases.map(([m]) => m.id))).map((r) => [r.id, r]),
+    );
+    expect(cases.map(([m]) => got.get(m.id)?.supersededBy)).toEqual(
+      cases.map(([, link]) => link),
+    );
+  });
+
+  test("bounds every text field, and takes back the longest a memory can be saved with", async () => {
+    const a = await person();
+    const key = repo();
+    const long = "x".repeat(MAX_FIELD_CHARS);
+    const saved = await req(s, a.token, "POST", "/memories", {
+      scope: "project",
+      project: { key },
+      // Scrubbing makes this longer than the 10,000 characters a save takes.
+      content: `Ask ${"a@b.co ".repeat(1427)}`,
+      pathPrefix: long,
+      agent: long,
+      anchors: [{ path: long, symbol: long, commitSha: "abcdef1" }],
+    });
+    expect(saved.status).toBe(201);
+    const { id } = (await saved.json()) as { id: string };
+    // An export also holds teammates' team memories, so pick this one.
+    const all = await exportAll(s, a.token, a.name);
+    const m = all.memories.find((x) => x.id === id) as Exported;
+    const file: File = { ...all, memories: [m] };
+    expect((m.content as string).length).toBeGreaterThan(10_000);
+    await s.db.delete(memories).where(eq(memories.id, m.id));
+    expect((await importFile(s, a.token, file)).body).toMatchObject({
+      imported: 1,
+    });
+
+    const over = `${long}x`;
+    const anchor = { path: "a.ts", symbol: null, commitSha: "abcdef1" };
+    for (const bad of [
+      { project: over },
+      { owner: over },
+      { content: "x".repeat(30_001) },
+      { pathPrefix: over },
+      { staleReason: over },
+      { agent: over },
+      { anchors: [{ ...anchor, path: over }] },
+      { anchors: [{ ...anchor, symbol: over }] },
+    ])
+      expect([
+        Object.keys(bad)[0],
+        (await importFile(s, a.token, file, [{ ...m, ...bad }])).status,
+      ]).toEqual([Object.keys(bad)[0], 400]);
+    for (const bad of [{ pathPrefix: over }, { agent: over }])
+      expect(
+        (
+          await req(s, a.token, "POST", "/memories", {
+            scope: "project",
+            project: { key },
+            content: "short",
+            ...bad,
+          })
+        ).status,
+      ).toBe(400);
   });
 
   test("scrubs secrets from the file's text (AC12)", async () => {

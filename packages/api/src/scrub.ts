@@ -68,6 +68,11 @@ const RULES: Rule[] = [
   { type: "anthropic-key", pattern: /\bsk-ant-[A-Za-z0-9_-]{20,}/g },
   { type: "openai-key", pattern: /\bsk-(?:proj-)?[A-Za-z0-9_-]{32,}/g },
   { type: "stripe-key", pattern: /\b[sr]k_(?:live|test)_[A-Za-z0-9]{16,}\b/g },
+  {
+    // Standard Webhooks and Stripe: base64, so `+`, `/` and `=` count too.
+    type: "webhook-secret",
+    pattern: /whsec_[A-Za-z0-9+/_-]{24,}={0,2}/g,
+  },
   { type: "slack-token", pattern: /\bxox[abprs]-[A-Za-z0-9-]{10,}/g },
   { type: "google-api-key", pattern: /\bAIza[0-9A-Za-z_-]{35}\b/g },
   { type: "impression-token", pattern: /\bimp_[A-Za-z0-9_-]{40,}/g },

@@ -5,7 +5,7 @@ import { type Access, findProject, memoryVisible } from "./access.js";
 import type { AuthEnv } from "./auth.js";
 import type { Db, Tx } from "./db/client.js";
 import { anchors, memories, memoryColumns, memoryEvents } from "./db/schema.js";
-import { logEvent, PASS_BY } from "./events.js";
+import { logEvent, PASS_BY, placeBefore } from "./events.js";
 import { embedMemory, TEAM_REFUSED, touchesTeam } from "./memories.js";
 import type { Providers } from "./providers/index.js";
 
@@ -537,7 +537,11 @@ export function activityRoutes(db: Db, providers: Providers) {
           "undone",
           { actor: "person", principal },
           // The text before the undo, for a webhook's `previous`.
-          { kind: e.ev.kind, contentBefore: e.m.content },
+          {
+            kind: e.ev.kind,
+            contentBefore: e.m.content,
+            ...placeBefore(e.m),
+          },
         );
         await tx
           .update(memoryEvents)

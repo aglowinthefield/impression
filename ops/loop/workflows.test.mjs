@@ -43,3 +43,25 @@ it("names a PR's CI run after the PR and its base, which the gate reads", () => 
     "format('PR #{0} into {1}: {2}', github.event.pull_request.number, github.event.pull_request.base.ref, github.event.pull_request.title)",
   );
 });
+
+it("runs only actions pinned to a commit, with their version beside it", () => {
+  for (const file of readdirSync(WORKFLOWS)) {
+    const text = readFileSync(new URL(file, WORKFLOWS), "utf8");
+    const uses = text.match(/\buses:.*/g) ?? [];
+    expect(uses.length).toBeGreaterThan(0);
+    for (const line of uses)
+      expect(line).toMatch(/^uses: [\w./-]+@[0-9a-f]{40} # \S+/);
+  }
+});
+
+it("fetches no tool or script by a name that can move", () => {
+  for (const file of readdirSync(WORKFLOWS)) {
+    const text = readFileSync(new URL(file, WORKFLOWS), "utf8");
+    for (const [line] of text.matchAll(/npm install (-g|--global) .*/g))
+      expect(line).toMatch(/@\d+\.\d+\.\d+$/);
+    for (const [line] of text.matchAll(/^ +UD_REF: .*/gm))
+      expect(line).toMatch(/: [0-9a-f]{40} # /);
+    for (const [step] of text.matchAll(/setup-flyctl@.*\n.*/g))
+      expect(step).toMatch(/\n +with: \{ version: \d+\.\d+\.\d+ \}$/);
+  }
+});
