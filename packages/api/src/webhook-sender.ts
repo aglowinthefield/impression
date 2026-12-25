@@ -10,6 +10,7 @@ import {
 } from "./db/schema.js";
 import { memoryLockName, PASS_BY } from "./events.js";
 import { toDto } from "./memories.js";
+import { startSweeps } from "./sweep-timer.js";
 import { tokenCipher } from "./token-cipher.js";
 import { Metrics } from "./usage.js";
 import {
@@ -29,7 +30,7 @@ export const TIMEOUT_MS = 10_000;
 const RECORD_MS = 30_000;
 /** How long a claimed attempt is the claimer's: past the timeout, with room to record the result. */
 export const LEASE_MS = TIMEOUT_MS + RECORD_MS;
-/** How often the sweep runs. */
+/** At least this long between two sweeps, which paces a webhook's deliveries. */
 export const SWEEP_MS = 15_000;
 /** Finished deliveries older than this are removed. */
 const KEEP_DAYS = 30;
@@ -326,26 +327,26 @@ export class Webhooks {
     }
   }
 
-  /** Sweeps every SWEEP_MS. A sweep still running makes the next one skip. */
-  start(every = SWEEP_MS): () => void {
-    let busy = false;
-    const tick = async () => {
-      if (busy) return;
-      busy = true;
-      try {
-        await this.sweep();
-      } catch (err) {
-        console.error(
-          "webhook sweep failed:",
-          err instanceof Error ? err.message : err,
-        );
-      } finally {
-        busy = false;
-      }
-    };
-    const timer = setInterval(tick, every);
-    timer.unref();
-    return () => clearInterval(timer);
+  /** Sweeps now, when woken, and when a retry is due or a lease runs out. */
+  start() {
+    return startSweeps("webhook", SWEEP_MS, async () => {
+      await this.sweep();
+      return this.nextDue();
+    });
+  }
+
+  /**
+   * Milliseconds until the next waiting delivery is due or the next lease runs
+   * out, another process's included. Negative when overdue, null when nothing
+   * waits.
+   */
+  async nextDue(): Promise<number | null> {
+    const [row] = await this.db.execute<{ ms: number | null }>(sql`
+      SELECT ceil(extract(epoch FROM min(
+        CASE state WHEN 'pending' THEN next_attempt_at ELSE lease_until END
+      ) - clock_timestamp()) * 1000)::float8 AS ms
+      FROM webhook_deliveries WHERE state IN ('pending', 'sending')`);
+    return row?.ms ?? null;
   }
 
   private count(outcome: string, by = 1) {
