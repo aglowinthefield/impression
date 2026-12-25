@@ -5,7 +5,7 @@
       "uid": "dream-failed",
       "title": "Dream run failed",
       "folderUID": "impression",
-      "ruleGroup": "dreams",
+      "ruleGroup": "impression",
       "condition": "C",
       "for": "0s",
       "noDataState": "OK",
@@ -14,7 +14,7 @@
         "severity": "critical"
       },
       "annotations": {
-        "summary": "A dream run failed in the last hour. The Latest runs table has the error.",
+        "summary": "A dream run failed in the last 7 hours. The Latest runs table has the error.",
         "__dashboardUid__": "impression-dreams",
         "__panelId__": "2"
       },
@@ -31,7 +31,7 @@
             "format": "table",
             "rawQuery": true,
             "editorMode": "code",
-            "rawSql": "select count(*)::float as value from dream_runs where error is not null and started_at > now() - interval '1 hour'"
+            "rawSql": "select count(*)::float as value from dream_runs where error is not null and started_at > now() - interval '7 hours'"
           }
         },
         {
@@ -61,7 +61,7 @@
       "uid": "dream-stalled",
       "title": "No dream run in 3 days",
       "folderUID": "impression",
-      "ruleGroup": "dreams",
+      "ruleGroup": "impression",
       "condition": "C",
       "for": "0s",
       "noDataState": "OK",
@@ -117,7 +117,7 @@
       "uid": "webhook-sweep-stalled",
       "title": "Webhook deliveries stalled",
       "folderUID": "impression",
-      "ruleGroup": "webhooks",
+      "ruleGroup": "impression",
       "condition": "C",
       "for": "0s",
       "noDataState": "OK",
@@ -171,7 +171,7 @@
       "uid": "waitlist-waiting",
       "title": "Someone is on the waitlist",
       "folderUID": "impression",
-      "ruleGroup": "accounts",
+      "ruleGroup": "impression",
       "condition": "C",
       "for": "0s",
       "noDataState": "OK",
