@@ -508,7 +508,9 @@ export function activityRoutes(db: Db, providers: Providers) {
           .from(memories)
           .where(and(inArray(memories.id, touched), visible))
           .orderBy(sql`${memories.id} = ${touched[0]}::uuid DESC`, memories.id)
-          .for("update");
+          // Undo does not change keys. A dream can link these rows in a
+          // different order, taking a key-share lock for each foreign key.
+          .for("no key update");
         const m = locked.find((row) => row.id === ev.memoryId);
         if (!m) throw new Refused(404, "not found");
         if (touchesTeam(c, m.scope)) throw new Refused(403, TEAM_REFUSED.error);

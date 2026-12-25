@@ -1,4 +1,4 @@
-import { eq, isNull } from "drizzle-orm";
+import { and, eq, isNull } from "drizzle-orm";
 import type { Db } from "./db/client.js";
 import { memories, proposals } from "./db/schema.js";
 import type { Providers } from "./providers/index.js";
@@ -24,15 +24,21 @@ export async function reembed(
     const batch = mems.slice(i, i + BATCH);
     const vecs = await providers.embeddings.embed(batch.map((m) => m.content));
     for (const [j, m] of batch.entries()) {
-      await db
+      const written = await db
         .update(memories)
         .set({
           embedding: vecs[j],
           embeddingModel: model,
           embeddingDim: dimensions,
         })
-        .where(eq(memories.id, m.id));
-      done.memories++;
+        .where(
+          and(
+            eq(memories.id, m.id),
+            eq(memories.content, m.content),
+            isNull(memories.embedding),
+          ),
+        );
+      done.memories += written.count;
     }
   }
 

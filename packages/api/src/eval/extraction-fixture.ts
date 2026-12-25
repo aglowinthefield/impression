@@ -53,6 +53,22 @@ assistant: You're right. transcriptText only reads user and assistant messages, 
     avoid: [/feedback (loop|risk)[^.]*(can|get|are sent)/i],
   },
   {
+    name: "a correction about what the assistant ran is not project knowledge",
+    transcript: `assistant: The audit job is green.
+user: check again, you only ran make build and not make audit
+assistant: You're right: I ran make build, not make audit, so I cannot say the audit passed.`,
+    want: [],
+    avoid: [/./],
+  },
+  {
+    name: "a corrected setting is still just a setting",
+    transcript: `assistant: We are on Ruby 3.1.
+user: check .ruby-version, isn't that 3.3?
+assistant: You're right. .ruby-version specifies 3.3.`,
+    want: [],
+    avoid: [/./],
+  },
+  {
     name: "gotcha with a command",
     transcript: `user: why did the migration fail
 assistant: the vector column was 1536 and the new model gives 768

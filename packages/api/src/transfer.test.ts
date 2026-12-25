@@ -681,6 +681,29 @@ describe("import", () => {
     expect(got?.staleReason).not.toContain("ghp_");
   });
 
+  test("an edit during import keeps the vector for the edited text", async () => {
+    const a = await person();
+    const m = exported(a.name, "Tickets expire at midnight");
+    const next = "Passes are valid for a week";
+    const p = fakeProviders();
+    const embed = p.embeddings.embed;
+    p.embeddings.embed = async (texts) => {
+      await req(s, a.token, "PATCH", `/memories/${m.id}`, { content: next });
+      return embed(texts);
+    };
+    const importing = { db: s.db, app: createApp(s.db, p) };
+    const r = await importFile(importing, a.token, {
+      format: "impression-memories",
+      version: 1,
+      principal: a.name,
+      memories: [m],
+    });
+    expect(r.body).toMatchObject({ imported: 1, notEmbedded: 0 });
+    const [got] = await rows([m.id]);
+    expect(got?.content).toBe(next);
+    expect(got?.embedding).toEqual((await embed([next]))[0]);
+  });
+
   test("a memory whose embedding fails still lands, counted, and full-text search finds it (AC13)", async () => {
     const a = await person();
     const down = {

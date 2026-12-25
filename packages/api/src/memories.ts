@@ -520,13 +520,13 @@ export async function storeMemory(
           .set({
             content: merged,
             updatedAt: new Date(),
-            ...(dup.mergedVector
-              ? {
-                  embedding: dup.mergedVector,
-                  embeddingModel: providers.embeddings.model,
-                  embeddingDim: providers.embeddings.dimensions,
-                }
-              : {}),
+            embedding: dup.mergedVector,
+            embeddingModel: dup.mergedVector
+              ? providers.embeddings.model
+              : null,
+            embeddingDim: dup.mergedVector
+              ? providers.embeddings.dimensions
+              : null,
           })
           .where(eq(memories.id, dup.id));
         if (event)

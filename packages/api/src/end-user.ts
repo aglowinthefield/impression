@@ -29,6 +29,20 @@ export async function forgetEndUser(db: Db, owner: string) {
     // already writing finishes first, and its rows are deleted below; one that
     // writes later finds its session gone and writes nothing.
     await lockBackfillWrites(tx, owner);
+    // As in undo, lock replacements before the memories they replaced,
+    // then siblings by id. Hard delete also locks the memory before touching
+    // its proposals. A replacement can itself have been replaced.
+    await tx.execute(sql`
+      WITH RECURSIVE history AS (
+        SELECT id, 0 AS depth FROM memories
+        WHERE owner = ${owner} AND superseded_by IS NULL
+        UNION ALL
+        SELECT m.id, h.depth + 1 FROM memories m
+        JOIN history h ON m.superseded_by = h.id
+        WHERE m.owner = ${owner}
+      )
+      SELECT m.id FROM memories m JOIN history h ON m.id = h.id
+      ORDER BY h.depth, m.id FOR NO KEY UPDATE OF m`);
     const theirMemories = tx
       .select({ id: memories.id })
       .from(memories)

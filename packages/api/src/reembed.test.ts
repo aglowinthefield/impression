@@ -39,3 +39,32 @@ test("embeds only rows that have no vector", async () => {
   expect(p.embedCalls).toEqual([]);
   expect(b).toBeDefined();
 });
+
+test("an edit during reembed leaves the new text available for a retry", async () => {
+  const [m] = await t.db
+    .insert(memories)
+    .values({
+      scope: "user",
+      owner: "o",
+      author: "o",
+      content: "Use the west exit",
+    })
+    .returning({ id: memories.id });
+  const id = m!.id;
+  const next = "Take the east stairwell";
+  const p = fakeProviders();
+  const embed = p.embeddings.embed;
+  p.embeddings.embed = async (texts) => {
+    await t.db
+      .update(memories)
+      .set({ content: next })
+      .where(eq(memories.id, id));
+    return embed(texts);
+  };
+  const first = await reembed(t.db, p);
+  p.embeddings.embed = embed;
+  const retry = await reembed(t.db, p);
+  const [row] = await t.db.select().from(memories).where(eq(memories.id, id));
+  expect(row?.embedding).toEqual((await embed([next]))[0]);
+  expect([first.memories, retry.memories]).toEqual([0, 1]);
+});

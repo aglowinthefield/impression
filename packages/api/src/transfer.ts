@@ -375,7 +375,7 @@ export function transferRoutes(db: Db, providers: Providers) {
               embeddingModel: providers.embeddings.model,
               embeddingDim: providers.embeddings.dimensions,
             })
-            .where(eq(memories.id, l.id));
+            .where(and(eq(memories.id, l.id), eq(memories.content, l.content)));
         }
       } catch (err) {
         console.error(
