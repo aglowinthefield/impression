@@ -1,11 +1,9 @@
-import { DAY, type House, MINUTE, type VillageData } from "./data";
+import { DAY, type House } from "./data";
 
 /** How a memory was doing at one moment. The slider moves the moment. */
 export interface Standing {
-  /** Not learned yet, so there is no house. */
+  /** False before it was learned, when there is no house. */
   built: boolean;
-  /** Nought to one, for the first hours: a house going up. */
-  text: string;
   versions: number;
   isNew: boolean;
   doubted: boolean;
@@ -29,33 +27,23 @@ export function evening(t: number): number {
   return d.getTime();
 }
 
-/** When each house was called on, oldest first. */
-export function calls(data: VillageData): number[][] {
-  const out: number[][] = data.houses.map(() => []);
-  for (const v of data.visits)
-    for (const [h, after] of v.stops) out[h]?.push(v.at + after * MINUTE);
-  for (const c of out) c.sort((a, b) => a - b);
-  return out;
-}
-
-export function standing(h: House, called: number[], t: number): Standing {
-  const versions = h.versions.filter((v) => v.at <= t);
-  const now = versions.at(-1);
-  const born = h.versions[0]?.at ?? 0;
+export function standing(h: House, t: number): Standing {
+  const versions = h.built.filter((at) => at <= t).length;
+  const born = h.built[0] ?? 0;
+  const called = h.calls;
   let uses = called.length;
   while (uses > 0 && (called[uses - 1] as number) > t) uses--;
   const last = Math.max(
     called[uses - 1] ?? 0,
-    now?.at ?? 0,
+    h.built[versions - 1] ?? 0,
     h.tended <= t ? h.tended : 0,
   );
   const quiet = (t - last) / DAY;
   const tonight = evening(t);
-  const gone = h.retired !== null && h.retired.at <= t;
+  const gone = h.retired !== null && h.retired <= t;
   return {
-    built: now !== undefined,
-    text: (now ?? h.versions[0])?.text ?? "",
-    versions: versions.length,
+    built: versions > 0,
+    versions,
     isNew: born <= t && born >= tonight,
     doubted: !gone && h.doubt !== null && h.doubt.at <= t,
     gone,

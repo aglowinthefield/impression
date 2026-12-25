@@ -99,6 +99,9 @@ class Nearby {
 }
 const flat = (a: Point, b: Point) => Math.hypot(a.x - b.x, (a.y - b.y) / TILT);
 
+/** The repo's own name. Two owners' repos can share one, and then both show their owner. */
+const lastPart = (name: string) => name.split("/").at(-1) || name;
+
 export function layOut(
   data: VillageData,
   remembered: Seats = {},
@@ -106,10 +109,17 @@ export function layOut(
   const hamlets: Hamlet[] = [];
   const plots = new Array<Plot>(data.houses.length);
   const seats: Seats = {};
+  const seen = new Set<string>();
+  const twins = new Set<string>();
+  for (const p of data.projects) {
+    const name = lastPart(p.name);
+    if (seen.has(name)) twins.add(name);
+    seen.add(name);
+  }
   const places = [
     ...data.projects.map((p) => ({
       id: p.id,
-      name: p.name.split("/").at(-1) || p.name,
+      name: twins.has(lastPart(p.name)) ? p.name : lastPart(p.name),
     })),
     { id: HOME, name: "home" },
   ];
@@ -120,6 +130,15 @@ export function layOut(
     if (mine.length > 0)
       hamlets.push(settle(place, mine, data, remembered, seats, plots));
   }
+  // Before the first memory there is a green, with room round it.
+  if (hamlets.length === 0)
+    hamlets.push({
+      id: HOME,
+      name: "your village",
+      centre: { x: 0, y: 0 },
+      radius: 150,
+      lanes: [],
+    });
   site(hamlets, plots);
 
   const used = hamlets.flatMap((h) => [

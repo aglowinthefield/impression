@@ -1,5 +1,8 @@
-@import "@fontsource/rampart-one/400.css";
-@import "@fontsource/hachi-maru-pop/400.css";
+/* Latin only: each font's Japanese part adds 100 KB of rules. Other scripts use the reader's own fonts. */
+@import "@fontsource/rampart-one/latin-400.css";
+@import "@fontsource/rampart-one/latin-ext-400.css";
+@import "@fontsource/hachi-maru-pop/latin-400.css";
+@import "@fontsource/hachi-maru-pop/latin-ext-400.css";
 
 .village {
   --pen: #3049b8;
@@ -81,6 +84,12 @@
   cursor: pointer;
 }
 .village-name {
+  max-width: min(26rem, 80vw);
+  /* Room for tails and shadows, which the ellipsis would cut off. */
+  margin-top: -10px;
+  padding: 10px;
+  overflow: hidden;
+  text-overflow: ellipsis;
   font:
     400 34px/1 "Rampart One",
     var(--font-sans);
@@ -94,6 +103,9 @@
   opacity: 0.86;
 }
 .lane-sign {
+  max-width: 15rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
   font-size: 11.5px;
   font-weight: 600;
   line-height: 1;
@@ -142,6 +154,7 @@
   margin: -34px 0 0 12px;
   width: max-content;
   max-width: 13rem;
+  overflow-wrap: anywhere;
   white-space: normal !important;
   text-align: left;
   z-index: 1;
@@ -211,7 +224,9 @@
 }
 
 .indoors {
+  min-width: 0;
   overflow-y: auto;
+  overflow-wrap: anywhere;
   border-left: 1px solid var(--line);
   padding: 14px 20px 40px;
   font-size: 13.5px;
@@ -271,6 +286,21 @@
   font-weight: 600;
   margin-bottom: 3px;
 }
+.full {
+  margin-top: 12px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 3px;
+}
+.village-away {
+  max-width: 40rem;
+  margin: 2rem auto;
+  padding-inline: 16px;
+}
+.dreamt .textual {
+  display: inline;
+  text-align: start;
+}
 .dreamt {
   padding: 4px 0;
 }
@@ -304,7 +334,9 @@
 }
 .rows small,
 .rows time {
-  max-width: 8.5rem;
+  max-width: 7.5rem;
+  max-height: 2.8em;
+  overflow: hidden;
   font-size: 11.5px;
   color: var(--muted);
   text-align: right;
@@ -505,5 +537,14 @@
   }
   .map-tools .sign {
     display: none;
+  }
+}
+@media (prefers-contrast: more) {
+  .village {
+    --muted: var(--ink);
+    --line: var(--ink);
+  }
+  .signs[data-height="low"] .village-name {
+    opacity: 1;
   }
 }

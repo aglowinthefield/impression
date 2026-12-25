@@ -34,6 +34,8 @@ export interface MapHandle {
 
 export const still = () =>
   matchMedia("(prefers-reduced-motion: reduce)").matches;
+/** How far out the view goes: far enough for a village of 1,500 or forty small ones. */
+const FURTHEST = 0.07;
 const CAMERA_KEY = "impression.village.camera";
 
 export function MapView({
@@ -94,6 +96,8 @@ export function MapView({
     since: number;
   } | null>(null);
   const stale = useRef(true);
+  /** When the view last moved. */
+  const swept = useRef(0);
   const [hover, setHover] = useState<number | null>(null);
   const [size, setSize] = useState({ w: 0, h: 0 });
 
@@ -129,7 +133,7 @@ export function MapView({
     palette,
     found,
     rise: (i) => {
-      const born = data.houses[i]?.versions[0]?.at ?? 0;
+      const born = data.houses[i]?.built[0] ?? 0;
       return playing
         ? Math.min(
             1,
@@ -175,7 +179,7 @@ export function MapView({
         y: (y0 + y1) / 2,
         z: Math.min(
           max,
-          Math.max(0.18, Math.min(w / (x1 - x0), h / (y1 - y0))),
+          Math.max(FURTHEST, Math.min(w / (x1 - x0), h / (y1 - y0))),
         ),
       };
     },
@@ -200,13 +204,16 @@ export function MapView({
   }, []);
 
   const everything = useCallback(
-    () => fit(layout.plots.filter(Boolean), 90, 2),
+    () =>
+      layout.plots.length > 0
+        ? fit(layout.plots.filter(Boolean), 90, 2)
+        : { x: 0, y: -30, z: 1.7 },
     [fit, layout],
   );
   const villageView = useCallback(
     (id: string) => {
       const v = layout.hamlets.find((h) => h.id === id) ?? layout.hamlets[0];
-      return v
+      return v && v.lanes.length > 0
         ? fit(
             v.lanes.flatMap((l) =>
               l.houses.map((i) => layout.plots[i] as Point),
@@ -234,7 +241,7 @@ export function MapView({
     valley: () => fly(everything()),
     zoom(by) {
       const c = cam.current;
-      if (c) fly({ ...c, z: Math.max(0.18, Math.min(4, c.z * by)) });
+      if (c) fly({ ...c, z: Math.max(FURTHEST, Math.min(4, c.z * by)) });
     },
     focus: () => box.current?.focus(),
   }));
@@ -292,6 +299,10 @@ export function MapView({
     const quiet = still();
     let frame = 0;
     let beatWas = -1;
+    // The last full drawing. A crowded map slides this along while the view moves,
+    // and is drawn properly once it rests.
+    const photo = document.createElement("canvas");
+    let taken: { c: Camera; scene: Scene } | null = null;
 
     const tick = (now: number) => {
       frame = requestAnimationFrame(tick);
@@ -304,7 +315,11 @@ export function MapView({
           y: f.from.y + (f.to.y - f.from.y) * e,
           z: f.from.z * (f.to.z / f.from.z) ** e,
         };
-        if (k === 1) flight.current = null;
+        swept.current = now;
+        if (k === 1) {
+          flight.current = null;
+          swept.current = 0;
+        }
         stale.current = true;
       }
       const c = cam.current;
@@ -326,8 +341,34 @@ export function MapView({
       const { scene, selected, hover, trails, data } = live.current;
       const p = scene.palette;
       if (stale.current) {
-        stale.current = false;
-        drawLand(lctx, scene, c, w, h);
+        const slide =
+          taken && taken.scene === scene && now - swept.current < 140;
+        if (slide && taken) {
+          const by = c.z / taken.c.z;
+          lctx.setTransform(1, 0, 0, 1, 0, 0);
+          lctx.globalAlpha = 1;
+          lctx.fillStyle = p.ground;
+          lctx.fillRect(0, 0, lc.width, lc.height);
+          lctx.drawImage(
+            photo,
+            lc.width / 2 + dpr * (taken.c.x - c.x) * c.z - (lc.width / 2) * by,
+            lc.height / 2 +
+              dpr * (taken.c.y - c.y) * c.z -
+              (lc.height / 2) * by,
+            lc.width * by,
+            lc.height * by,
+          );
+        } else {
+          stale.current = false;
+          const crowded = drawLand(lctx, scene, c, w, h) > 400;
+          taken = null;
+          if (crowded) {
+            photo.width = lc.width;
+            photo.height = lc.height;
+            photo.getContext("2d")?.drawImage(lc, 0, 0);
+            taken = { c: { ...c }, scene };
+          }
+        }
         placeSigns(signs.current, c, w, h);
         if (!flight.current)
           localStorage.setItem(CAMERA_KEY, JSON.stringify(c));
@@ -410,12 +451,18 @@ export function MapView({
       const bubble = signs.current?.querySelector<HTMLElement>("[data-robin]");
       if (bubble && b) {
         const at = toScreen(b.to);
-        bubble.style.transform = `translate(${Math.round(at.x)}px, ${Math.round(at.y - 34)}px)`;
         bubble.hidden =
           flying || at.x < 10 || at.x > w - 10 || at.y < 90 || at.y > h - 10;
+        // Near the right edge it slides back over the map.
+        const x = Math.min(at.x, w - bubble.offsetWidth - 20);
+        bubble.style.transform = `translate(${Math.round(Math.max(0, x))}px, ${Math.round(at.y - 34)}px)`;
       }
     };
     frame = requestAnimationFrame(tick);
+    // Names are wider in their own font, so they are placed again once it is here.
+    void document.fonts?.ready.then(() => {
+      stale.current = true;
+    });
     return () => cancelAnimationFrame(frame);
   }, [size, layout, top]);
 
@@ -458,7 +505,7 @@ export function MapView({
       const r = el.getBoundingClientRect();
       if (!c) return;
       const z = Math.max(
-        0.18,
+        FURTHEST,
         Math.min(4, c.z * Math.exp(-e.deltaY * (e.ctrlKey ? 0.01 : 0.0016))),
       );
       const px = e.clientX - r.left - r.width / 2;
@@ -469,6 +516,7 @@ export function MapView({
         y: c.y + py / c.z - py / z,
         z,
       };
+      swept.current = performance.now();
       stale.current = true;
     };
     el.addEventListener("wheel", wheel, { passive: false });
@@ -477,7 +525,8 @@ export function MapView({
 
   /** The next house over in some direction, for the arrow keys. */
   const step = (dx: number, dy: number) => {
-    const c = cam.current as Camera;
+    const c = cam.current;
+    if (!c) return;
     const from =
       selected === null
         ? { x: c.x, y: c.y }
@@ -549,11 +598,12 @@ export function MapView({
         if (o) {
           const was = Math.hypot(f.x - o.x, f.y - o.y);
           const is = Math.hypot(e.clientX - o.x, e.clientY - o.y);
-          c.z = Math.max(0.18, Math.min(4, (c.z * is) / Math.max(was, 1)));
+          c.z = Math.max(FURTHEST, Math.min(4, (c.z * is) / Math.max(was, 1)));
         }
         c.x -= dx / c.z / (o ? 2 : 1);
         c.y -= dy / c.z / (o ? 2 : 1);
         fingers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+        swept.current = performance.now();
         stale.current = true;
       }}
       onPointerUp={(e) => {
@@ -573,8 +623,12 @@ export function MapView({
             type="button"
             className="village-name"
             data-x={v.centre.x}
+            dir="auto"
+            title={v.name}
+            disabled={v.lanes.length === 0}
             data-y={
               Math.min(
+                v.centre.y,
                 ...v.lanes.flatMap((l) =>
                   l.houses.map((i) => layout.plots[i]?.y ?? 0),
                 ),
@@ -597,6 +651,8 @@ export function MapView({
                 key={l.id}
                 type="button"
                 className="lane-sign"
+                dir="auto"
+                title={l.name}
                 data-x={l.sign.x}
                 data-y={l.sign.y}
                 data-low
@@ -613,10 +669,11 @@ export function MapView({
         {told !== null && standings[told]?.built && (
           <span
             className="caption"
+            dir="auto"
             data-x={layout.plots[told]?.x}
             data-y={(layout.plots[told]?.y ?? 0) + 12}
           >
-            {short(standings[told]?.text ?? "", 64)}
+            {short(data.houses[told]?.title ?? "", 64)}
           </span>
         )}
         {robin !== null && robinSays && !found && !playing && (
@@ -632,8 +689,8 @@ export function MapView({
         )}
       </div>
       <p id="land-keys" className="sr-only">
-        Arrow keys walk from house to house. The Memories tab has the same
-        memories as a list.
+        Arrow keys walk from house to house. The list beside the map has every
+        village, lane and house on it.
       </p>
     </div>
   );
@@ -642,12 +699,24 @@ export function MapView({
 function placeSigns(el: HTMLElement | null, c: Camera, w: number, h: number) {
   if (!el) return;
   el.dataset.height = c.z < 0.62 ? "high" : c.z < 1 ? "middle" : "low";
+  const names: { x: number; y: number; half: number }[] = [];
   for (const s of el.querySelectorAll<HTMLElement>("[data-x]")) {
-    const x = (Number(s.dataset.x) - c.x) * c.z + w / 2;
+    let x = (Number(s.dataset.x) - c.x) * c.z + w / 2;
     const y = (Number(s.dataset.y) - c.y) * c.z + h / 2;
+    let hidden = x < -90 || y < -40 || x > w + 90 || y > h + 10;
+    if (s.classList.contains("village-name")) {
+      const wide = s.offsetWidth;
+      const half = wide / 2;
+      // A village in view keeps its whole name in view, and names never cover each other.
+      if (x > 0 && x < w && wide < w - 12)
+        x = Math.max(half + 6, Math.min(w - half - 6, x));
+      hidden ||= names.some(
+        (n) => Math.abs(n.x - x) < n.half + half && Math.abs(n.y - y) < 30,
+      );
+      if (!hidden) names.push({ x, y, half });
+    }
     s.style.transform = `translate(${Math.round(x)}px, ${Math.round(y)}px) translate(-50%, 0)`;
-    s.style.visibility =
-      x < -90 || y < -40 || x > w + 90 || y > h + 10 ? "hidden" : "";
+    s.style.visibility = hidden ? "hidden" : "";
   }
 }
 

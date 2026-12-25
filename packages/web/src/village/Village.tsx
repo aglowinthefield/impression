@@ -1,7 +1,14 @@
 import "./village.css";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { api } from "../api";
-import { DAY, type VillageData } from "./data";
+import { DAY, MINUTE, unpack, type VillageData, type VillageMap } from "./data";
 import { layOut, type Seats } from "./layout";
 import { type MapHandle, MapView, still } from "./MapView";
 import { paletteFor } from "./palette";
@@ -9,15 +16,18 @@ import {
   Found,
   HousePanel,
   LanePanel,
+  lanesOf,
   Letter,
   type Place,
+  Vacant,
   VillagePanel,
 } from "./Panel";
-import { calls, evening, standing } from "./state";
+import { evening, standing } from "./state";
 
 type Seen =
   | { kind: "letter" }
-  | { kind: "house"; house: number }
+  /** By `root`, which is the same after the map is read again. */
+  | { kind: "house"; root: string }
   | { kind: "lane"; id: string }
   | { kind: "village"; id: string };
 
@@ -61,38 +71,72 @@ function useNight(): [boolean, (n: boolean) => void] {
   ];
 }
 
-/** The whole memory as a place: villages for projects, lanes for concepts, a house for each memory. */
-export function Village({ project }: { project: string }) {
+/**
+ * The whole memory as a place: villages for projects, lanes for concepts, a house
+ * for each memory. `setup` is what's left to do for someone with no memories yet.
+ */
+export function Village({
+  project,
+  setup,
+}: {
+  project: string;
+  setup?: ReactNode;
+}) {
   const [data, setData] = useState<VillageData | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const read = useRef(0);
   const load = useCallback(async () => {
     try {
-      setData(await api<VillageData>("/village"));
+      const map = await api<VillageMap>("/village");
+      read.current = Date.now();
+      setData(unpack(map, read.current));
       setError(null);
     } catch (e) {
       setError((e as Error).message);
     }
   }, []);
-  useEffect(() => void load(), [load]);
-  if (error && !data) return <p role="alert">{error}</p>;
-  return data ? <Standing data={data} reload={load} project={project} /> : null;
+  useEffect(() => {
+    void load();
+    // No polling. A tab you come back to after a while is read again, once.
+    const back = () => {
+      if (!document.hidden && Date.now() - read.current > 10 * MINUTE)
+        void load();
+    };
+    document.addEventListener("visibilitychange", back);
+    return () => document.removeEventListener("visibilitychange", back);
+  }, [load]);
+  if (error !== null && !data)
+    return (
+      <div className="village-away">
+        <p role="alert">The map didn't load. {error}</p>
+        {setup}
+      </div>
+    );
+  return data ? (
+    <Standing data={data} reload={load} project={project} setup={setup} />
+  ) : null;
 }
 
 function Standing({
   data,
   reload,
   project,
+  setup,
 }: {
   data: VillageData;
   reload: () => Promise<void>;
   project: string;
+  setup?: ReactNode;
 }) {
   const layout = useMemo(() => {
     const l = layOut(data, readSeats());
-    localStorage.setItem(SEATS_KEY, JSON.stringify(l.seats));
+    try {
+      localStorage.setItem(SEATS_KEY, JSON.stringify(l.seats));
+    } catch {
+      // Storage is full or off. The map still draws; a lane that loses a house may close up.
+    }
     return l;
   }, [data]);
-  const called = useMemo(() => calls(data), [data]);
   const [night, setNight] = useNight();
   const map = useRef<MapHandle>(null);
   const searchBox = useRef<HTMLInputElement>(null);
@@ -103,60 +147,76 @@ function Standing({
   const [playing, setPlaying] = useState<"night" | "year" | null>(null);
   const t = at ?? data.now;
   const first = useMemo(
-    () => Math.min(...data.houses.map((h) => h.versions[0]?.at ?? data.now)),
+    () => Math.min(data.now, ...data.houses.map((h) => h.built[0] ?? data.now)),
     [data],
   );
 
   const standings = useMemo(
-    () => data.houses.map((h, i) => standing(h, called[i] ?? [], t)),
-    [data, called, t],
+    () => data.houses.map((h) => standing(h, t)),
+    [data, t],
   );
   // The words hold still while the map plays.
   const settled = playing ? data.now : t;
   const calm = useMemo(
-    () =>
-      playing
-        ? data.houses.map((h, i) => standing(h, called[i] ?? [], data.now))
-        : standings,
-    [playing, standings, data, called],
+    () => (playing ? data.houses.map((h) => standing(h, data.now)) : standings),
+    [playing, standings, data],
   );
   const day = Math.floor(t / DAY) * DAY;
   const palette = useMemo(() => paletteFor(day, night), [day, night]);
 
   const [seen, setSeen] = useState<Seen>(() => {
     const root = new URLSearchParams(location.search).get("house");
-    const house = data.houses.findIndex((h) => h.root === root);
-    return house < 0 ? { kind: "letter" } : { kind: "house", house };
+    return root ? { kind: "house", root } : { kind: "letter" };
   });
   const [loud, setLoud] = useState<string | null>(null);
   const [query, setQuery] = useState("");
-  const [found, setFound] = useState<number[] | null>(null);
+  const [found, setFound] = useState<{
+    houses: number[];
+    missing: number;
+  } | null>(null);
 
-  const selected = seen.kind === "house" ? seen.house : null;
-  const look = useCallback(
-    (next: Seen) => {
-      setSeen(next);
-      setLoud(null);
-      const url = new URL(location.href);
-      if (next.kind === "house")
-        url.searchParams.set("house", data.houses[next.house]?.root ?? "");
-      else url.searchParams.delete("house");
-      history.replaceState(null, "", url);
-      panel.current?.scrollTo(0, 0);
-    },
-    [data],
-  );
+  // Null as well when a link names a house that isn't here for you.
+  const selected = useMemo(() => {
+    const i =
+      seen.kind === "house"
+        ? data.houses.findIndex((h) => h.root === seen.root)
+        : -1;
+    return i < 0 ? null : i;
+  }, [data, seen]);
+  const look = useCallback((next: Seen) => {
+    setSeen(next);
+    setLoud(null);
+    const url = new URL(location.href);
+    if (next.kind === "house") url.searchParams.set("house", next.root);
+    else url.searchParams.delete("house");
+    history.replaceState(null, "", url);
+    const words = panel.current;
+    words?.scrollTo(0, 0);
+    // On a phone the words are below the map and scroll with the page.
+    if (words && words.getBoundingClientRect().top < 0) words.scrollIntoView();
+  }, []);
+  // What was pressed may be gone with the words it was in. Then the new words get the focus.
+  useEffect(() => {
+    if (seen.kind !== "letter" && document.activeElement === document.body)
+      panel.current?.focus({ preventScroll: true });
+  }, [seen]);
   const open = useCallback(
     (house: number) => {
-      look({ kind: "house", house });
+      look({ kind: "house", root: data.houses[house]?.root ?? "" });
       map.current?.visit([house]);
     },
-    [look],
+    [data, look],
   );
+  const lanes = useMemo(() => layout.hamlets.flatMap(lanesOf), [layout]);
   const lane = (id: string) => {
     look({ kind: "lane", id });
-    const l = layout.hamlets.flatMap((h) => h.lanes).find((x) => x.id === id);
+    const l = lanes.find((x) => x.id === id);
     if (l) map.current?.visit(l.houses);
+  };
+  const village = (id: string) => {
+    look({ kind: "village", id });
+    const v = layout.hamlets.find((h) => h.id === id);
+    if (v) map.current?.visit(v.lanes.flatMap((l) => l.houses));
   };
 
   // Linked straight to a house: walk there once the map is up.
@@ -168,17 +228,22 @@ function Standing({
   useEffect(() => {
     const q = query.trim();
     if (!q) return setFound(null);
+    let late = false;
     const wait = setTimeout(async () => {
       const r = await api<{ results: { id: string }[] }>("/search", {
         body: { query: q, source: "web", limit: 24 },
       }).catch(() => null);
-      if (!r) return;
+      // An answer to what you typed before.
+      if (!r || late) return;
       const where = new Map(data.houses.map((h, i) => [h.id, i]));
-      const hits = r.results.flatMap((m) => where.get(m.id) ?? []);
-      setFound(hits);
-      if (hits.length > 0) map.current?.visit(hits);
+      const houses = r.results.flatMap((m) => where.get(m.id) ?? []);
+      setFound({ houses, missing: r.results.length - houses.length });
+      if (houses.length > 0) map.current?.visit(houses);
     }, 220);
-    return () => clearTimeout(wait);
+    return () => {
+      late = true;
+      clearTimeout(wait);
+    };
   }, [query, data]);
 
   const rate = useRef(0);
@@ -293,16 +358,13 @@ function Standing({
     data,
     layout,
     standings: calm,
-    calls: called,
     t: settled,
     live: at === null,
     covering: palette.covering,
     open,
   };
   const seenLane =
-    seen.kind === "lane"
-      ? layout.hamlets.flatMap((h) => h.lanes).find((l) => l.id === seen.id)
-      : undefined;
+    seen.kind === "lane" ? lanes.find((l) => l.id === seen.id) : undefined;
   const start =
     data.projects.find((p) => p.key === project)?.id ??
     data.projects[0]?.id ??
@@ -331,7 +393,7 @@ function Standing({
           t={t}
           playing={playing}
           selected={selected}
-          found={useMemo(() => (found ? new Set(found) : null), [found])}
+          found={useMemo(() => (found ? new Set(found.houses) : null), [found])}
           robin={robin}
           robinSays={robinSays}
           loudVisit={loud}
@@ -342,7 +404,7 @@ function Standing({
             open(i);
           }}
           onLane={lane}
-          onVillage={(id) => look({ kind: "village", id })}
+          onVillage={village}
         />
         <div className="map-tools">
           <button
@@ -378,35 +440,42 @@ function Standing({
             −
           </button>
         </div>
-        <div className="time">
-          <button
-            type="button"
-            onClick={() => {
-              if (!playing) return play("year");
-              setPlaying(null);
-              setAt(null);
-            }}
-          >
-            {playing ? "Stop" : "Watch it grow"}
-          </button>
-          <input
-            type="range"
-            aria-label="Date"
-            aria-valuetext={at === null ? "Now" : clock}
-            min={first}
-            max={data.now}
-            step="any"
-            value={t}
-            onChange={(e) => {
-              const v = Number(e.target.value);
-              setPlaying(null);
-              setAt(v > data.now - DAY / 4 ? null : v);
-            }}
-          />
-          <output>{at === null ? "Now" : clock}</output>
-        </div>
+        {data.houses.length > 0 && (
+          <div className="time">
+            <button
+              type="button"
+              onClick={() => {
+                if (!playing) return play("year");
+                setPlaying(null);
+                setAt(null);
+              }}
+            >
+              {playing ? "Stop" : "Watch it grow"}
+            </button>
+            <input
+              type="range"
+              aria-label="Date"
+              aria-valuetext={at === null ? "Now" : clock}
+              min={first}
+              max={data.now}
+              step="any"
+              value={t}
+              onChange={(e) => {
+                const v = Number(e.target.value);
+                setPlaying(null);
+                setAt(v > data.now - DAY / 4 ? null : v);
+              }}
+            />
+            <output>{at === null ? "Now" : clock}</output>
+          </div>
+        )}
       </div>
-      <aside ref={panel} className="indoors">
+      <aside
+        ref={panel}
+        className="indoors"
+        aria-label="Beside the map"
+        tabIndex={-1}
+      >
         <div className="find">
           <input
             ref={searchBox}
@@ -420,7 +489,8 @@ function Standing({
               if (seen.kind !== "letter") look({ kind: "letter" });
             }}
             onKeyDown={(e) => {
-              if (e.key === "Enter" && found?.[0] !== undefined) open(found[0]);
+              const best = found?.houses[0];
+              if (e.key === "Enter" && best !== undefined) open(best);
             }}
           />
           {seen.kind !== "letter" && (
@@ -435,26 +505,38 @@ function Standing({
           )}
         </div>
         <div aria-live="polite" key={JSON.stringify(seen)}>
-          {seen.kind === "house" && data.houses[seen.house] ? (
-            <HousePanel place={place} index={seen.house} onChanged={reload} />
+          {selected !== null ? (
+            <HousePanel place={place} index={selected} onChanged={reload} />
           ) : seenLane ? (
             <LanePanel place={place} lane={seenLane} />
           ) : seen.kind === "village" ? (
             <VillagePanel place={place} id={seen.id} onLane={lane} />
           ) : found ? (
-            <Found place={place} houses={found} query={query.trim()} />
+            <Found place={place} {...found} query={query.trim()} />
+          ) : data.houses.length === 0 ? (
+            <Vacant>{setup}</Vacant>
           ) : (
-            <Letter
-              place={place}
-              loud={loud}
-              onVisit={(key) => {
-                setLoud(key);
-                const v = data.visits.find((x) => x.key === key);
-                if (v) map.current?.visit(v.stops.map(([h]) => h));
-              }}
-              onLane={lane}
-              onReplay={() => play("night")}
-            />
+            <>
+              {seen.kind === "house" && (
+                <p className="lead" role="status">
+                  That house isn't on your map. It may be private, or gone
+                  {data.houses.length < data.total && ", or left off for room"}.
+                </p>
+              )}
+              {setup}
+              <Letter
+                place={place}
+                loud={loud}
+                onVisit={(key) => {
+                  setLoud(key);
+                  const v = data.visits.find((x) => x.key === key);
+                  if (v) map.current?.visit(v.stops.map(([h]) => h));
+                }}
+                onLane={lane}
+                onVillage={village}
+                onReplay={() => play("night")}
+              />
+            </>
           )}
         </div>
       </aside>

@@ -241,10 +241,15 @@ function Shell({ onSignOut }: { onSignOut: () => void }) {
         </button>
       </header>
       <main data-tab={tab}>
-        {(tab === "Memories" || tab === "Village") && firstRun && setup ? (
+        {tab === "Memories" && firstRun && setup ? (
           <Welcome status={setup} />
         ) : tab === "Village" ? (
-          <Village project={project} />
+          // A new key once the first memory lands, so the map is read again.
+          <Village
+            key={String(firstRun)}
+            project={project}
+            setup={firstRun && setup ? <Welcome status={setup} /> : undefined}
+          />
         ) : tab === "Memories" ? (
           <MemoriesPage project={project} projects={projects} filter={filter} />
         ) : tab === "Settings" ? (

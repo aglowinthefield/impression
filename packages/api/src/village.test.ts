@@ -8,10 +8,15 @@ import {
   memoryEvents,
   memoryServes,
   projects,
+  users,
 } from "./db/schema.js";
 import { createTestDb } from "./test-db.js";
 import { fakeProviders } from "./test-providers.js";
-import type { VillageData } from "./village.js";
+import type { VillageMap, VillageWords } from "./village.js";
+import { villageRoutes } from "./village.js";
+import { Hono } from "hono";
+import { type AuthEnv, requireAuth } from "./auth.js";
+import { eq, sql } from "drizzle-orm";
 
 let t: Awaited<ReturnType<typeof createTestDb>>;
 let app: ReturnType<typeof createApp>;
@@ -20,15 +25,48 @@ let bob: string;
 let projectId: string;
 const ids: Record<string, string> = {};
 
-async function village(token: string): Promise<VillageData> {
-  const res = await app.request("/api/village", {
-    headers: { authorization: `Bearer ${token}` },
+const get = (token: string, path: string, headers = {}) =>
+  app.request(`/api${path}`, {
+    headers: { authorization: `Bearer ${token}`, ...headers },
   });
+async function village(token: string): Promise<VillageMap> {
+  const res = await get(token, "/village");
   expect(res.status).toBe(200);
-  return (await res.json()) as VillageData;
+  return (await res.json()) as VillageMap;
 }
-const words = (v: VillageData) =>
-  v.houses.map((h) => h.versions.at(-1)?.text).sort();
+const DAY_AGO = Math.floor(Date.now() / 86_400_000 - 1) * 86_400_000;
+async function read(token: string, name: string): Promise<VillageWords> {
+  const res = await get(token, `/village/houses/${ids[name]}`);
+  expect(res.status).toBe(200);
+  return (await res.json()) as VillageWords;
+}
+const words = (v: VillageMap) => v.houses.map((h) => h.title).sort();
+
+/** Someone signed in with GitHub who has left the repo, with a memory, a lane and a visit still there. */
+async function createTestUser(login: string): Promise<string> {
+  const [u] = await t.db
+    .insert(users)
+    .values({ githubId: 77, login })
+    .returning();
+  await t.db.insert(memories).values({
+    scope: "project",
+    projectId,
+    owner: login,
+    author: login,
+    content: "written before leaving",
+  });
+  await t.db
+    .insert(concepts)
+    .values({ projectId, owner: login, name: "old lane", summary: "secret" });
+  await t.db.insert(memoryServes).values({
+    memoryId: ids["third wording"] as string,
+    projectId,
+    principal: login,
+    source: "core",
+    sessionKey: "gone",
+  });
+  return createToken(t.db, login, { userId: (u as { id: string }).id });
+}
 
 beforeAll(async () => {
   t = await createTestDb();
@@ -98,7 +136,7 @@ beforeAll(async () => {
       actor: "person",
       principal: "bob",
     });
-  await event("third wording", "rewritten", "The code changed.");
+  await event("second wording", "rewritten", "The code changed.");
   await event("doubted", "flagged", "It moved.");
   await event("retired", "retired", "Gone.");
 
@@ -112,7 +150,7 @@ beforeAll(async () => {
       memoryId: ids["first wording"] as string,
     });
   }
-  const at = (minute: number) => new Date(Date.UTC(2026, 11, 24, 9, minute));
+  const at = (minute: number) => new Date(DAY_AGO + minute * 60_000);
   const serve = (memory: string, principal: string, minute: number) => ({
     memoryId: ids[memory] as string,
     projectId,
@@ -154,12 +192,14 @@ test("a rewritten memory is one house that keeps its first wording's id", async 
   const v = await village(alice);
   const h = v.houses.find((x) => x.id === ids["third wording"]);
   expect(h?.root).toBe(ids["first wording"]);
-  expect(h?.versions.map((x) => x.text)).toEqual([
+  expect(h?.built).toHaveLength(3);
+  const { versions } = await read(alice, "third wording");
+  expect(versions.map((x) => x.text)).toEqual([
     "first wording",
     "second wording",
     "third wording",
   ]);
-  expect(h?.versions.at(-1)?.reason).toBe("The code changed.");
+  expect(versions.at(-1)?.reason).toBe("The code changed.");
 });
 
 test("a memory replaced by one you can't see isn't shown as current", async () => {
@@ -177,42 +217,140 @@ test("a person's own rewrite keeps what it said before", async () => {
     body: JSON.stringify({ content: "alice again" }),
   });
   expect(res.status).toBe(200);
-  const v = await village(alice);
-  const h = v.houses.find((x) => x.id === ids["alice alone"]);
-  expect(h?.versions.map((x) => x.text)).toEqual([
-    "alice alone",
-    "alice again",
-  ]);
+  const { versions } = await read(alice, "alice alone");
+  expect(versions.map((x) => x.text)).toEqual(["alice alone", "alice again"]);
 });
 
 test("lanes are your own concepts, and follow a memory through a rewrite", async () => {
   const v = await village(bob);
   expect(v.concepts.map((c) => c.name)).toEqual(["bob's lane"]);
-  expect(v.houses.find((x) => x.id === ids["third wording"])?.concept).toBe(
-    v.concepts[0]?.id,
-  );
+  expect(v.houses.find((x) => x.id === ids["third wording"])?.concept).toBe(0);
 });
 
 test("says who doubts a memory and why one was retired", async () => {
   const v = await village(alice);
-  expect(v.houses.find((x) => x.id === ids.doubted)?.doubt).toMatchObject({
+  expect(v.houses.find((x) => x.id === ids.doubted)?.doubt?.by).toBe("bob");
+  expect((await read(alice, "doubted")).doubt).toMatchObject({
     says: "It moved.",
     by: "bob",
   });
-  expect(v.houses.find((x) => x.id === ids.retired)?.retired?.reason).toBe(
-    "Gone.",
-  );
+  expect((await read(alice, "retired")).retired?.reason).toBe("Gone.");
 });
 
 test("visits are only your own sessions, one stop for each house", async () => {
   const v = await village(alice);
-  const house = (name: string) =>
-    v.houses.findIndex((h) => h.versions.some((x) => x.text === name));
+  const house = (name: string) => v.houses.findIndex((h) => h.id === ids[name]);
   expect(v.visits).toHaveLength(1);
   expect(v.visits[0]?.stops).toEqual([
-    [house("third wording"), 0],
-    [house("doubted"), 4],
+    house("third wording"),
+    0,
+    house("doubted"),
+    4,
   ]);
+  const calls = v.houses[house("doubted")]?.calls;
+  expect(calls?.[1]).toBe(1);
+});
+
+test("the map has exactly the memories the Memories tab lists, and no door opens on another", async () => {
+  for (const token of [alice, bob]) {
+    const list = async (q: string) =>
+      (
+        (await (await get(token, `/memories?limit=100${q}`)).json()) as {
+          items: { id: string }[];
+        }
+      ).items.map((m) => m.id);
+    const listed = [...(await list("")), ...(await list("&status=retired"))];
+    const v = await village(token);
+    expect(v.houses.map((h) => h.id).sort()).toEqual(listed.sort());
+    expect(v.total).toBe(listed.length);
+    for (const id of Object.values(ids)) {
+      const res = await get(token, `/village/houses/${id}`);
+      expect(res.status).toBe(listed.includes(id) ? 200 : 404);
+    }
+  }
+  expect((await get(alice, "/village/houses/nonsense")).status).toBe(404);
+});
+
+test("a repo you can't reach leaves no name, count, lane or footprint", async () => {
+  const github = await createTestUser("carol");
+  const mine = await village(github);
+  expect(mine).toMatchObject({
+    total: 0,
+    projects: [],
+    concepts: [],
+    houses: [],
+    visits: [],
+  });
+  const lane = await t.db
+    .select()
+    .from(concepts)
+    .where(eq(concepts.owner, "carol"));
+  expect((await get(github, `/village/lanes/${lane[0]?.id}`)).status).toBe(404);
+});
+
+test("a lane's summary is its owner's alone", async () => {
+  const id = (await village(bob)).concepts[0]?.id;
+  expect(await (await get(bob, `/village/lanes/${id}`)).json()).toEqual({
+    summary: "",
+  });
+  expect((await get(alice, `/village/lanes/${id}`)).status).toBe(404);
+});
+
+test("an unchanged map is a 304, and any change to it is not", async () => {
+  const etag = async () => (await get(alice, "/village")).headers.get("etag");
+  const first = (await etag()) as string;
+  const again = () => get(alice, "/village", { "if-none-match": first });
+  const same = await again();
+  expect(same.status).toBe(304);
+  expect(await same.text()).toBe("");
+  expect((await get(bob, "/village", { "if-none-match": first })).status).toBe(
+    200,
+  );
+  const seen = new Set([first]);
+  const changes: (() => Promise<unknown>)[] = [
+    async () =>
+      app.request(`/api/memories/${ids["alice alone"]}`, {
+        method: "DELETE",
+        headers: { authorization: `Bearer ${alice}` },
+      }),
+    () =>
+      t.db.insert(memoryServes).values({
+        memoryId: ids.everywhere as string,
+        principal: "alice",
+        source: "search",
+      }),
+    () => t.db.delete(concepts).where(eq(concepts.owner, "alice")),
+    () => t.db.delete(memories).where(eq(memories.id, ids.retired as string)),
+  ];
+  for (const change of changes) {
+    await change();
+    expect((await again()).status).toBe(200);
+    seen.add((await etag()) as string);
+  }
+  expect(seen.size).toBe(changes.length + 1);
+});
+
+test("a full map says so, and keeps disputed memories before new ones", async () => {
+  const small = new Hono<AuthEnv>();
+  small.use(requireAuth(t.db));
+  small.route("/", villageRoutes(t.db, { maxHouses: 2 }));
+  const res = await small.request("/", {
+    headers: { authorization: `Bearer ${bob}` },
+  });
+  const v = (await res.json()) as VillageMap;
+  expect(v.houses).toHaveLength(2);
+  expect(v.total).toBeGreaterThan(2);
+  expect(words(v)).toContain("doubted");
+});
+
+test("the map never carries a memory's whole text", async () => {
+  await t.db
+    .update(memories)
+    .set({ content: "long ".repeat(100), updatedAt: sql`now()` })
+    .where(eq(memories.id, ids.everywhere as string));
+  const h = (await village(alice)).houses.find((x) => x.id === ids.everywhere);
+  expect(h?.title.length).toBeLessThan(100);
+  expect((await read(alice, "everywhere")).versions[0]?.text).toHaveLength(500);
 });
 
 test("needs a token", async () => {

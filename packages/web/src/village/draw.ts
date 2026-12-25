@@ -14,13 +14,14 @@ type Ctx = CanvasRenderingContext2D;
 
 export type Shape = "cottage" | "hall" | "tower" | "mill" | "barn";
 /** Each kind of memory has its own silhouette. */
-export function shapeOf(h: Pick<House, "tags">): Shape {
-  if (h.tags.includes("decision")) return "hall";
-  if (h.tags.includes("gotcha")) return "tower";
-  if (h.tags.includes("command")) return "mill";
-  if (h.tags.includes("setup")) return "barn";
-  return "cottage";
-}
+const SHAPES = {
+  decision: "hall",
+  gotcha: "tower",
+  command: "mill",
+  setup: "barn",
+} as const;
+export const shapeOf = (h: Pick<House, "kind">): Shape =>
+  h.kind ? SHAPES[h.kind] : "cottage";
 /** Front width, wall height, gable height, depth. */
 const BODY: Record<Shape, [number, number, number, number]> = {
   cottage: [15, 10, 9, 17],
@@ -339,13 +340,48 @@ export function drawHouse(
         ctx.stroke();
       }
   }
-  if (h.scope === "project") {
+  if (h.fenced) {
     // A fence: only you can see this one.
     ctx.strokeStyle = p.night ? p.cover : p.ink;
     for (let i = 0; i < 7; i++) hand.line(x - 5 + i * 5, 6, x - 5 + i * 5, 1.4);
     hand.line(x - 7, 3.2, x + 27, 3.2);
   }
   ctx.restore();
+}
+
+/** Below this a house is a few pixels wide, and its walls, windows and doors are wasted ink. */
+const DISTANT = 0.2;
+
+/** A house from far up: a wall, a roof and whatever covers it. */
+function drawDistantHouse(
+  ctx: Ctx,
+  h: House,
+  s: Standing,
+  at: Point,
+  roof: string,
+  p: Palette,
+) {
+  const [w, wall, gable, deep] = BODY[shapeOf(h)];
+  const scale = 0.86 + Math.min(1, s.uses / 90) * 0.5;
+  const x = at.x - ((w + deep) / 2) * scale;
+  const wide = (w + deep) * scale;
+  if (s.gone) {
+    ctx.fillStyle = p.hollow;
+    ctx.fillRect(x, at.y - 5, wide, 5);
+    return;
+  }
+  ctx.fillStyle = p.night && s.lit ? p.lit : p.side;
+  ctx.fillRect(x, at.y - wall * scale, wide, wall * scale);
+  ctx.fillStyle = s.cover > 1 ? p.cover : roof;
+  ctx.beginPath();
+  ctx.moveTo(x - 2, at.y - wall * scale);
+  ctx.lineTo(x + wide / 2, at.y - (wall + gable + 3) * scale);
+  ctx.lineTo(x + wide + 2, at.y - wall * scale);
+  ctx.closePath();
+  ctx.fill();
+  ctx.strokeStyle = p.night ? "#0d1219" : p.ink;
+  ctx.lineWidth = 1.6;
+  ctx.stroke();
 }
 
 function drawTree(ctx: Ctx, t: Tree, p: Palette) {
@@ -396,14 +432,14 @@ export interface Camera {
   z: number;
 }
 
-/** The whole land, back to front. Anything off the edge is skipped. */
+/** The whole land, back to front. Anything off the edge is skipped. Returns how many things stood on it. */
 export function drawLand(
   ctx: Ctx,
   scene: Scene,
   cam: Camera,
   w: number,
   h: number,
-) {
+): number {
   const { layout, palette: p } = scene;
   const dpr = ctx.canvas.width / w;
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -470,7 +506,11 @@ export function drawLand(
       ctx.stroke();
     }
     for (const v of layout.hamlets) {
-      if (!v.lanes.some((l) => l.houses.some((i) => scene.standings[i]?.built)))
+      // A green with no lanes is waiting for its first house.
+      if (
+        v.lanes.length > 0 &&
+        !v.lanes.some((l) => l.houses.some((i) => scene.standings[i]?.built))
+      )
         continue;
       for (const l of v.lanes) {
         // A lane is only as long as the houses on it.
@@ -492,14 +532,18 @@ export function drawLand(
     }
   }
 
-  for (const t of scene.trails) drawTrail(ctx, t, p, see);
+  for (const t of scene.trails)
+    if (cam.z < DISTANT) drawDistantTrail(ctx, t, p);
+    else drawTrail(ctx, t, p, see);
 
   const items: { y: number; draw: () => void }[] = [];
   const faint = (on: boolean) => {
     ctx.globalAlpha = on ? 1 : 0.22;
   };
+  // From far up a whole forest is only specks, so fewer trees stand for it.
+  const wood = Math.min(1, (cam.z / 0.5) ** 2);
   for (const t of layout.trees)
-    if (see(t))
+    if (see(t) && (t.seed % 1000) / 1000 < wood)
       items.push({
         y: t.y,
         draw: () => {
@@ -516,7 +560,8 @@ export function drawLand(
       draw: () => {
         faint(!scene.found || scene.found.has(i));
         const roof = p.roofs[plot.lane.tint % p.roofs.length] as string;
-        drawHouse(ctx, house, s, plot, roof, p, scene.rise(i));
+        if (cam.z < DISTANT) drawDistantHouse(ctx, house, s, plot, roof, p);
+        else drawHouse(ctx, house, s, plot, roof, p, scene.rise(i));
       },
     });
   });
@@ -529,6 +574,7 @@ export function drawLand(
   items.sort((a, b) => a.y - b.y);
   for (const i of items) i.draw();
   ctx.globalAlpha = 1;
+  return items.length;
 }
 
 /** The tree in the middle, so every village has somewhere to start from. */
@@ -545,6 +591,19 @@ function drawGreen(ctx: Ctx, c: Point, p: Palette, quiet: boolean) {
     ctx.fillStyle = [p.lit, p.alarm, p.pen][i % 3] as string;
     ctx.fill();
   }
+}
+
+/** Footprints from far up run together into a dotted line. */
+function drawDistantTrail(ctx: Ctx, t: Trail, p: Palette) {
+  ctx.beginPath();
+  t.points
+    .slice(0, t.walked)
+    .forEach((q, i) => (i ? ctx.lineTo(q.x, q.y) : ctx.moveTo(q.x, q.y)));
+  ctx.strokeStyle = t.loud ? p.pen : p.print;
+  ctx.lineWidth = t.loud ? 4 : 2.4;
+  ctx.setLineDash([5, 9]);
+  ctx.stroke();
+  ctx.setLineDash([]);
 }
 
 function drawTrail(ctx: Ctx, t: Trail, p: Palette, see: (q: Point) => boolean) {

@@ -83,7 +83,7 @@ The server limits the text, removes secrets it recognizes, and doesn't store the
 
 ## Manage your memories
 
-The [dashboard](https://impression.quest) shows what Impression saved and how often your agents received each memory. Use **Share with team** to share a project memory. Only you can edit it or make it private again.
+The [dashboard](https://impression.quest) shows what Impression saved and how often your agents received each memory. It opens on the Village, a map where each project is a village and each memory a house; the Memories tab has the full list. Use **Share with team** to share a project memory. Only you can edit it or make it private again.
 
 <details>
 <summary>Change what gets saved, manage memories in the terminal, or turn off notices</summary>

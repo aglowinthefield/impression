@@ -1,8 +1,8 @@
-import { type ReactNode, useState } from "react";
-import { api } from "../api";
+import { type ReactNode, useEffect, useState } from "react";
+import { ApiError, api } from "../api";
 import { Markdown } from "../Markdown";
-import { DAY, type House, short, type VillageData } from "./data";
-import type { Lane, Layout } from "./layout";
+import { DAY, type House, short, type VillageData, type Words } from "./data";
+import type { Hamlet, Lane, Layout } from "./layout";
 import type { Palette } from "./palette";
 import { evening, type Standing } from "./state";
 
@@ -11,7 +11,6 @@ export interface Place {
   data: VillageData;
   layout: Layout;
   standings: Standing[];
-  calls: number[][];
   t: number;
   live: boolean;
   covering: Palette["covering"];
@@ -31,12 +30,28 @@ export function since(at: number, t: number): string {
   if (days <= 0) return "today";
   if (days === 1) return "yesterday";
   if (days < 45) return `${days} days ago`;
-  return `on ${dateOf(at)}`;
+  return `on ${dateOf(at, days > 330)}`;
 }
 const count = (n: number, one: string, many = `${one}s`) =>
   `${n} ${n === 1 ? one : many}`;
 const whose = (by: string, agent: string | null, you: string) =>
   `${by === you ? "your" : `${by}'s`} ${agent ?? "agent"}`;
+/** Lanes no dream has named are one place in the words, however many the map needs. */
+export const OUTSKIRTS = ":outskirts";
+export function lanesOf(v: Hamlet): Lane[] {
+  const named = v.lanes.filter((l) => l.name);
+  const [first, ...rest] = v.lanes.filter((l) => !l.name);
+  return first
+    ? [
+        ...named,
+        {
+          ...first,
+          id: v.id + OUTSKIRTS,
+          houses: [first, ...rest].flatMap((l) => l.houses),
+        },
+      ]
+    : named;
+}
 const villageOf = (p: Place, i: number) =>
   p.layout.hamlets.find((h) => h.id === p.layout.plots[i]?.lane.village)
     ?.name ?? "";
@@ -92,8 +107,10 @@ function Rows({
           <li key={i}>
             <button type="button" onClick={() => place.open(i)}>
               <Mark kind={markOf(s)} covering={place.covering} />
-              <span>{short(s.text, 72)}</span>
-              <small>{note ? note(i) : villageOf(place, i)}</small>
+              <span dir="auto">
+                {short(place.data.houses[i]?.title ?? "", 72)}
+              </span>
+              <small dir="auto">{note ? note(i) : villageOf(place, i)}</small>
             </button>
           </li>
         );
@@ -118,16 +135,19 @@ export function Letter({
   loud,
   onVisit,
   onLane,
+  onVillage,
   onReplay,
 }: {
   place: Place;
   loud: string | null;
   onVisit: (key: string | null) => void;
   onLane: (id: string) => void;
+  onVillage: (id: string) => void;
   onReplay: () => void;
 }) {
   const { data, layout, standings, t, live, covering } = place;
   const [allVisits, setAllVisits] = useState(false);
+  const [allVillages, setAllVillages] = useState(false);
   const from = evening(t);
   const which = (f: (s: Standing, i: number) => boolean) =>
     standings.flatMap((s, i) => (s.built && f(s, i) ? [i] : []));
@@ -137,13 +157,20 @@ export function Letter({
     (a, b) => (standings[b]?.quiet ?? 0) - (standings[a]?.quiet ?? 0),
   );
   const visits = data.visits.filter((v) => v.at >= from && v.at <= t);
-  const month = data.visits.filter(
-    (v) => v.at < from && v.at > from - 28 * DAY,
-  );
-  const usual = (month.length / 28) * ((t - from) / DAY);
+  const usual = data.usual * ((t - from) / DAY);
   const signs = data.concepts.filter((c) => c.at >= from && c.at <= t);
-  const title =
-    visits.length === 0
+  const villages = layout.hamlets.flatMap((v) => {
+    const n = v.lanes
+      .flatMap((l) => l.houses)
+      .filter((i) => standings[i]?.built && !standings[i]?.gone).length;
+    return v.lanes.some((l) => l.houses.some((i) => standings[i]?.built))
+      ? [{ ...v, n }]
+      : [];
+  });
+  const faded = from < data.tracksFrom;
+  const title = faded
+    ? "The tracks have faded"
+    : visits.length === 0
       ? "Nobody called"
       : visits.length > usual * 1.4
         ? "A busy night"
@@ -161,6 +188,20 @@ export function Letter({
           "memories",
         )}
       </p>
+      {data.houses.length < data.total && (
+        <p className="full">
+          The map has room for {data.houses.length.toLocaleString("en-GB")} of{" "}
+          {data.total.toLocaleString("en-GB")} memories: disputed ones, then the
+          newest. The{" "}
+          <a className="textual" href="/memories">
+            Memories tab
+          </a>{" "}
+          has them all.
+        </p>
+      )}
+      {faded && (
+        <p className="lead">Footprints last a week. The houses stay.</p>
+      )}
       {visits.length > 0 && (
         <p className="lead">
           Your agents called{" "}
@@ -193,12 +234,13 @@ export function Letter({
       {(fresh.length > 0 || signs.length > 0) && (
         <section>
           <h2>New since last evening</h2>
-          {signs.map((c) => (
+          {signs.slice(0, 5).map((c) => (
             <p key={c.id} className="dreamt">
               A dream named a lane{" "}
               <button
                 type="button"
                 className="textual"
+                dir="auto"
                 onClick={() => onLane(c.id)}
               >
                 {c.name}
@@ -206,6 +248,9 @@ export function Letter({
               .
             </p>
           ))}
+          {signs.length > 5 && (
+            <p className="dreamt">{signs.length - 5} more lanes got a name.</p>
+          )}
           <Rows place={place} houses={fresh} />
         </section>
       )}
@@ -262,17 +307,78 @@ export function Letter({
           </ul>
         </section>
       )}
+      <section>
+        <h2>Villages</h2>
+        <ul className="rows lanes">
+          {villages.slice(0, allVillages ? undefined : 6).map((v) => (
+            <li key={v.id}>
+              <button type="button" onClick={() => onVillage(v.id)}>
+                <span dir="auto">{v.name}</span>
+                <span />
+                <small>{v.n}</small>
+              </button>
+            </li>
+          ))}
+          {!allVillages && villages.length > 6 && (
+            <li>
+              <button
+                type="button"
+                className="more"
+                onClick={() => setAllVillages(true)}
+              >
+                {villages.length - 6} more
+              </button>
+            </li>
+          )}
+        </ul>
+      </section>
     </div>
   );
 }
-export function LanePanel({ place, lane }: { place: Place; lane: Lane }) {
-  const here = lane.houses.filter((i) => place.standings[i]?.built);
-  const concept = place.data.concepts.find((c) => c.id === lane.id);
+
+/** What stands on the map before the first memory. `children` are the steps still to take. */
+export function Vacant({ children }: { children?: ReactNode }) {
   return (
     <div className="letter">
-      <h2 className="lane-title">{lane.name || "The outskirts"}</h2>
+      <h1>Room to settle</h1>
       <p className="lead">
-        {concept?.summary ?? "Memories that belong to no lane yet."}
+        Every memory your agents keep becomes a house here. Each project grows
+        into a village, and you'll learn your way around.
+      </p>
+      {children ?? (
+        <p className="lead">
+          <a className="textual" href="/start">
+            Set up your first agent
+          </a>
+        </p>
+      )}
+    </div>
+  );
+}
+
+export function LanePanel({ place, lane }: { place: Place; lane: Lane }) {
+  const here = lane.houses.filter((i) => place.standings[i]?.built);
+  const outskirts = lane.id.endsWith(OUTSKIRTS);
+  const [summary, setSummary] = useState("");
+  useEffect(() => {
+    let left = false;
+    setSummary("");
+    if (!outskirts)
+      api<{ summary: string }>(`/village/lanes/${lane.id}`).then(
+        (r) => !left && setSummary(r.summary),
+        () => {},
+      );
+    return () => {
+      left = true;
+    };
+  }, [lane.id, outskirts]);
+  return (
+    <div className="letter">
+      <h2 className="lane-title" dir="auto">
+        {lane.name || "The outskirts"}
+      </h2>
+      <p className="lead" dir="auto">
+        {outskirts ? "Memories that belong to no lane yet." : summary}
       </p>
       <Rows
         place={place}
@@ -283,7 +389,7 @@ export function LanePanel({ place, lane }: { place: Place; lane: Lane }) {
           return s.gone
             ? "retired"
             : s.uses
-              ? `${s.uses} calls`
+              ? count(s.uses, "call")
               : "no calls yet";
         }}
       />
@@ -306,23 +412,27 @@ export function VillagePanel({
     l.houses
       .map((i) => place.standings[i] as Standing)
       .filter((s) => s.built && !s.gone);
-  const lanes = v.lanes.filter((l) => standing(l).length > 0);
+  const lanes = lanesOf(v).filter((l) =>
+    l.houses.some((i) => place.standings[i]?.built),
+  );
   if (lanes.length === 1)
     return (
       <LanePanel place={place} lane={{ ...(lanes[0] as Lane), name: v.name }} />
     );
   return (
     <div className="letter">
-      <h2 className="lane-title">{v.name}</h2>
+      <h2 className="lane-title" dir="auto">
+        {v.name}
+      </h2>
       <ul className="rows lanes">
         {lanes.map((l) => {
           const s = standing(l);
           return (
             <li key={l.id}>
               <button type="button" onClick={() => onLane(l.id)}>
-                <span>{l.name || "The outskirts"}</span>
+                <span dir="auto">{l.name || "The outskirts"}</span>
                 <span className="tally" aria-hidden="true">
-                  {s.map((x, i) => (
+                  {s.slice(0, 80).map((x, i) => (
                     <i
                       key={i}
                       data-is={
@@ -349,24 +459,44 @@ export function VillagePanel({
   );
 }
 
-/** Houses the same agents call at, most often first. */
-function companions(data: VillageData, house: number, t: number): number[] {
-  const together = new Map<number, number>();
-  const all = new Map<number, number>();
-  for (const v of data.visits) {
-    if (v.at > t) break;
-    const here = v.stops.some(([h]) => h === house);
-    for (const [h] of v.stops) {
-      all.set(h, (all.get(h) ?? 0) + 1);
-      if (here && h !== house) together.set(h, (together.get(h) ?? 0) + 1);
-    }
-  }
-  return [...together]
-    .filter(([, n]) => n > 2)
-    .map(([h, n]) => [h, n / Math.sqrt(all.get(h) ?? 1)] as const)
-    .sort((a, b) => b[1] - a[1])
+/** The words behind a door. Read again whenever the map is, since something changed. */
+function useWords(house: House, data: VillageData) {
+  const [got, setGot] = useState<{ id: string; words: Words } | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    let left = false;
+    setError(null);
+    api<Words>(`/village/houses/${house.id}`).then(
+      (words) => !left && setGot({ id: house.id, words }),
+      (e) =>
+        !left &&
+        setError(
+          e instanceof ApiError && e.status === 404
+            ? "This memory isn't here any more. Reload the page to see what changed."
+            : "Couldn't fetch the rest of this memory. Reload the page to try again.",
+        ),
+    );
+    return () => {
+      left = true;
+    };
+  }, [house.id, data]);
+  return { words: got?.id === house.id ? got.words : null, error };
+}
+
+/** Houses the same agents call at, most telling first: one everybody visits says little. */
+function companions(place: Place, words: Words): number[] {
+  const at = new Map(place.data.houses.map((h, i) => [h.id, i]));
+  return words.together
+    .flatMap(({ id, times }) => {
+      const i = at.get(id);
+      const uses = i === undefined ? 0 : (place.standings[i]?.uses ?? 0);
+      return i === undefined || !place.standings[i]?.built
+        ? []
+        : [{ i, weight: times / Math.sqrt(Math.max(uses, times)) }];
+    })
+    .sort((a, b) => b.weight - a.weight)
     .slice(0, 3)
-    .map(([h]) => h);
+    .map(({ i }) => i);
 }
 
 export function HousePanel({
@@ -376,13 +506,16 @@ export function HousePanel({
 }: {
   place: Place;
   index: number;
-  /** Something was saved. `said` is what the panel tells you about it. */
+  /** Something was saved, so the map must be read again. */
   onChanged: () => Promise<void>;
 }) {
-  const { data, standings, t, live, calls } = place;
+  const { data, standings, t, live } = place;
   const h = data.houses[index] as House;
   const s = standings[index] as Standing;
   const lane = place.layout.plots[index]?.lane;
+  const { words, error: lost } = useWords(h, data);
+  const versions = (words?.versions ?? []).filter((v) => v.at * 1000 <= t);
+  const text = versions.at(-1)?.text ?? words?.versions[0]?.text;
   const [writing, setWriting] = useState<"rewrite" | "doubt" | null>(null);
   const [draft, setDraft] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -406,14 +539,12 @@ export function HousePanel({
       api(`${path}/staleness`, { method: "PUT", body: { stale: false } }),
     );
   const write = (kind: "rewrite" | "doubt") => {
-    setDraft(kind === "rewrite" ? s.text : "");
+    setDraft(kind === "rewrite" ? (text ?? "") : "");
     setWriting(kind);
   };
-  const born = h.versions[0]?.at ?? 0;
-  const called = calls[index] ?? [];
-  const last = called[s.uses - 1];
-  const past = h.versions.slice(0, s.versions - 1).toReversed();
-  const friends = companions(data, index, t);
+  const last = h.calls[s.uses - 1];
+  const past = versions.slice(0, -1).toReversed();
+  const friends = words ? companions(place, words) : [];
   const where = [
     place.layout.hamlets.find((v) => v.id === lane?.village)?.name,
     lane?.name,
@@ -421,33 +552,48 @@ export function HousePanel({
 
   return (
     <article className="house">
-      <p className="small-print">{where.join(" · ")}</p>
-      <div className="says" data-gone={s.gone || undefined}>
-        <Markdown text={s.text} />
+      <p className="small-print" dir="auto">
+        {where.join(" · ")}
+      </p>
+      <div
+        className="says"
+        dir="auto"
+        data-gone={s.gone || undefined}
+        aria-busy={!words && !lost}
+      >
+        {text === undefined ? (
+          <p className="md">{short(h.title, 78)}</p>
+        ) : (
+          <Markdown text={text} />
+        )}
       </div>
+      {lost && <p role="alert">{lost}</p>}
       <p className="facts">
-        Learned {since(born, t)} by {whose(h.owner, h.agent, data.you)}.{" "}
+        Learned {since(h.built[0] ?? 0, t)}
+        {words && ` by ${whose(words.owner, words.agent, data.you)}`}.{" "}
         {s.uses === 0
           ? "Your agents haven't needed it yet."
           : `Your agents have been given it ${s.uses === 1 ? "once" : `${s.uses} times`}, last ${last === undefined ? "" : since(last, t)}.`}
-        {h.scope === "project" && " Only you can see it."}
-        {h.scope === "user" && " It goes with you into every project."}
+        {h.fenced && " Only you can see it."}
+        {h.project === null && " It goes with you into every project."}
       </p>
-      {s.gone && h.retired && (
+      {s.gone && h.retired !== null && (
         <p className="facts">
-          Retired {since(h.retired.at, t)}
-          {h.retired.reason ? `. ${h.retired.reason}` : "."}
+          Retired {since(h.retired, t)}
+          {words?.retired?.reason ? `. ${words.retired.reason}` : "."}
         </p>
       )}
-      {live && s.gone && h.retired?.undo && (
+      {live && s.gone && words?.retired?.undo && (
         <div className="deeds">
           <button
             type="button"
             className="deed first"
-            disabled={busy}
+            disabled={busy || !words}
             onClick={() =>
               act(() =>
-                api(`/activity/${h.retired?.undo}/undo`, { method: "POST" }),
+                api(`/activity/${words.retired?.undo}/undo`, {
+                  method: "POST",
+                }),
               )
             }
           >
@@ -455,14 +601,18 @@ export function HousePanel({
           </button>
         </div>
       )}
-      {s.doubted && h.doubt && (
+      {s.doubted && words?.doubt && (
         <blockquote className="notice">
-          <p>{h.doubt.says}</p>
+          <p dir="auto">{words.doubt.says}</p>
           <footer>
-            {h.doubt.by
-              ? whose(h.doubt.by, h.doubt.agent, data.you)
-              : "A check"}
-            , {since(h.doubt.at, t)}
+            {!words.doubt.by
+              ? "A check"
+              : words.doubt.agent
+                ? whose(words.doubt.by, words.doubt.agent, data.you)
+                : words.doubt.by === data.you
+                  ? "You or your agent"
+                  : words.doubt.by}
+            , {since(words.doubt.at * 1000, t)}
           </footer>
         </blockquote>
       )}
@@ -471,7 +621,7 @@ export function HousePanel({
           <button
             type="button"
             className="deed first"
-            disabled={busy}
+            disabled={busy || !words}
             onClick={stillTrue}
           >
             {s.doubted ? "The memory is right" : "Still true"}
@@ -480,7 +630,7 @@ export function HousePanel({
             <button
               type="button"
               className="deed"
-              disabled={busy}
+              disabled={busy || !words}
               onClick={() => write("rewrite")}
             >
               Rewrite
@@ -490,7 +640,7 @@ export function HousePanel({
               <button
                 type="button"
                 className="deed"
-                disabled={busy}
+                disabled={busy || !words}
                 onClick={() => write("doubt")}
               >
                 Dispute
@@ -501,7 +651,7 @@ export function HousePanel({
             <button
               type="button"
               className="deed quiet"
-              disabled={busy}
+              disabled={busy || !words}
               onClick={() => {
                 if (window.confirm("Retire this memory? It stays in history."))
                   void act(() => api(path, { method: "DELETE" }));
@@ -513,7 +663,9 @@ export function HousePanel({
         </div>
       )}
       {live && s.doubted && !h.mine && (
-        <p className="facts">Only {h.owner} can rewrite it.</p>
+        <p className="facts">
+          Only {words?.owner ?? "its author"} can rewrite it.
+        </p>
       )}
       {writing && (
         <form
@@ -541,6 +693,8 @@ export function HousePanel({
               // biome-ignore lint: opened by a button press, so focus belongs here
               autoFocus
               rows={4}
+              dir="auto"
+              maxLength={writing === "rewrite" ? 10_000 : 1000}
               value={draft}
               onChange={(e) => setDraft(e.target.value)}
               onKeyDown={(e) => {
@@ -575,13 +729,13 @@ export function HousePanel({
       {past.length > 0 && (
         <Part title="What it said before">
           {past.map((v, i) => {
-            const next = h.versions[s.versions - 1 - i];
+            const next = versions[versions.length - 1 - i];
             return (
-              <div key={`${v.id}/${v.at}`} className="before">
-                <del>{v.text}</del>
+              <div key={`${v.at}/${i}`} className="before">
+                <del dir="auto">{v.text}</del>
                 {next?.reason && (
                   <p>
-                    {next.reason} <small>{dateOf(next.at)}</small>
+                    {next.reason} <small>{dateOf(next.at * 1000)}</small>
                   </p>
                 )}
               </div>
@@ -589,10 +743,10 @@ export function HousePanel({
           })}
         </Part>
       )}
-      {h.anchors.length > 0 && (
+      {words && words.anchors.length > 0 && (
         <Part title="About this code">
-          {h.anchors.map((a) => (
-            <code key={a.path}>
+          {words.anchors.map((a) => (
+            <code key={`${a.path}#${a.symbol}`}>
               {a.path}
               {a.symbol ? `#${a.symbol}` : ""}
             </code>
@@ -624,10 +778,13 @@ const Part = ({ title, children }: { title: string; children: ReactNode }) => (
 export function Found({
   place,
   houses,
+  missing,
   query,
 }: {
   place: Place;
   houses: number[];
+  /** Matches the map has no room for. */
+  missing: number;
   query: string;
 }) {
   return (
@@ -637,6 +794,15 @@ export function Found({
           ? `Nothing about “${query}”`
           : count(houses.length, "house", "houses")}
       </p>
+      {missing > 0 && (
+        <p className="full">
+          {count(missing, "match", "matches")} not on the map. Look in the{" "}
+          <a className="textual" href="/memories">
+            Memories tab
+          </a>
+          .
+        </p>
+      )}
       <Rows place={place} houses={houses} most={30} />
     </div>
   );

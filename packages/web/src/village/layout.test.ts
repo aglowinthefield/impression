@@ -1,7 +1,8 @@
 import { expect, test } from "vitest";
-import type { House, VillageData } from "./data";
+import { type House, short, unpack, type VillageData } from "./data";
 import { layOut, route } from "./layout";
-import { calls, evening, standing } from "./state";
+import { paletteFor } from "./palette";
+import { evening, standing } from "./state";
 
 const NOW = new Date(2026, 11, 25, 9).getTime();
 const DAY = 86_400_000;
@@ -11,17 +12,14 @@ const house = (n: number, more: Partial<House> = {}): House => ({
   root: `m${n}`,
   project: "p1",
   concept: null,
-  scope: "team",
+  title: `memory ${n}`,
+  kind: null,
+  fenced: false,
   mine: true,
-  owner: "ada",
-  agent: "pi",
-  tags: [],
-  versions: [
-    { id: `m${n}`, text: `memory ${n}`, at: NOW - 200 * DAY, reason: "" },
-  ],
-  anchors: [],
+  built: [NOW - 200 * DAY],
   doubt: null,
   retired: null,
+  calls: [],
   tended: NOW - 200 * DAY,
   ...more,
 });
@@ -31,7 +29,10 @@ const world = (
 ): VillageData => ({
   now: NOW,
   you: "ada",
-  projects: [{ id: "p1", key: "github.com/a/one", name: "a/one", at: 0 }],
+  total: houses.length,
+  tracksFrom: NOW - 8 * DAY,
+  usual: 0,
+  projects: [{ id: "p1", key: "github.com/a/one", name: "a/one" }],
   concepts: [],
   houses,
   visits: [],
@@ -41,7 +42,6 @@ const lane = (id: string, project = "p1") => ({
   id,
   project,
   name: id,
-  summary: "",
   at: 0,
 });
 const gap = (a: { x: number; y: number }, b: { x: number; y: number }) =>
@@ -61,8 +61,8 @@ test("houses stand clear of each other, however many there are", () => {
     world([...plain, ...rest], {
       concepts: lanes,
       projects: [
-        { id: "p1", key: "github.com/a/one", name: "a/one", at: 0 },
-        { id: "p2", key: "github.com/a/two", name: "a/two", at: 1 },
+        { id: "p1", key: "github.com/a/one", name: "a/one" },
+        { id: "p2", key: "github.com/a/two", name: "a/two" },
       ],
     }),
   );
@@ -126,30 +126,43 @@ test("an agent's walk passes every door it called at", () => {
 
 test("what covers a house is how long nobody has come", () => {
   const h = house(0);
-  const cover = (days: number) => standing(h, [NOW - days * DAY], NOW).cover;
+  const cover = (days: number) =>
+    standing({ ...h, calls: [NOW - days * DAY] }, NOW).cover;
   expect([1, 30, 60, 120].map(cover)).toEqual([0, 1, 2, 3]);
   // Saying it still holds clears it, whoever last called.
-  expect(standing({ ...h, tended: NOW - DAY }, [], NOW).cover).toBe(0);
+  expect(standing({ ...h, tended: NOW - DAY }, NOW).cover).toBe(0);
 });
 
 test("the slider shows a memory as it was", () => {
   const h = house(0, {
-    versions: [
-      { id: "old", text: "five", at: NOW - 100 * DAY, reason: "" },
-      { id: "m0", text: "ten", at: NOW - 10 * DAY, reason: "It changed." },
-    ],
-    doubt: { says: "no", by: "bo", agent: null, at: NOW - 2 * DAY },
+    built: [NOW - 100 * DAY, NOW - 10 * DAY],
+    doubt: { by: "bo", at: NOW - 2 * DAY },
   });
-  expect(standing(h, [], NOW - 101 * DAY).built).toBe(false);
-  expect(standing(h, [], NOW - 50 * DAY)).toMatchObject({
-    text: "five",
+  expect(standing(h, NOW - 101 * DAY).built).toBe(false);
+  expect(standing(h, NOW - 50 * DAY)).toMatchObject({
+    versions: 1,
     doubted: false,
   });
-  expect(standing(h, [], NOW)).toMatchObject({
-    text: "ten",
-    doubted: true,
-    versions: 2,
-  });
+  expect(standing(h, NOW)).toMatchObject({ versions: 2, doubted: true });
+});
+
+test("unused memories go under snow in winter and ivy in July, and stand out from the ground", () => {
+  const light = (hex: string) => {
+    const [r = 0, g = 0, b = 0] = [1, 3, 5].map((i) =>
+      Number.parseInt(hex.slice(i, i + 2), 16),
+    );
+    return 0.3 * r + 0.59 * g + 0.11 * b;
+  };
+  for (const [month, covering] of [
+    [0, "snow"],
+    [6, "ivy"],
+    [9, "ivy"],
+  ] as const)
+    for (const night of [false, true]) {
+      const p = paletteFor(new Date(2026, month, 15).getTime(), night);
+      expect(p.covering).toBe(covering);
+      expect(Math.abs(light(p.cover) - light(p.ground))).toBeGreaterThan(15);
+    }
 });
 
 test("last evening began at six", () => {
@@ -159,18 +172,65 @@ test("last evening began at six", () => {
   expect(evening(at(25, 1))).toBe(at(24, 18));
 });
 
-test("each call counts for the house it was made at", () => {
-  const visits = [
+test("calls are exact while there are footprints, and by day before that", () => {
+  const today = Math.floor(NOW / DAY) * DAY;
+  const since = (today - 365 * DAY) / 1000;
+  const d = unpack(
     {
-      key: "s",
-      project: "p1",
-      agent: "pi",
-      at: NOW,
-      stops: [[1, 2]] as [number, number][],
+      you: "ada",
+      total: 1,
+      since,
+      tracksFrom: (today - 8 * DAY) / 1000,
+      usual: 1,
+      projects: [{ id: "p1", key: "github.com/a/one", name: "a/one" }],
+      concepts: [],
+      houses: [
+        {
+          id: "m",
+          project: 0,
+          title: "m",
+          built: [since],
+          calls: [300, 2, 365, 1],
+        },
+      ],
+      visits: [
+        { key: "s", project: 0, agent: "pi", at: today / 1000, stops: [0, 2] },
+      ],
     },
-  ];
-  expect(calls(world([house(0), house(1)], { visits }))).toEqual([
-    [],
-    [NOW + 120_000],
+    NOW,
+  );
+  const old = today - 65 * DAY + DAY / 2;
+  expect(d.houses[0]?.calls).toEqual([old, old, today + 120_000]);
+  expect(d.houses[0]).toMatchObject({ root: "m", project: "p1", mine: false });
+});
+
+test("a map with nothing on it still has a green to stand on", () => {
+  const l = layOut(world([], { projects: [] }));
+  expect(l.hamlets).toHaveLength(1);
+  expect(l.plots).toEqual([]);
+});
+
+test("repos with the same name show their owners", () => {
+  const p = (id: string, name: string) => ({ id, key: name, name });
+  const l = layOut(
+    world(
+      [house(1), house(2, { project: "p2" }), house(3, { project: "p3" })],
+      {
+        projects: [p("p1", "a/api"), p("p2", "b/api"), p("p3", "b/web")],
+      },
+    ),
+  );
+  expect(l.hamlets.map((h) => h.name).sort()).toEqual([
+    "a/api",
+    "b/api",
+    "web",
   ]);
+});
+
+test("a title is cut between whole characters, in any script", () => {
+  expect(short("Use `pnpm`, not npm")).toBe("Use pnpm, not npm");
+  expect(short("snake_case__names stay", 60)).toBe("snake_case__names stay");
+  const emoji = short("🦀".repeat(60), 45);
+  expect(encodeURIComponent(emoji)).toBeTruthy();
+  expect(short("x".repeat(200), 40).length).toBeLessThanOrEqual(41);
 });
