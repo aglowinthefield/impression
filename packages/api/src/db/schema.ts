@@ -69,6 +69,8 @@ export const memories = pgTable(
     embeddingDim: integer(),
     status: memoryStatusEnum().notNull().default("active"),
     staleReason: text(),
+    /** Why the memory says the code is wrong, set by the staleness check. The status stays as it was: see objection.ts. */
+    objection: text(),
     confidence: real(),
     /** Free-form labels. "practice" marks how the owner likes work done. */
     tags: text().array().notNull().default([]),
@@ -142,6 +144,7 @@ export const memoryEventKindEnum = pgEnum("memory_event_kind", [
   "flagged",
   "cleared",
   "undone",
+  "objected",
 ]);
 
 /** Who changed a memory: extraction, the staleness check, or a person. */

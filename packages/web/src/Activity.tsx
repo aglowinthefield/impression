@@ -57,6 +57,7 @@ const verbs: Record<string, string> = {
   flagged: "Flagged as possibly stale",
   cleared: "Marked still true",
   undone: "Undid",
+  objected: "Objected to the code",
 };
 
 /** One line saying what happened and who or what did it. */

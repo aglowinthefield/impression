@@ -212,6 +212,7 @@ export function toDto(m: MemoryRow, projectKey: string | null) {
     pathPrefix: m.pathPrefix,
     status: m.status,
     staleReason: m.staleReason,
+    objection: m.objection,
     confidence: m.confidence,
     tags: m.tags,
     author: m.author,
@@ -794,7 +795,12 @@ export function memoryRoutes(db: Db, providers: Providers) {
       .from(memories)
       .leftJoin(projects, eq(memories.projectId, projects.id))
       .where(and(...where))
-      .orderBy(desc(memories.createdAt), desc(memories.id))
+      .orderBy(
+        // What a person can settle comes first; in history it is settled already.
+        ...(q.status ? [] : [sql`${memories.objection} is null`]),
+        desc(memories.createdAt),
+        desc(memories.id),
+      )
       .limit(q.limit)
       .offset(q.offset);
     return c.json({
@@ -908,6 +914,10 @@ export function memoryRoutes(db: Db, providers: Providers) {
             ...fields,
             // A path prefix is a place in one repo, meaningless once a memory applies everywhere.
             ...(move?.scope === "user" ? { pathPrefix: null } : {}),
+            // New text answers what the old text objected to, and a practice is never rechecked.
+            ...(contentChanged || move?.scope === "user"
+              ? { objection: null }
+              : {}),
             ...move,
             ...(b.tags ? { tags: [...new Set(b.tags)] } : {}),
             updatedAt: new Date(),
@@ -965,7 +975,8 @@ export function memoryRoutes(db: Db, providers: Providers) {
   /**
    * Records the result of an anchor check done against a checkout. The server
    * has no repo, so the client verifies (see `verifyAnchors` in shared) and
-   * reports here. `stale: false` clears a possibly_stale flag, e.g. after review.
+   * reports here. `stale: false` says the memory is right: it clears a
+   * possibly_stale flag and an objection to the code.
    */
   app.put("/:id/staleness", async (c) => {
     const id = c.req.param("id");
@@ -998,11 +1009,15 @@ export function memoryRoutes(db: Db, providers: Providers) {
         .set({
           status: reason === null ? "active" : "possibly_stale",
           staleReason: reason,
+          ...(reason === null ? { objection: null } : {}),
           updatedAt: new Date(),
         })
         .where(eq(memories.id, id))
         .returning(memoryColumns);
-      if (m && m.status !== existing.status)
+      if (
+        m &&
+        (m.status !== existing.status || m.objection !== existing.objection)
+      )
         await logEvent(
           tx,
           id,

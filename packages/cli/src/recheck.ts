@@ -118,6 +118,95 @@ function headFile(root: string, path: string): string | null | undefined {
   return git(root, "show", `HEAD:${path}`) ?? undefined;
 }
 
+/** What the server accepts of the commits behind a recheck. */
+const MAX_MESSAGES = 10_000;
+const MAX_DIFF = 20_000;
+/** Commits looked through for the one that brought in the memory's version of its files. */
+const MAX_COMMITS = 50;
+
+/**
+ * The commit in HEAD's history whose `paths` are as they were at `sha`: `sha`
+ * itself, or after a rebase or squash merge the newest commit that left them the
+ * same. Undefined when there is none, such as on another branch.
+ */
+function sameFilesInHistory(
+  root: string,
+  sha: string,
+  paths: string[],
+): string | undefined {
+  if (git(root, "merge-base", "--is-ancestor", sha, "HEAD") !== null)
+    return sha;
+  const fork = git(root, "merge-base", sha, "HEAD")?.trim();
+  if (!fork) return undefined;
+  return git(
+    root,
+    "log",
+    "--no-show-signature",
+    "--format=%H",
+    `--max-count=${MAX_COMMITS}`,
+    `${fork}..HEAD`,
+    "--",
+    ...paths,
+  )
+    ?.split("\n")
+    .filter(Boolean)
+    .find(
+      (c) =>
+        git(
+          root,
+          "diff",
+          "--quiet",
+          "--no-ext-diff",
+          "--no-textconv",
+          sha,
+          c,
+          "--",
+          ...paths,
+        ) !== null,
+    );
+}
+
+/**
+ * The messages and diff of the commits that changed `paths` since `shas`, so the
+ * check can tell a deliberate change from a careless one. Undefined when git
+ * can't say exactly which commits those were, or their messages don't all fit:
+ * a memory must not object because its answer was left out.
+ */
+function changeSince(
+  root: string,
+  shas: string[],
+  paths: string[],
+): { message: string; diff: string } | undefined {
+  const [sha, ...others] = [...new Set(shas)];
+  if (!sha || others.length > 0) return undefined;
+  const from = sameFilesInHistory(root, sha, paths);
+  if (!from) return undefined;
+  const range = `${from}..HEAD`;
+  // Full history, since a pull request's title is on its merge commit.
+  const message = git(
+    root,
+    "log",
+    "--full-history",
+    "--no-show-signature",
+    "--format=%B",
+    range,
+    "--",
+    ...paths,
+  )?.trim();
+  if (!message || message.length > MAX_MESSAGES) return undefined;
+  const diff = git(
+    root,
+    "diff",
+    "--no-color",
+    "--no-ext-diff",
+    "--no-textconv",
+    range,
+    "--",
+    ...paths,
+  );
+  return diff ? { message, diff: clip(diff, MAX_DIFF) } : undefined;
+}
+
 /** Paths with uncommitted changes, untracked files included. Null if git can't tell. */
 function dirtyPaths(root: string): Set<string> | null {
   const out = git(
@@ -162,9 +251,9 @@ const clip = (s: string, n: number) =>
 
 /**
  * Checks the project's anchored memories against HEAD of this checkout and sends
- * each stale one, with its changed files as committed, to the server to keep,
- * rewrite or retire. Memories with an anchored path that has uncommitted changes
- * wait until it is committed. Only the anchors checked here are reported as
+ * each stale one, with its changed files as committed and the commits that
+ * changed them, to the server to keep, rewrite, retire or object. Memories with an
+ * anchored path that has uncommitted changes wait until it is committed. Only the anchors checked here are reported as
  * checked, so the server leaves the rest alone. Returns how many were sent.
  * Never throws.
  */
@@ -219,6 +308,15 @@ export async function recheckProject(
           ? [{ id: a.id, symbolGone: true }]
           : [{ id: a.id }];
       });
+      const change = changeSince(
+        root,
+        m.anchors
+          .filter(
+            (a, i) => checks[i]?.state === "stale" && sentPaths.has(a.path),
+          )
+          .map((a) => a.commitSha),
+        paths,
+      );
       sent++;
       try {
         await client.post(`/memories/${m.id}/recheck`, {
@@ -226,6 +324,7 @@ export async function recheckProject(
           commitSha: head,
           files,
           checked,
+          ...(change ? { change } : {}),
         });
       } catch {}
     }

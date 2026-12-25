@@ -112,6 +112,7 @@ impression retire 3f2a91c0
 
 - `add` saves a memory for this project. Add `--user` for preferences that apply across projects.
 - `keep` clears a warning that the memory may be out of date. `retire` stops offering it to agents but keeps its history.
+- A commit can break a memory that gives a reason or a limit without saying why. Impression then keeps the memory's words and tells your next agent that the two disagree. Use `keep` if the memory is right, or `retire` if the change was meant. The **Memories** tab has a button for each. It settles itself when the code goes back or a later commit explains the change.
 - `dashboard` opens the current project in your browser. `status` checks your sign-in and repo access.
 
 At session start or on your next prompt, Impression tells you what it saved, updated, or retired. Each notice appears once per machine. To hide them, set `IMPRESSION_SHOW_CHANGES=0` or `"showChanges": false` in your config.

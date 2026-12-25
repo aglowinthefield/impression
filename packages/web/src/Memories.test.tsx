@@ -239,3 +239,35 @@ test("listing every project names each memory's project as the API does", async 
   expect(await screen.findByText(/^\/ · project/)).toBeTruthy();
   expect(screen.getByText(/^app · project/)).toBeTruthy();
 });
+
+test.each([
+  ["The memory is right", "PUT", "/api/memories/1/staleness", { stale: false }],
+  ["The change was meant", "DELETE", "/api/memories/1", undefined],
+] as const)(
+  "AC10: an objection is shown and settled in one step: %s",
+  async (button, method, url, body) => {
+    let settled = false;
+    stub((_url, m) => {
+      if (m !== "GET") settled = true;
+      return {
+        items: [mem({ objection: settled ? null : "40 gets us banned." })],
+      };
+    });
+    render(<Memories project="a/x" />);
+    expect((await screen.findByRole("note")).textContent).toContain(
+      "40 gets us banned.",
+    );
+    fireEvent.click(screen.getByText(button));
+    await waitFor(() => expect(screen.queryByRole("note")).toBeNull());
+    const call = calls.find((c) => c.method !== "GET");
+    expect(call).toMatchObject({ method, url });
+    expect(call?.body && JSON.parse(call.body)).toEqual(body);
+  },
+);
+
+test("AC10: an objection in history is not shown", async () => {
+  stub(() => ({ items: [mem({ status: "retired", objection: "Banned." })] }));
+  render(<Memories project="a/x" />);
+  await screen.findByText("Use pnpm");
+  expect(screen.queryByRole("note")).toBeNull();
+});

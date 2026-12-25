@@ -7,6 +7,7 @@ import { type ChangesProject, changesField, changesSince } from "./changes.js";
 import type { Db } from "./db/client.js";
 import { memories, sessions } from "./db/schema.js";
 import { PRACTICE_TAG } from "./extract.js";
+import { spoken } from "./objection.js";
 import { logServes } from "./serves.js";
 
 const query = z.object({
@@ -34,12 +35,16 @@ export interface CoreItem {
 /** Share of the budget practices may take while other memories still want room. */
 export const PRACTICE_SHARE = 0.25;
 
+/** Share of the budget memories that object to the code may take before the rest. */
+export const OBJECTION_SHARE = 0.4;
+
 /**
  * Picks the core set from the memories matching `where`, until the budget runs out.
  * Memories that aren't practices fill all but PRACTICE_SHARE of the budget first,
  * practices then get their share plus whatever that left unused, and other
  * memories take any room practices didn't need. Within each group: confidence
- * (unrated counts as middling), then newest.
+ * (unrated counts as middling), then newest. Memories that object to the code go
+ * first, up to OBJECTION_SHARE; past that they wait in their usual place.
  */
 export async function coreSet(
   db: Db,
@@ -53,10 +58,14 @@ export async function coreSet(
         id: memories.id,
         content: memories.content,
         tags: memories.tags,
+        status: memories.status,
+        objection: memories.objection,
+        place: sql<number>`(row_number() over (order by coalesce(${memories.confidence}, 0.5) desc, ${memories.createdAt} desc, ${memories.id} desc))::int`,
       })
       .from(memories)
       .where(and(...where, group))
       .orderBy(
+        sql`${memories.objection} is null`,
         sql`coalesce(${memories.confidence}, 0.5) desc`,
         desc(memories.createdAt),
         desc(memories.id),
@@ -75,19 +84,24 @@ export async function coreSet(
   const fill = (group: typeof rows, limit: number) => {
     for (const m of group) {
       if (chosen.has(m)) continue;
-      const cost = estimateTokens(m.content) + 2;
+      const cost = estimateTokens(spoken(m)) + 2;
       if (used + cost > limit) continue;
       used += cost;
       chosen.add(m);
     }
   };
-  const others = rows.filter((m) => !isPractice(m));
+  fill(
+    rows.filter((m) => m.objection),
+    Math.floor(budget * OBJECTION_SHARE),
+  );
+  const usual = [...rows].sort((a, b) => a.place - b.place);
+  const others = usual.filter((m) => !isPractice(m));
   fill(others, budget - Math.floor(budget * PRACTICE_SHARE));
-  fill(rows.filter(isPractice), budget);
+  fill(usual.filter(isPractice), budget);
   fill(others, budget);
   const items = rows
     .filter((m) => chosen.has(m))
-    .map((m) => ({ id: m.id, content: m.content, tags: m.tags }));
+    .map((m) => ({ id: m.id, content: spoken(m), tags: m.tags }));
   return { items, tokens: used };
 }
 
