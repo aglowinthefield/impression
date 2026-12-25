@@ -483,43 +483,48 @@ export function activityRoutes(db: Db, providers: Providers) {
     const access = c.get("access");
     try {
       const { undoId, embed } = await db.transaction(async (tx) => {
-        const [e] = await tx
-          .select({ ev: memoryEvents, m: memoryColumns })
+        const visible = await memoryVisible(tx, access, principal);
+        const [entry] = await tx
+          .select({ ev: memoryEvents })
           .from(memoryEvents)
           .innerJoin(memories, eq(memories.id, memoryEvents.memoryId))
-          .where(
-            and(
-              eq(memoryEvents.id, id),
-              await memoryVisible(db, access, principal),
-            ),
-          )
-          .for("update", { of: memoryEvents });
-        if (!e) throw new Refused(404, "not found");
-        if (touchesTeam(c, e.m.scope))
-          throw new Refused(403, TEAM_REFUSED.error);
-        if (e.m.owner !== principal)
-          throw new Refused(403, "only the memory's author can undo this");
-        if (!UNDOABLE.has(e.ev.kind))
-          throw new Refused(400, "this change can't be undone");
-        if (e.ev.undoneBy) throw new Refused(409, "already undone");
-        const detail = (e.ev.detail ?? {}) as Record<string, unknown>;
-        const touched = [e.ev.memoryId];
-        if (e.ev.kind === "superseded")
+          .where(and(eq(memoryEvents.id, id), visible));
+        if (!entry) throw new Refused(404, "not found");
+        const { ev } = entry;
+        const detail = (ev.detail ?? {}) as Record<string, unknown>;
+        const touched = [ev.memoryId];
+        if (ev.kind === "superseded")
           touched.push(
             ...((detail.replaced as Replaced[] | undefined) ?? []).map(
               (r) => r.id,
             ),
           );
-        if (e.ev.kind === "rewritten" && typeof detail.replacement === "string")
-          touched.push(detail.replacement);
+        // Hard delete locks the replacement before clearing superseded_by on
+        // older rows and cascading to events. Take locks in that order too.
+        if (ev.kind === "rewritten" && typeof detail.replacement === "string")
+          touched.unshift(detail.replacement);
+        const locked = await tx
+          .select(memoryColumns)
+          .from(memories)
+          .where(and(inArray(memories.id, touched), visible))
+          .orderBy(sql`${memories.id} = ${touched[0]}::uuid DESC`, memories.id)
+          .for("update");
+        const m = locked.find((row) => row.id === ev.memoryId);
+        if (!m) throw new Refused(404, "not found");
+        if (touchesTeam(c, m.scope)) throw new Refused(403, TEAM_REFUSED.error);
+        if (m.owner !== principal)
+          throw new Refused(403, "only the memory's author can undo this");
+        if (!UNDOABLE.has(ev.kind))
+          throw new Refused(400, "this change can't be undone");
+        if (ev.undoneBy) throw new Refused(409, "already undone");
         const later = await tx.execute(sql`
           SELECT 1 FROM memory_events
           WHERE memory_id IN (${sql.join(
             touched.map((t) => sql`${t}::uuid`),
             sql`, `,
           )})
-            AND created_at > (SELECT created_at FROM memory_events WHERE id = ${e.ev.id})
-            AND id <> ${e.ev.id} AND kind <> 'undone' AND undone_by IS NULL
+            AND created_at > (SELECT created_at FROM memory_events WHERE id = ${ev.id})
+            AND id <> ${ev.id} AND kind <> 'undone' AND undone_by IS NULL
           LIMIT 1`);
         if (later.length > 0)
           throw new Refused(
@@ -527,32 +532,32 @@ export function activityRoutes(db: Db, providers: Providers) {
             "the memory changed since this entry; undo the later change first",
           );
         const embed = await reverse(tx, {
-          kind: e.ev.kind,
-          memoryId: e.ev.memoryId,
+          kind: ev.kind,
+          memoryId: ev.memoryId,
           detail,
         });
         const undoId = await logEvent(
           tx,
-          e.ev.memoryId,
+          ev.memoryId,
           "undone",
           { actor: "person", principal },
           // The text before the undo, for a webhook's `previous`.
           {
-            kind: e.ev.kind,
-            contentBefore: e.m.content,
-            ...placeBefore(e.m),
+            kind: ev.kind,
+            contentBefore: m.content,
+            ...placeBefore(m),
           },
         );
         await tx
           .update(memoryEvents)
-          .set({ undoes: e.ev.id })
+          .set({ undoes: ev.id })
           .where(eq(memoryEvents.id, undoId));
+        // A second undo can have read the same event before waiting for
+        // the memory. Only one claim commits, including the reversal above.
         const [claimed] = await tx
           .update(memoryEvents)
           .set({ undoneBy: undoId })
-          .where(
-            and(eq(memoryEvents.id, e.ev.id), isNull(memoryEvents.undoneBy)),
-          )
+          .where(and(eq(memoryEvents.id, ev.id), isNull(memoryEvents.undoneBy)))
           .returning({ id: memoryEvents.id });
         if (!claimed) throw new Refused(409, "already undone");
         return { undoId, embed };

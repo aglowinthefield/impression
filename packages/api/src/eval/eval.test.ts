@@ -83,6 +83,20 @@ describe("extraction eval scoring", () => {
     expect((await runCase(llm([practice, fact]), split)).pass).toBe(true);
   });
 
+  test("wanted memories must reach the default saving threshold", async () => {
+    const below = await runCase(
+      llm([practice, { ...fact, confidence: 0.69 }]),
+      split,
+    );
+    expect(below.pass).toBe(false);
+    expect(below.missing).toContainEqual(["3100", "3101"]);
+    const at = await runCase(
+      llm([practice, { ...fact, confidence: 0.7 }]),
+      split,
+    );
+    expect(at.pass).toBe(true);
+  });
+
   test("ports left in the practice, or no fact, fail", async () => {
     const leaky = {
       ...practice,

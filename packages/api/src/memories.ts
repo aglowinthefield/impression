@@ -287,7 +287,8 @@ export async function embedMemory(
         embeddingModel: providers.embeddings.model,
         embeddingDim: providers.embeddings.dimensions,
       })
-      .where(eq(memories.id, id));
+      // An edit or undo can finish while the provider is still working.
+      .where(and(eq(memories.id, id), eq(memories.content, content)));
   } catch (err) {
     console.error(
       `embedding failed for memory ${id}:`,

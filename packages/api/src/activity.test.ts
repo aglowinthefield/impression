@@ -1,5 +1,5 @@
-import { eq } from "drizzle-orm";
-import { afterAll, beforeAll, describe, expect, test } from "vitest";
+import { eq, sql } from "drizzle-orm";
+import { afterAll, beforeAll, describe, expect, test, vi } from "vitest";
 import type { Entry } from "./activity.js";
 import { createApp } from "./app.js";
 import { createToken } from "./auth.js";
@@ -217,6 +217,54 @@ describe("entries", () => {
       (await call(alice, "POST", `/activity/${edit.id}/undo`)).status,
     ).toBe(200);
     expect((await status(m.id))?.content).toBe("Lint runs biome");
+  });
+
+  async function queueDeleteThenUndo(memoryId: string, eventId: string) {
+    const waiting = (count: number) =>
+      vi.waitFor(async () => {
+        const rows = await t.db.execute(sql`
+          SELECT 1 FROM pg_stat_activity
+          WHERE datname = current_database() AND wait_event_type = 'Lock'`);
+        expect(rows).toHaveLength(count);
+      });
+    // Queue the delete first. If undo holds the event while waiting for the
+    // memory, the delete's cascade will need the very lock undo holds.
+    const [remove, undo] = await t.db.transaction(async (tx) => {
+      await tx.execute(
+        sql`SELECT 1 FROM memories WHERE id = ${memoryId} FOR UPDATE`,
+      );
+      const remove = call(alice, "DELETE", `/memories/${memoryId}?hard=true`);
+      await waiting(1);
+      const undo = call(alice, "POST", `/activity/${eventId}/undo`);
+      await waiting(2);
+      return [remove, undo] as const;
+    });
+    return [(await remove).status, (await undo).status];
+  }
+
+  test("undo queued behind a hard delete sees the memory gone without deadlocking", async () => {
+    const m = await add("The shuttle stops at the footbridge");
+    const e = await entryFor(m.id, "added");
+    expect(await queueDeleteThenUndo(m.id, e.id)).toEqual([204, 404]);
+    expect(await status(m.id)).toBeUndefined();
+  });
+
+  test("undo of a rewrite can race hard deletion of the replacement", async () => {
+    const old = await add("The shuttle stops at the pond");
+    const replacement = await add("The shuttle stops at the mill");
+    await t.db
+      .update(memories)
+      .set({ status: "superseded", supersededBy: replacement.id })
+      .where(eq(memories.id, old.id));
+    await t.db.insert(memoryEvents).values({
+      memoryId: old.id,
+      kind: "rewritten",
+      detail: { replacement: replacement.id },
+    });
+    const e = await entryFor(old.id, "rewritten");
+    expect(await queueDeleteThenUndo(replacement.id, e.id)).toEqual([204, 200]);
+    expect((await status(old.id))?.status).toBe("active");
+    expect(await status(replacement.id)).toBeUndefined();
   });
 
   test("undoing an extraction retires the memory", async () => {

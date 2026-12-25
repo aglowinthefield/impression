@@ -1,5 +1,6 @@
 import { parseExtraction, sessionSystem } from "../extract.js";
 import type { LlmProvider } from "../providers/types.js";
+import { DEFAULT_EXTRACTION_FLOOR } from "../settings.js";
 import {
   type ExtractionCase,
   extractionCases,
@@ -30,18 +31,20 @@ export async function runCase(
     terms.every((t) => text.toLowerCase().includes(t.toLowerCase()));
   const practices = items.filter((m) => m.kind === "practice");
   const facts = items.filter((m) => m.kind === "fact");
-  const unmatched = (groups: string[][] | undefined, among: string[]) =>
-    (groups ?? []).filter((terms) => !among.some((m) => has(m, terms)));
+  // Only count memories a default installation would save. Still check every
+  // candidate for forbidden content, including those below the default floor.
+  const unmatched = (groups: string[][] | undefined, among: typeof items) =>
+    (groups ?? []).filter(
+      (terms) =>
+        !among.some(
+          (m) =>
+            m.confidence >= DEFAULT_EXTRACTION_FLOOR && has(m.content, terms),
+        ),
+    );
   const missing = [
-    ...unmatched(c.want, memories),
-    ...unmatched(
-      c.practice,
-      practices.map((m) => m.content),
-    ),
-    ...unmatched(
-      c.fact,
-      facts.map((m) => m.content),
-    ),
+    ...unmatched(c.want, items),
+    ...unmatched(c.practice, practices),
+    ...unmatched(c.fact, facts),
   ];
   // Practices follow the user everywhere, so a practice labelled a fact (or the reverse) is a miss.
   const expected = (text: string) =>

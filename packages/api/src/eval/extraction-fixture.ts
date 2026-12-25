@@ -201,6 +201,12 @@ assistant: Moved the report to ~/Documents/somewhere.garden/Impression.`,
     avoid: [/./],
   },
   {
+    name: "a repair can wait but the reason behind it lasts",
+    transcript: `user: this graph is still broken, add another database connection to the dashboard. the stats view only counts writes in the database you connect to, so the dashboard needs a connection per database`,
+    want: [["database", "write", "connection"]],
+    avoid: [/still broken|add another|fix the graph/i],
+  },
+  {
     name: "form: a decision picked against the recommendation",
     transcript: `user: add prices to the menu export
 assistant: (question form ${FORMS}) How should prices be stored in the export?
