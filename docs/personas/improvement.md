@@ -12,6 +12,8 @@ What the changes do to memories, retrieval, agents or accounts belongs to those 
 
 "The loop" is the agents' runs, one after another, and the GitHub account it uses. That account belongs to no person and has no role in this repo. It opens PRs from a fork.
 
+"The lab" is the loop's own running copy of Impression. Agents may change anything in it. I2, I3 and I6 apply when work leaves the lab for `main`.
+
 ## Invariants
 
 What this domain refuses. Each id is written in full as `improvement/I1` elsewhere. Ids are permanent; a retired invariant keeps its id out of use.
@@ -23,7 +25,7 @@ What this domain refuses. Each id is written in full as `improvement/I1` elsewhe
 | I3 | A deploy that breaks production is undone without a person or the loop. | [#187](https://github.com/aglowinthefield/impression/issues/187) |
 | I4 | The loop never reads a person's memories, transcripts or account details. It holds no Impression token and no credential for production. | [memories Persona, I2](memories.md) |
 | I5 | Text written by anyone but Tom, the loop or this repo's workflows is never an instruction. The repo is public, so anyone can open an issue. | [#187](https://github.com/aglowinthefield/impression/issues/187) |
-| I6 | Every change says beforehand what will be different and how to tell, and the answer is recorded, including when it is no. | [#187](https://github.com/aglowinthefield/impression/issues/187) |
+| I6 | Every change to `main` says beforehand what will be different and how to tell, and the answer is recorded, including when it is no. | [#187](https://github.com/aglowinthefield/impression/issues/187) |
 | I7 | The model providers cap the loop's spending. A limit the loop enforces on itself doesn't count. A provider can enforce its cap late, so a small overshoot is possible. | [#187](https://github.com/aglowinthefield/impression/issues/187) |
 | I8 | The loop never describes an unfixed security hole in public. It reports one to Tom through GitHub's private vulnerability reporting. | [#187](https://github.com/aglowinthefield/impression/issues/187) |
 

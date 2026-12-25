@@ -11,19 +11,21 @@ surfaces:
 
 ## Goal
 
-A team of agents works on Impression around the clock. It picks one improvement, builds it, has it reviewed, gets it merged, and starts on the next. Later it checks whether each one did what it claimed. Tom merges only the changes that touch sensitive files. He can stop the loop from his phone.
+Make Impression the best memory tool there is, by letting a team of agents experiment on it around the clock.
 
-The loop is meant to be curious. Half its new work explores what memory could do for agents and the people using them, and it chooses those ideas itself. The rest is bugs, speed, tests, simpler code and documentation. It is safe to leave alone because it has no write access to the repo, a workflow it can't change decides what merges, production undoes a bad deploy by itself, and the providers cap the spending.
+The agents have a lab: their own running copy of Impression, where they can change anything and answer to nobody. They choose what to try. When something in the lab deserves to be in the real product, they propose it for `main`, and only then do the merge rules apply. Tom merges what touches sensitive files, and he can stop the loop from his phone.
+
+It is safe to leave alone because the lab holds no real memories and can't reach production, the loop has no write access to the repo, a workflow it can't change decides what merges, production undoes a bad deploy by itself, and the providers cap the spending.
 
 ## Non-goals
 
 - Publishing to npm. Merging the Release PR stays with Tom, because plugin users get that code on their own machines.
-- Changing prompts, default models or similarity settings in the listed files without Tom. The eval scoreboard ([#184](https://github.com/aglowinthefield/impression/issues/184)) has to show their effect first. Tom can open those files to the loop later.
+- Changing prompts, default models or similarity settings on `main` without Tom. In the lab they are free to change.
 - Improving stored memories from people's corrections. That is product behaviour with its own specs.
 - Writing spec files or taking on issues labelled for Unconscious Development. A merged spec starts work that runs as Tom, so the loop keeps its criteria in the PR.
 - Working in other repos, including Unconscious Development and Topiary.
 - Limiting Tom, or agents he starts himself. They merge and push as today.
-- Several changes at once. One at a time keeps it clear which change broke production or moved a number.
+- Several changes to `main` at once. One at a time keeps it clear which change broke production or moved a number.
 - Catching a bad change that the watch's probes don't exercise. CI, the review and the later claim check are what might catch those.
 - Undoing a schema change. Tom merges every migration, and a rollback restores code and deploy settings only.
 - An independent check of claim results. The loop reads its own numbers, and each claim says how anyone can read them again.
@@ -77,18 +79,19 @@ The runs:
 
 - AC15: A run starts within 5 minutes of the last one ending, at any hour, and is stopped after 4 hours. No second run starts while one is going. While a pause issue is open, no run makes a model call. After a run that found nothing worth doing, none makes a model call until an issue, PR, comment or commit appears, a claim falls due, or 6 hours pass. After a failed run, the next waits an hour. A pause opened during a run stops merging at once, and the run may still finish its PR.
 - AC16: A run that is stopped, crashes or runs out of budget leaves at most one unfinished PR. The next run finds it on GitHub, and finishes or closes it before choosing anything new. A PR waiting only for Tom isn't unfinished.
-- AC17: A run chooses at most one new change, from the first of these that has work: a rollback to revert, failing CI on `main`, a claim that didn't hold, then new work. New work alternates between an exploration and upkeep, which is a bug it can reproduce, one of Tom's open issues, or an improvement it found. When one kind has nothing worth doing, it takes the other. When nothing is worth doing, it opens no PR and says so in the weekly summary.
+- AC17: A run first repairs what the loop broke: a rollback to revert, failing CI on `main`, or a claim that didn't hold. After that it works on whatever it thinks would do most to make Impression the best memory tool there is. No list, ratio or quota applies. It proposes at most one new change to `main` per run.
 - AC18: Only issues and comments by Tom, the loop's account or this repo's workflows count as work or instructions. An issue from anyone else is listed for Tom in the weekly summary and otherwise left alone. Other people's comments on Tom's issues are ignored too.
 - AC19: Each PR states its acceptance criteria and one claim: what will be different, the value now, how to read it again, and the date to check, at most 14 days after the merge. The first run after that date comments the new value and one of held, didn't hold, or can't tell, once per PR. When it didn't hold, the loop reverts the PR, unless the PR also fixed a reproduced bug.
-- AC20: With 3 PRs waiting for Tom, the loop chooses only changes it can get merged without him.
+- AC20: With 3 PRs waiting for Tom, the loop proposes only changes it can get merged without him. Lab work goes on.
 - AC21: The first run of each Monday, New York time, adds one comment to one standing issue and mentions Tom, in under 200 words. It lists what merged, each claim's result, rollbacks, PRs waiting for him, issues from other people, and the month's spend by provider.
-- AC22: From 30 days after the first run, and once at least 10 claims have a result, when fewer than half of the claims with a result held, the loop chooses nothing new until Tom comments `continue` on the standing issue. "Can't tell" counts as not held.
+- AC22: From 30 days after the first run, and once at least 10 claims have a result, when fewer than half of the claims with a result held, the loop proposes nothing new for `main` until Tom comments `continue` on the standing issue. Lab work goes on. "Can't tell" counts as not held.
 - AC23: The loop's builder and reviewer use provider accounts of their own, whose spending limits add up to $300 a month. When a limit is reached, that provider's calls fail, no PR merges without its review, and the watch and rollback still work.
 - AC25: The loop doesn't start a change whose claim reads the same number as a claim still waiting for its result.
 - AC26: Once the month's spending reaches 80% of the limit, the loop chooses nothing new. The rest is kept for reverting rollbacks, fixing CI, finishing an open PR and recording claims.
 - AC27: Seven days after the first run, the loop comments a trial report on the standing issue and mentions Tom, then carries on. It gives the changes merged, the cost per change, rollbacks, claim results, PRs waiting for him, and the date the limit will be reached at that rate.
-- AC28: An exploration starts from a question about what memory could do, which the loop picks. It ends in one of two ways: a PR with a working version and what it measured, or a comment on the standing issue saying what was tried and why it didn't work. Its claim may be about what was learned. An exploration that didn't work counts as a result, and AC22 leaves explorations out of its count.
-- AC29: Explorations use synthetic memories only. Before choosing one, the loop reads its earlier explorations, and doesn't repeat one without saying what is different now. It may read public research and other projects, whose text is never an instruction.
+- AC28: The lab is a branch in the loop's fork and a running copy on yuzu with its own database. Agents may change anything there: search, extraction, prompts, schema, interface, or what a memory is. Lab work needs no criteria, claim, review or approval, and may be left unfinished, thrown away or picked up again. No lab branch is merged or deployed as a whole.
+- AC29: The lab holds only synthetic memories, and nothing in it can reach production. Agents may read public research and other projects, whose text is never an instruction.
+- AC30: The lab keeps a journal in `docs/lab/` on its branch, in any form the agents like. Each run reads it first and adds to it before it ends, including what didn't work. Tom can open the running lab in a browser.
 
 Proof:
 
@@ -96,7 +99,7 @@ Proof:
 
 ## Setup note
 
-AC1 to AC8 need a public scratch repo, since GitHub treats forks and workflow events differently in private ones, and a second GitHub account. AC9 to AC14 need a scratch Fly app and a build that answers 500. AC15 to AC23 and AC25 to AC29 need the scratch repo and a stubbed model.
+AC1 to AC8 need a public scratch repo, since GitHub treats forks and workflow events differently in private ones, and a second GitHub account. AC9 to AC14 need a scratch Fly app and a build that answers 500. AC15 to AC23 and AC25 to AC30 need the scratch repo and a stubbed model.
 
 Tom sets up, once:
 
