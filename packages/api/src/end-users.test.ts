@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { projectNameFromKey } from "@impression/shared";
 import { and, eq, sql } from "drizzle-orm";
 import postgres from "postgres";
@@ -379,6 +380,51 @@ describe("team memories and end users", () => {
         .from(memories)
         .where(sql`${memories.content} LIKE 'zqsneaky%'`),
     ).toEqual([]);
+  });
+
+  test("an end user's import that holds a team memory is refused whole", async () => {
+    const memory = (scope: string, content: string) => ({
+      id: randomUUID(),
+      scope,
+      project: scope === "user" ? null : AGENT,
+      owner: "rabbit/cara",
+      content,
+      pathPrefix: null,
+      tags: [],
+      confidence: null,
+      status: "active",
+      staleReason: null,
+      supersededBy: null,
+      agent: null,
+      anchors: [],
+      createdAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-01T00:00:00.000Z",
+      checkedAt: null,
+    });
+    const send = (who: string | null, memories: unknown[]) =>
+      as(who).call("POST", "/memories/import", {
+        format: "impression-memories",
+        version: 1,
+        principal: "rabbit/cara",
+        memories,
+      });
+    const landed = async () =>
+      (
+        await t.db
+          .select({ content: memories.content })
+          .from(memories)
+          .where(sql`${memories.content} LIKE 'zqimport%'`)
+      ).map((m) => m.content);
+    const own = memory("project", "zqimport own");
+    const res = await send("cara", [own, memory("team", "zqimport team")]);
+    expect(res.status).toBe(403);
+    expect(await landed()).toEqual([]);
+    expect((await send("cara", [own])).status).toBe(200);
+    expect(await landed()).toEqual(["zqimport own"]);
+    // The agent's own token may, as it may share a memory.
+    expect((await send(null, [memory("team", "zqimport team")])).status).toBe(
+      200,
+    );
   });
 
   test("an end user can't share their own memory with the team", async () => {

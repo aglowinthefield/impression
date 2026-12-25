@@ -25,10 +25,10 @@
     "waitlist": "tsx src/waitlist-cli.ts"
   },
   "dependencies": {
-    "@hono/node-server": "^1",
+    "@hono/node-server": "^2.2.0",
     "@impression/shared": "workspace:*",
     "drizzle-orm": "^0.45.4",
-    "hono": "^4",
+    "hono": "^4.13.28",
     "postgres": "^3",
     "zod": "^4.6.7"
   },

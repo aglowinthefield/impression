@@ -279,3 +279,38 @@
     @apply text-error;
   }
 }
+
+/* Keep the repo picker and preview reachable on narrow screens. */
+@media (max-width: 760px) {
+  .shell > .navbar {
+    flex-wrap: wrap;
+    gap: 4px 8px;
+  }
+  .shell > .navbar > .btn {
+    padding-inline: 4px;
+  }
+  .shell > .navbar > span {
+    font-size: 13px;
+  }
+  .shell > .navbar .tabs {
+    order: 1;
+    width: 100%;
+  }
+  .shell > .navbar .tab {
+    padding-inline: 8px;
+  }
+  .shell > .navbar > span:not(.spacer) {
+    overflow-wrap: anywhere;
+  }
+  .library:has(.next-session) > nav .menu {
+    flex-flow: row nowrap;
+    overflow-x: auto;
+    white-space: nowrap;
+  }
+  .library:has(.next-session) > nav .menu > li {
+    flex-shrink: 0;
+  }
+  .library:has(.next-session) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

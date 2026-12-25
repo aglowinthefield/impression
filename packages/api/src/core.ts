@@ -11,6 +11,8 @@ import { logServes } from "./serves.js";
 
 const query = z.object({
   project: z.string().min(1).optional(),
+  /** A dashboard preview must not count as a delivery to an agent. */
+  source: z.literal("web").optional().catch(undefined),
   /** Working path relative to the repo root. */
   path: z.string().min(1).optional(),
   /** Rough token budget for the whole set. */
@@ -45,6 +47,7 @@ export async function coreSet(
   db: Db,
   where: SQL[],
   budget: number,
+  previewFor?: string,
 ): Promise<{ items: CoreItem[]; tokens: number }> {
   // Each group gets its own row limit, so many practices can't push every other memory past it.
   const ranked = (group: SQL) =>
@@ -53,6 +56,13 @@ export async function coreSet(
         id: memories.id,
         content: memories.content,
         tags: memories.tags,
+        // Only the dashboard needs scope. Never send owner names to agents.
+        ...(previewFor
+          ? {
+              scope: memories.scope,
+              editable: sql<boolean>`${memories.owner} = ${previewFor}`,
+            }
+          : {}),
       })
       .from(memories)
       .where(and(...where, group))
@@ -85,9 +95,7 @@ export async function coreSet(
   fill(others, budget - Math.floor(budget * PRACTICE_SHARE));
   fill(rows.filter(isPractice), budget);
   fill(others, budget);
-  const items = rows
-    .filter((m) => chosen.has(m))
-    .map((m) => ({ id: m.id, content: m.content, tags: m.tags }));
+  const items = rows.filter((m) => chosen.has(m));
   return { items, tokens: used };
 }
 
@@ -148,7 +156,7 @@ export function coreRoutes(db: Db) {
     }
 
     const [{ items, tokens: used }, changes] = await Promise.all([
-      coreSet(db, where, q.budget),
+      coreSet(db, where, q.budget, q.source === "web" ? principal : undefined),
       changesField(
         db,
         c.get("access"),
@@ -157,18 +165,19 @@ export function coreRoutes(db: Db) {
         q.changesSince,
       ),
     ]);
-    await logServes(
-      db,
-      items.map((i) => i.id),
-      {
-        source: "core",
-        principal,
-        access: c.get("access"),
-        projectId: changesProject?.id ?? null,
-        sessionKey: q.session,
-        agent: q.agent,
-      },
-    );
+    if (q.source !== "web")
+      await logServes(
+        db,
+        items.map((i) => i.id),
+        {
+          source: "core",
+          principal,
+          access: c.get("access"),
+          projectId: changesProject?.id ?? null,
+          sessionKey: q.session,
+          agent: q.agent,
+        },
+      );
     return c.json({
       items,
       tokens: used,

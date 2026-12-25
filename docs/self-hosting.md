@@ -64,7 +64,7 @@ Run `docker compose up -d --build api`. This changes search only. To use Ollama 
 
 If the embedding provider was unavailable, keyword search still finds memories saved without a vector. Once the provider works, run `pnpm --filter @impression/api db:reembed` in the API environment. It only fills missing vectors.
 
-Don't mix embedding models in one database. To move from local Ollama to OpenAI, restore a data-only `pg_dump` into a migrated database, excluding `api_tokens` and the `drizzle` schema. In the destination, set `embedding` to null on `memories` and `proposals`, then run `db:reembed` with `EMBEDDING_PROVIDER=openai`.
+Don't mix embedding models in one database. To move from local Ollama to OpenAI, restore a data-only `pg_dump` into a migrated database, excluding the `drizzle` schema. Keep `api_tokens`: sign-in uses it to refuse a name someone else has used. In the destination, set `embedding` to null on `memories` and `proposals`, then run `db:reembed` with `EMBEDDING_PROVIDER=openai`.
 
 </details>
 
@@ -190,7 +190,38 @@ Tokens from `token:create` can reach every project but can't read other people's
 <details>
 <summary>Transfer ownership or process an old review queue</summary>
 
-To move memories from a token name to a GitHub login or handle a rename, run `pnpm --filter @impression/api owner:rename <old-name> <new-login>`. Sign-in fails if an active manual token uses the GitHub login. Rename or revoke that token first.
+To move memories from a token name to a GitHub login or handle a rename, run `pnpm --filter @impression/api owner:rename <old-name> <new-login>`.
+
+Have the person sign in under the new login before you run it. If you move memories to a login first, sign-in refuses that login until you give it to their account, as below.
+
+Memories belong to a name, so sign-in refuses a GitHub login that an API token or another GitHub account has already used on the server, even if that token is revoked or that account now has another login. It also refuses a login that has memories, sessions, webhooks or settings under it with no record of who held it, as after restoring a database without `api_tokens`. Someone who signed in under the login before keeps it, unless an active API token has it or another account has used it too.
+
+Names are matched ignoring case, but `owner:rename` needs the exact spelling. To list the spellings in use:
+
+```sql
+SELECT DISTINCT owner FROM (
+  SELECT owner FROM memories UNION SELECT owner FROM sessions UNION SELECT owner FROM webhooks
+  UNION SELECT owner FROM eval_turns UNION SELECT owner FROM memory_ratings UNION SELECT owner FROM user_settings
+  UNION SELECT owner FROM concepts UNION SELECT owner FROM dream_runs
+) o WHERE lower(owner) = lower('<login>');
+```
+
+**Free a name** for whoever signs in with it next. First move its data away with `owner:rename '<login>' '<login> (old)'`, once for each spelling. Then rename its old tokens and account, which also stops those tokens from reaching new data:
+
+```sql
+UPDATE api_tokens SET name = name || ' (old)' WHERE lower(name) = lower('<login>');
+UPDATE users SET login = login || ' (old)' WHERE lower(login) = lower('<login>');
+```
+
+**Give a name to an account**, with everything saved under it. Only do this if the data is that person's. `<github-id>` is the `id` at `https://api.github.com/users/<login>`. If a spelling differs from the login, move it to the login with `owner:rename` too.
+
+```sql
+INSERT INTO users (github_id, login) VALUES (<github-id>, '<login>')
+  ON CONFLICT (github_id) DO UPDATE SET login = excluded.login;
+UPDATE api_tokens SET name = name || ' (old)' WHERE lower(name) = lower('<login>')
+  AND user_id IS DISTINCT FROM (SELECT id FROM users WHERE github_id = <github-id>);
+UPDATE users SET login = login || ' (old)' WHERE lower(login) = lower('<login>') AND github_id <> <github-id>;
+```
 
 If your server used the old review queue, preview pending proposals with `pnpm --filter @impression/api db:accept-backlog --dry-run`. Omit `--dry-run` to accept proposals at or above their owner's confidence threshold and drop those below.
 
