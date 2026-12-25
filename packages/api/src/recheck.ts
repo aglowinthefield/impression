@@ -6,7 +6,13 @@ import { z } from "zod";
 import { findProject, memoryVisible } from "./access.js";
 import type { AuthEnv } from "./auth.js";
 import type { Db, Queryer } from "./db/client.js";
-import { anchors, memories, projects } from "./db/schema.js";
+import {
+  anchors,
+  type MemoryRow,
+  memories,
+  memoryColumns,
+  projects,
+} from "./db/schema.js";
 import { logEvent } from "./events.js";
 import {
   type AnchorDto,
@@ -21,8 +27,6 @@ import {
 import type { LlmProvider, Providers } from "./providers/index.js";
 import { markSuperseded } from "./reconcile.js";
 import { withUsageContext } from "./usage.js";
-
-type MemoryRow = typeof memories.$inferSelect;
 
 /** Total file text shown to the model. Keeps one recheck to a few cents at most. */
 export const MAX_EXCERPT_CHARS = 40_000;
@@ -193,7 +197,7 @@ export function recheckRoutes(db: Db, providers: Providers) {
     const p = await findProject(db, c.get("access"), key);
     if (!p) return c.json({ items: [] });
     const rows = await db
-      .select()
+      .select(memoryColumns)
       .from(memories)
       .where(
         and(
@@ -230,7 +234,7 @@ export function recheckRoutes(db: Db, providers: Providers) {
     if (!parsed.success) return c.json(bad(z.prettifyError(parsed.error)), 400);
     const principal = c.get("principal");
     const [found] = await db
-      .select({ m: memories, seen: version })
+      .select({ m: memoryColumns, seen: version })
       .from(memories)
       .where(
         and(
@@ -332,7 +336,7 @@ export function recheckRoutes(db: Db, providers: Providers) {
               sql`${version} = ${seen}`,
             ),
           )
-          .returning();
+          .returning(memoryColumns);
         if (!claimed) throw new Conflict();
 
         if (verdict.action !== "retire" && dropped.length > 0) {
@@ -364,7 +368,7 @@ export function recheckRoutes(db: Db, providers: Providers) {
             .update(memories)
             .set({ status: "retired", updatedAt: new Date() })
             .where(eq(memories.id, id))
-            .returning();
+            .returning(memoryColumns);
           await record(tx, id, "retired", principal, b.reason, {
             ...detail,
             why: verdict.why ?? null,
@@ -430,7 +434,7 @@ export function recheckRoutes(db: Db, providers: Providers) {
           content: verdict.content,
         });
         const rows = await tx
-          .select()
+          .select(memoryColumns)
           .from(memories)
           .where(inArray(memories.id, [id, newId]));
         const after = rows.find((x) => x.id === id) as MemoryRow;

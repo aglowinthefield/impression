@@ -5,7 +5,7 @@ import { canReach, findProject, memoryVisible } from "./access.js";
 import type { AuthEnv } from "./auth.js";
 import { type ChangesProject, changesField, changesSince } from "./changes.js";
 import type { Db } from "./db/client.js";
-import { memories, projects } from "./db/schema.js";
+import { memories, memoryColumns, projects } from "./db/schema.js";
 import { toDto, withAnchors } from "./memories.js";
 import type { Providers } from "./providers/index.js";
 import { logServes } from "./serves.js";
@@ -169,7 +169,7 @@ export function searchRoutes(db: Db, providers: Providers) {
       return c.json({ results: [], degraded, ...(await changes) });
 
     const rows = await db
-      .select({ m: memories, projectKey: projects.key })
+      .select({ m: memoryColumns, projectKey: projects.key })
       .from(memories)
       .leftJoin(projects, eq(memories.projectId, projects.id))
       .where(

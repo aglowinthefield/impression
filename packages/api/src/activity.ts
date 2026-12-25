@@ -4,7 +4,7 @@ import { z } from "zod";
 import { type Access, findProject, memoryVisible } from "./access.js";
 import type { AuthEnv } from "./auth.js";
 import type { Db, Tx } from "./db/client.js";
-import { anchors, memories, memoryEvents } from "./db/schema.js";
+import { anchors, memories, memoryColumns, memoryEvents } from "./db/schema.js";
 import { logEvent, PASS_BY } from "./events.js";
 import { embedMemory, TEAM_REFUSED, touchesTeam } from "./memories.js";
 import type { Providers } from "./providers/index.js";
@@ -484,7 +484,7 @@ export function activityRoutes(db: Db, providers: Providers) {
     try {
       const { undoId, embed } = await db.transaction(async (tx) => {
         const [e] = await tx
-          .select({ ev: memoryEvents, m: memories })
+          .select({ ev: memoryEvents, m: memoryColumns })
           .from(memoryEvents)
           .innerJoin(memories, eq(memories.id, memoryEvents.memoryId))
           .where(

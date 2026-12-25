@@ -49,7 +49,11 @@ export async function coreSet(
   // Each group gets its own row limit, so many practices can't push every other memory past it.
   const ranked = (group: SQL) =>
     db
-      .select()
+      .select({
+        id: memories.id,
+        content: memories.content,
+        tags: memories.tags,
+      })
       .from(memories)
       .where(and(...where, group))
       .orderBy(

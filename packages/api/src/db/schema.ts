@@ -1,4 +1,4 @@
-import { sql } from "drizzle-orm";
+import { getTableColumns, sql } from "drizzle-orm";
 import {
   type AnyPgColumn,
   bigint,
@@ -97,6 +97,21 @@ export const memories = pgTable(
     ),
   ],
 );
+
+const {
+  embedding: _embedding,
+  search: _search,
+  ...rest
+} = getTableColumns(memories);
+/**
+ * A memory's columns without its vectors, for reading rows back. An embedding is
+ * about 9 KB on the wire, and only SQL ever uses one.
+ */
+export const memoryColumns = rest;
+export type MemoryRow = Omit<
+  typeof memories.$inferSelect,
+  "embedding" | "search"
+>;
 
 /** Code locations a memory depends on, checked at retrieval to detect staleness. */
 export const anchors = pgTable(

@@ -27,7 +27,9 @@ import {
   anchors,
   conceptMemories,
   concepts,
+  type MemoryRow,
   memories,
+  memoryColumns,
   memoryServes,
   projects,
 } from "./db/schema.js";
@@ -49,8 +51,6 @@ import { isEmptyAfterScrub, type Redaction, scrub } from "./scrub.js";
 
 // Same value as PRACTICE_TAG in extract.ts, which imports this file.
 const PRACTICE_TAG = "practice";
-
-type MemoryRow = typeof memories.$inferSelect;
 
 /** Statuses a memory can still be merged into; the others are history. */
 const LIVE: MemoryRow["status"][] = ["active", "possibly_stale"];
@@ -524,7 +524,7 @@ export async function storeMemory(
           .values(b.anchors.map((a) => ({ ...a, memoryId: dup.id })));
       }
       const [r] = await tx
-        .select()
+        .select(memoryColumns)
         .from(memories)
         .where(eq(memories.id, dup.id));
       return r;
@@ -593,7 +593,7 @@ export async function storeMemory(
             }
           : {}),
       })
-      .returning();
+      .returning(memoryColumns);
     const row = m as MemoryRow;
     if (b.anchors.length > 0) {
       await tx
@@ -697,7 +697,7 @@ export function memoryRoutes(db: Db, providers: Providers) {
   /** Your own memories, plus team memories in projects you can see. */
   async function findVisible(id: string, a: Access, principal: string) {
     const [m] = await db
-      .select()
+      .select(memoryColumns)
       .from(memories)
       .where(and(eq(memories.id, id), await memoryVisible(db, a, principal)));
     return m ?? null;
@@ -729,7 +729,7 @@ export function memoryRoutes(db: Db, providers: Providers) {
   app.get("/review", async (c) => {
     const principal = c.get("principal");
     const rows = await db
-      .select({ m: memories, projectKey: projects.key })
+      .select({ m: memoryColumns, projectKey: projects.key })
       .from(memories)
       .leftJoin(projects, eq(memories.projectId, projects.id))
       .where(
@@ -790,7 +790,7 @@ export function memoryRoutes(db: Db, providers: Providers) {
     }
 
     const rows = await db
-      .select({ m: memories, projectKey: projects.key })
+      .select({ m: memoryColumns, projectKey: projects.key })
       .from(memories)
       .leftJoin(projects, eq(memories.projectId, projects.id))
       .where(and(...where))
@@ -921,7 +921,7 @@ export function memoryRoutes(db: Db, providers: Providers) {
               : {}),
           })
           .where(eq(memories.id, id))
-          .returning();
+          .returning(memoryColumns);
         // Deleted since it was read: roll back, so a project made above goes too.
         if (!m) throw new MemoryGone();
         if (contentChanged)
@@ -951,7 +951,7 @@ export function memoryRoutes(db: Db, providers: Providers) {
     if (contentChanged) {
       await embedMemory(db, providers, id, row.content);
       const [fresh] = await db
-        .select()
+        .select(memoryColumns)
         .from(memories)
         .where(eq(memories.id, id));
       row = fresh ?? row;
@@ -988,7 +988,7 @@ export function memoryRoutes(db: Db, providers: Providers) {
     const m = await db.transaction(async (tx) => {
       // Locked, so of two flags at once only the first sees an active memory and logs.
       const [existing] = await tx
-        .select()
+        .select(memoryColumns)
         .from(memories)
         .where(eq(memories.id, id))
         .for("update");
@@ -1001,7 +1001,7 @@ export function memoryRoutes(db: Db, providers: Providers) {
           updatedAt: new Date(),
         })
         .where(eq(memories.id, id))
-        .returning();
+        .returning(memoryColumns);
       if (m && m.status !== existing.status)
         await logEvent(
           tx,
@@ -1074,7 +1074,7 @@ export function memoryRoutes(db: Db, providers: Providers) {
         .update(memories)
         .set({ status: "retired", updatedAt: new Date() })
         .where(eq(memories.id, id))
-        .returning();
+        .returning(memoryColumns);
       if (existing.status !== "retired")
         await logEvent(
           tx,
