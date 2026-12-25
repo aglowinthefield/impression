@@ -26,6 +26,7 @@ import {
   statusReport,
 } from "./commands.js";
 import { loadConfig, saveConfig } from "./config.js";
+import { dejaVu } from "./deja-vu.js";
 import { pushEvalTurns } from "./eval-push.js";
 import { runCommand } from "./global-cli.js";
 import { HIDDEN, help } from "./help.js";
@@ -145,6 +146,18 @@ if (cmd === "hook") {
   const target = dashboardUrl(url, resolveProject(process.cwd()).key);
   console.log(target);
   openUrl(target);
+} else if (cmd === "dejavu") {
+  const args = process.argv.slice(3);
+  if (args.length > 1 || args[0]?.startsWith("-")) {
+    console.error(usageLine(cli, cmd));
+    process.exit(2);
+  }
+  try {
+    console.log(await dejaVu(process.cwd(), args[0]));
+  } catch (e) {
+    console.error((e as Error).message);
+    process.exit(1);
+  }
 } else if (cmd === "export" || cmd === "import") {
   if (!token) {
     console.error("Not signed in. Run: impression login --github");

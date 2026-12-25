@@ -66,6 +66,8 @@ export interface HookInput {
   conversation_id?: string;
   /** Copilot CLI. */
   sessionId?: string;
+  /** After a tool ran, in Claude Code: its arguments. */
+  tool_input?: { file_path?: unknown };
 }
 
 export function parseHookInput(text: string): HookInput {
@@ -110,7 +112,7 @@ export function hookSessionId(input: HookInput): string | undefined {
  */
 export function formatContext(
   agent: Agent,
-  event: "SessionStart" | "UserPromptSubmit",
+  event: "SessionStart" | "UserPromptSubmit" | "PostToolUse",
   context: string,
 ): string {
   switch (agent) {
@@ -182,6 +184,18 @@ export function formatPrompt(
     systemMessage: notice,
     ...(out ? JSON.parse(out) : {}),
   });
+}
+
+/** After an edit: a note for the agent, and one for the person in agents that show it. */
+export function formatAfterEdit(
+  agent: Agent,
+  context: string,
+  notice: string,
+): string {
+  const out = formatContext(agent, "PostToolUse", context);
+  return showsNotice(agent)
+    ? JSON.stringify({ systemMessage: notice, ...JSON.parse(out) })
+    : out;
 }
 
 /** The name sessions are stored under. */

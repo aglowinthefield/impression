@@ -11,6 +11,7 @@ import { dirname, join } from "node:path";
 import { type ApiClient, createClient } from "@impression/shared";
 import { acceptChanges } from "./changes.js";
 import { loadConfig } from "./config.js";
+import { AFTER_EDIT_MS, dejaVuAfterEdit } from "./deja-vu-voice.js";
 import {
   memoriesCount,
   NOT_SIGNED_IN,
@@ -24,6 +25,7 @@ import {
   agentArg,
   type HookInput,
   foreignHost,
+  formatAfterEdit,
   formatPrompt,
   formatSessionStart,
   hookCwd,
@@ -156,12 +158,30 @@ export async function promptHook(
 export async function runHook(
   sub: string | undefined,
   args: string[],
+  afterEditMs = AFTER_EDIT_MS,
 ): Promise<void> {
   const agent = agentArg(args);
   if (!agent || foreignHost(agent)) return;
   const mode = sessionMode();
   if (mode === "off" || (mode === "read" && sub === "session-end")) return;
   const config = loadConfig();
+  if (sub === "after-edit") {
+    // Reads local git only, so it works signed out and never asks the server.
+    if (!config.dejaVu) return;
+    // Counted from the start of this process, which the edit has waited for too.
+    const left = () => afterEditMs - performance.now();
+    const input = parseHookInput(await readStdin(Math.max(0, left())));
+    const voice = await dejaVuAfterEdit(
+      hookCwd(input),
+      input.tool_input?.file_path,
+      { session: hookSessionId(input), limitMs: left() },
+    );
+    if (voice)
+      await writeOut(
+        `${formatAfterEdit(agent, voice.context, voice.notice)}\n`,
+      );
+    return;
+  }
   if (!config.token) {
     // The plugin is installed but nobody signed in: say so once per session.
     if (sub === "session-start") {

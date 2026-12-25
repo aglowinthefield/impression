@@ -94,7 +94,13 @@ write(".claude-plugin/plugin.json", {
   hooks: "./hooks/claude.json",
   mcpServers: "./.mcp.json",
 });
-write("hooks/claude.json", hooks("claude", "${CLAUDE_PLUGIN_ROOT}", events));
+write(
+  "hooks/claude.json",
+  hooks("claude", "${CLAUDE_PLUGIN_ROOT}", [
+    ...events,
+    ["PostToolUse", "after-edit", 3, "Edit|MultiEdit|Write"],
+  ]),
+);
 write(".mcp.json", {
   mcpServers: {
     impression: {

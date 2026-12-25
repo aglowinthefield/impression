@@ -132,6 +132,34 @@ Each request identifies the client and machine. **Settings** shows where each to
 
 </details>
 
+## Earlier commits an edit undoes
+
+Somebody raised a timeout because slow uploads failed. A year later an agent sets it back. In Claude Code and pi, Impression notices, shows you a line, and tells the agent what the earlier commit said:
+
+> Impression remembers upload.js:2: Ben had changed it the other way on 10 January 2025, "Give uploads a minute. Large exports from slow connections died at 10 s."
+
+It never blocks or changes an edit, and going back is often right. Each commit is mentioned once per session, and only if its message gives a reason.
+
+Check your uncommitted changes, or a commit, from the terminal:
+
+```sh
+impression dejavu
+impression dejavu HEAD~1
+```
+
+This reads your local git history. It sends nothing to the server and works without signing in.
+
+<details>
+<summary>What it looks at, how long it takes, and how to turn it off</summary>
+
+It speaks when a change puts back text that was replaced or removed, takes out lines that were added as a fix, or turns a number back the way it came. It skips releases, formatting, generated files, files over 1 MB, Markdown, and commits less than a day old.
+
+An edit waits at most one second. If a file's history takes longer, Impression leaves that file alone for the rest of the session. It doesn't see edits an agent makes through shell commands; `impression dejavu` does.
+
+To turn it off, set `IMPRESSION_DEJA_VU=0` or `"dejaVu": false` in your config. The command keeps working.
+
+</details>
+
 ## Learn from past sessions
 
 Backfill learns from past pi, Claude Code, and Codex sessions in this repo, including subdirectories and worktrees. Preview the cost and remaining budget with `--dry-run`:

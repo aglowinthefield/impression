@@ -431,6 +431,32 @@ export default function (pi: ExtensionAPI, deps: Deps = { loadCli }) {
     };
   });
 
+  // After an edit, the earlier commit it goes back on is added to the tool's result, so
+  // the agent reads it with the change still in mind. Reads local git only, within a
+  // time limit, so it works signed out too. Older bundles don't have it.
+  pi.on("tool_result", async (event, ctx) => {
+    try {
+      if (event.isError || !["edit", "write"].includes(event.toolName)) return;
+      if (!loaded?.dejaVuAfterEdit || loaded.loadConfig().dejaVu === false)
+        return;
+      const voice = await loaded.dejaVuAfterEdit(ctx.cwd, event.input?.path, {
+        session: sessionId(ctx),
+      });
+      if (!voice) return;
+      notifyAll(ctx, [{ text: voice.notice }]);
+      return {
+        content: [
+          ...event.content,
+          { type: "text" as const, text: voice.context },
+        ],
+        // pi drops this when only `content` comes back.
+        ...(event.structuredContent === undefined
+          ? {}
+          : { structuredContent: event.structuredContent }),
+      };
+    } catch {}
+  });
+
   // Mid-conversation: after each settled run, send what's new once enough has built up.
   // omp has no `agent_settled`, so `agent_end` covers it there. In pi both fire, and
   // the second finds nothing new to send.
