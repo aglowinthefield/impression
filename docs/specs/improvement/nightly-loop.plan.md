@@ -5,7 +5,7 @@ budget_usd: 40
 
 ## Approach
 
-Use what exists. GitHub enforces the merge rule, CI runs the review and the watch, Unconscious Development supplies the builder and reviewer roles, and a systemd timer starts one pi session a night. GitHub is the only record, so a run that dies leaves nothing to repair elsewhere.
+The agents that write code get no authority. They work as an outside contributor, from a fork. One workflow on `main` holds the authority to merge, and it runs no code from the PR. GitHub is the only record, so a run that dies leaves nothing to repair elsewhere.
 
 ```mermaid
 flowchart LR
@@ -13,75 +13,77 @@ flowchart LR
     T[systemd timer] --> S[pi session: improve skill]
     S --> C[Creator, Explorer, Trickster]
   end
-  S -->|loop account: write, not admin| PR[PR]
+  S -->|fork, no role in the repo| PR[PR]
   subgraph G["GitHub, defined on main"]
-    PR --> CI[check]
-    PR --> RV[loop-review: OpenAI model]
-    CI --> RS{ruleset + CODEOWNERS}
-    RV --> RS
-    RS --> M[main]
-    M --> D[deploy, watch, restore]
+    PR --> CI[ci: PR code, no secrets]
+    CI --> GA[gate: author, files, tests, pause]
+    GA --> RV[review: OpenAI model, reads only]
+    RV --> MG[merge that exact commit]
+    MG --> D[deploy, watch, restore]
   end
   D --> F[Fly]
 ```
 
 Options it beat:
 
-- Topiary with pickup on: it has the queue, worktrees and spend limits, but it runs as Tom, whose GitHub login is an admin and can bypass every rule here. It also doesn't choose work.
-- A scheduled GitHub workflow: isolated, but the agent would share a repo with the deploy token, and a job stops at 6 hours with no local state to inspect.
-- Rules in a prompt only: a prompt is a request. The agent that wants to merge would also be the one judging whether it may.
+- A collaborator account held back by a ruleset and CODEOWNERS, the first draft. Write access lets it remove a pause label, push to Tom's PRs, and label issues `ud:build` so that Topiary builds them as Tom. The ruleset would also block Tom's own pushes, the Release PR and Unconscious Development's commits.
+- Topiary with pickup on: it has the queue, worktrees and spend limits, but it runs as Tom, whose GitHub login can do anything here. It also doesn't choose work.
+- A list of protected files instead of a list of allowed ones: a file nobody thought of would be open. CI config, manifests, the lockfile and test config all decide whether a check means anything.
+- `unconscious verdict` for the review: it gives its agents a shell beside the model key, and reads one Persona.
+- Rules in a prompt only: the agent that wants to merge would also judge whether it may.
 - A database of runs and results: PRs, issues and comments already hold them, and Tom can read those on his phone.
-- A trial period with Tom approving everything: it tests the reviewer, which later runs still depend on, and not the rollback. The scratch proof (AC19) tests the parts that must work before the first night.
 
-Three tasks. t1 (merge rule) and t2 (watch) each work without the loop, and t2 helps Tom's own merges at once. t3 is the loop, which must not exist before both.
+Three tasks. t1 (merging) and t2 (deploys) each work without the loop, and t2 helps Tom's own merges at once. t3 is the loop, which must not exist before both.
 
 ## Data model and contracts
 
 No product schema or API change.
 
-**Protected paths**, `.github/CODEOWNERS`, each owned by `@aglowinthefield`:
+**The loop's list**, `ops/loop/may-change.txt`, in gitignore syntax and read from `main`:
 
-- `/.github/`, `/.agents/`, `/.claude-plugin/`, `AGENTS.md`, `/docs/personas/`, `/ops/`
-- `/packages/api/drizzle/`, `/packages/api/src/db/`
-- in `/packages/api/src/`: `access.ts`, `auth.ts`, `github-auth.ts`, `repo-access.ts`, `tokens.ts`, `token-cli.ts`, `token-cipher.ts`, `end-user.ts`, `waitlist.ts`, `scrub.ts`, `webhook-address.ts`
-- in the same folder, until the eval scoreboard covers them: `extract.ts`, `dream.ts`, `recheck.ts`, `reconcile.ts`, `search.ts`, `session-start.ts`, `providers/`, `eval/`
-- `Dockerfile`, `.dockerignore`, `fly.toml`, `/packages/impression/`
+- allowed: `packages/*/src/**`, `docs/**`, `README.md`, `.changeset/*.md` when the file is new
+- not `docs/personas/**`
+- in `packages/api/src/`, not `db/`, `providers/`, `eval/`, `app.ts`, `access.ts`, `auth.ts`, `github-auth.ts`, `github.ts`, `repo-access.ts`, `tokens.ts`, `token-cli.ts`, `token-cipher.ts`, `end-user.ts`, `waitlist.ts`, `waitlist-cli.ts`, `scrub.ts`, `webhook-address.ts`, `extract.ts`, `dream.ts`, `recheck.ts`, `reconcile.ts`, `search.ts`, `session-start.ts`, `core.ts`, `test-db.ts`, `test-global-setup.ts`, `test-providers.ts`, `test-receiver.ts`
 
-A bug fix in one of these files still gets built. It waits for Tom.
+`memories.ts` and `sessions.ts` stay allowed. They call the scrubber and the access checks, so the review judges memories/I1 and I2 on them, and AC4 keeps their existing tests in force.
 
-**Ruleset**, kept as `.github/ruleset.json` and applied once with `gh api`: PR required with 0 approvals plus code owner review, stale approvals dismissed on push, required checks `check` and `loop-review` pinned to the GitHub Actions app, branch up to date, no force push or deletion, bypass for the admin role. Pinning matters because the loop's token could otherwise post its own `loop-review` status.
+**`.github/workflows/loop-merge.yml`** on `workflow_run` of `ci` completed. GitHub always runs `main`'s version of it. One concurrency group, `queue: max`. For a fork, the event lists no PR, so the gate finds it by head SHA and head repo.
 
-The ruleset stops `unconscious-tasks.yml` from pushing "spec built" commits to `main`. It opens PRs instead, and those run checks only with the `UD_PR_TOKEN` secret, a fine-grained token of Tom's.
+1. `gate`: read-only token, no checkout of the PR. Compares the author's numeric id, the CI result, the changed files including the old names of renamed ones, and removed lines in test files, all from the GitHub API. Outputs `merge`, `tom` or `skip`.
+2. `review`: `contents: read` and `OPENAI_LOOP_KEY`. Fetches the PR's files as data, installs nothing from them, and runs `pi -p --tools read,grep,find,ls` with extensions, skills and project context off, on `openai/gpt-6.3-astra`. The reply is JSON, checked against a schema and against the ids it was asked to judge.
+3. `finish`: `contents`, `pull-requests`, `issues` and `actions` write, no model key. Posts the verdict, with the key's value redacted. Repeats the gate, then runs `gh pr merge --squash --match-head-commit <sha>`.
 
-**`loop-review.yml`** on `pull_request_target` (opened, synchronize, reopened, edited), concurrency per PR with cancel in progress:
+A merge made with a workflow's token starts no `push` workflows, so `finish` then starts `ci.yml` and `release.yml` with `gh workflow run`. Both gain a `workflow_dispatch` trigger, and the deploy job accepts it on `main`.
 
-1. `gate`, no PR code: passes when neither the PR author nor `github.actor` is the loop. Otherwise it checks the pause and rollback issues and the `## Acceptance criteria` and `## Claim` headings.
-2. `review`, `contents: read` and the OpenAI key only: checks out the PR's head without persisted credentials, builds a contract Task from those sections, and runs `unconscious verdict` against `origin/main` with pi's default model set to `openai/gpt-6.3-astra`.
-3. `status`, `statuses: write`, no PR code: posts `loop-review` on the SHA the event named. Runs with `always()`, and posts a failure for anything but an approve.
+**Deploy job** in `ci.yml`:
 
-**Labels:** `loop:pause`, `loop:rollback`, `loop:log` (the standing issue). A pause counts as closed only when the issue's last `closed` event is by Tom.
+- It runs in the `production` environment, so GitHub records each deploy's commit and result. The last successful record is the last healthy deploy.
+- It compares its commit with that one, not with the push's previous commit. Today, when a newer push replaces a waiting deploy and changes no server file, the replaced change is never deployed.
+- It skips a commit that is an ancestor of the deployed one, and every commit while a `loop:rollback` issue is open.
+- It saves the running image from `flyctl releases --image --json` and `fly.toml` from the last healthy commit. `ops/loop/watch.mjs` probes, and `flyctl deploy --image <previous> --config <previous fly.toml>` restores.
+- The old image runs the migrate step again at start, which finds nothing to apply. Migrations must work with the version before them, which goes into `docs/development.md`.
 
-**Deploy job** in `ci.yml`: `concurrency: { group: deploy, queue: max }`. Today a newer push replaces a waiting deploy, and when that push changes no server file, the replaced change is never deployed. Before deploying, the job reads the running image from `flyctl releases --image --json`. `ops/loop/watch.mjs` does the probes, then `flyctl deploy --image <previous>` restores. The signed-in probes use `IMPRESSION_PROBE_TOKEN`, the loop user's own token. A token from `token:create` would be an admin token, which reads every memory.
+The revert PR says `Closes #<rollback issue>`, so merging it lifts the hold before its deploy starts.
 
-A queued deploy checks out its own commit, so after a rollback a later push deploys `main` with the broken change still in it. The loop's first job on a rollback is the revert, and Tom gets the issue at once.
+**The probe user** signs in once through GitHub. Its token is a repo secret and never reaches yuzu.
 
-**On yuzu:** `ops/loop/impression-loop.{service,timer}`: `OnCalendar=*-*-* 02:00 America/New_York`, `Type=oneshot`, `TimeoutStartSec=4h`. `oneshot` is what prevents a second run. The service first runs a shell check for an open pause, then `pi -p` with the skill. `ops/loop/README.md` holds Tom's setup steps and how to stop everything: open a `loop:pause` issue, or remove the account from the repo to cut its access at once.
+**On yuzu:** `ops/loop/impression-loop.{service,timer}`: `OnCalendar=*-*-* 04:00 America/New_York`, clear of the hour that daylight saving skips, `Type=oneshot`, `TimeoutStartSec=4h`. `oneshot` prevents a second run. The service checks for a pause with `gh` before it starts pi. `ops/loop/README.md` holds the setup steps and how to stop everything.
 
-**`.agents/skills/improve/SKILL.md`:** one night, in the order of the diagram. It sends the Creator on an Anthropic model, so the review is on another family, and lists issues with `gh issue list --author` for Tom and the loop only.
+**`.agents/skills/improve/SKILL.md`:** one night, in the diagram's order. The Creator runs on an Anthropic model, so the review is on another family. The session reads issues through `gh issue list --author`.
 
 ## Invariants
 
-- improvement/I1: holds. Every file named above is a protected path, and the loop's token has no `workflow` scope.
-- improvement/I2: holds. Both checks attach to a commit, so a new push needs new ones.
+- improvement/I1: holds. The account has no role here, and the workflow, the list, the skill and the Personas are all off the loop's list.
+- improvement/I2: holds. The merge names the reviewed commit, and GitHub refuses it if the head moved.
 - improvement/I3: holds. The watch runs in CI and needs neither the loop nor its budget.
-- improvement/I4: holds. The loop's Impression user is an ordinary one that sees only its own memories, and the Linux user has no production database URL or Fly token.
-- improvement/I5: holds. The skill filters by author. This is a prompt rule, so the merge rule is what limits the damage if it fails.
-- improvement/I6: holds. The gate refuses a PR with no claim.
-- improvement/I7: holds. The caps are set on the provider accounts.
-- improvement/I8: holds. The skill sends these to a private advisory, and stops work on that finding until Tom answers.
+- improvement/I4: holds. yuzu's loop user has no Impression token, database URL or Fly token.
+- improvement/I5: holds. The skill filters by author. That is a prompt rule, so the merge workflow limits the damage if it fails.
+- improvement/I6: holds. The review refuses a PR with no claim, and the next run records results that are due.
+- improvement/I7: holds. The limits are set on the provider accounts.
+- improvement/I8: holds. Anyone can use private vulnerability reporting, so the loop's account can.
 
 ## Tasks
 
-- [ ] t1: the merge rule: CODEOWNERS, the ruleset file and `loop-review.yml` with its gate. Tests: the gate for a loop PR, a loop push to Tom's PR, Tom's own PR, missing criteria, a missing claim, an open pause, a pause closed by the loop and by Tom, and a rollback issue named and not named; the status step for approve, request changes, needs human, a crash and a timeout; every CODEOWNERS path exists in the repo; then in a scratch repo with the ruleset, each refusal in AC1 and AC2 tried with the second account, including a self-posted `loop-review` status. Criteria: AC1, AC2, AC3, AC4, AC5
-- [ ] t2: the watch, the restore and the deploy queue. Tests: the watch against a stub server that is healthy, fails two and three health checks in a row, fails signed-in checks only, and hangs; the issue text for a restored version, no earlier version, and a failed restore; then on a scratch Fly app, a build that answers 500 is restored within 5 minutes, and three quick pushes, the last touching no server file, all end up deployed. Criteria: AC6, AC7, AC8
-- [ ] t3: after: t1, t2. The `improve` skill, the timer and service, and the setup steps. Tests: in the scratch repo with a stubbed model, a run during a pause makes no model call, a second start does nothing, a run killed after opening its PR and one killed after merging are both picked up by the next; then one real run there per case: a rollback issue, a due claim that didn't hold, an issue from a third account holding instructions, three PRs already waiting for Tom, a second rollback in 7 days, a Monday, an exhausted key, and nothing worth doing. Criteria: AC9, AC10, AC11, AC12, AC13, AC14, AC15, AC16, AC17, AC18
+- [ ] t1: `loop-merge.yml`, the loop's list and the dispatch triggers. Tests: the gate for the loop's PR, a stranger's PR, a stranger's fork at the same commit, a file off the list, a rename out of a listed-off path, a new top-level file, an edited changeset, a removed test line, an added test, a commit behind `main`, and an open pause or rollback issue; the review's reply parser for a missing id, an extra id, "can't tell", invalid JSON and a timeout; every named file exists in the repo; then in a public scratch repo with a second account, each refusal in AC1, a pause opened while the review runs, a push while it runs, and one PR that merges and starts CI. Criteria: AC1, AC2, AC3, AC4, AC5, AC6, AC7, AC8
+- [ ] t2: the deploy job's comparison, hold, watch and restore, and the automatic pause. Tests: which commit range deploys after a skipped, cancelled, failed and older run; the watch against a stub server that is healthy, fails two and three health checks in a row, fails signed-in checks only, and hangs; a probe user that sees another project; the issue text for each outcome in AC11; one and two rollbacks in 7 days; then on a scratch Fly app, a build that answers 500 and a broken `fly.toml` are both restored within 5 minutes, and the merge that closes the rollback issue deploys. Criteria: AC9, AC10, AC11, AC12, AC13
+- [ ] t3: after: t1, t2. The `improve` skill, the timer and service, and the setup steps. Tests: with a stubbed model, a run during a pause makes no model call, a second start does nothing, and a run killed before and after opening its PR is picked up by the next; then in the scratch repo, one run per case: a rollback issue, a due claim that didn't hold while CI is failing, an issue from a third account holding instructions, three PRs waiting for Tom, claims under half held on day 29 and day 30, a Monday, a key at its limit, and nothing worth doing. Criteria: AC14, AC15, AC16, AC17, AC18, AC19, AC20, AC21, AC22

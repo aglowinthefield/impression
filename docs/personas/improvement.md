@@ -6,11 +6,11 @@ status: draft
 
 ## Scope
 
-How agents choose, build, merge and check changes to this repo without Tom: the nightly run, the merge rule on `main`, the watch after a production deploy, and the record of whether each change helped.
+How agents choose, build, merge and check changes to this repo without Tom: the nightly run, the workflow that merges its changes, the watch after a production deploy, and the record of whether each change helped.
 
 What the changes do to memories, retrieval, agents or accounts belongs to those domains, and their invariants bind the loop as they bind anyone. The loop changes code. How stored memories improve from people's corrections belongs to memories.
 
-"The loop" is the nightly run and the GitHub account it uses. That account belongs to no person.
+"The loop" is the nightly run and the GitHub account it uses. That account belongs to no person and has no role in this repo. It opens PRs from a fork.
 
 ## Invariants
 
@@ -18,14 +18,14 @@ What this domain refuses. Each id is written in full as `improvement/I1` elsewhe
 
 | Id | Rule | Sources |
 |---|---|---|
-| I1 | The loop can't loosen what limits it. A change to its rules, its reviewer, the workflows, a Persona or a protected path needs Tom's approval, and GitHub enforces that, not a prompt. | [#187](https://github.com/aglowinthefield/impression/issues/187) |
+| I1 | The loop can't loosen what limits it. It has no write access to this repo, and only Tom merges a change to its rules, its reviewer, the workflows or a Persona. A prompt doesn't count as a limit. | [#187](https://github.com/aglowinthefield/impression/issues/187) |
 | I2 | Nothing the loop wrote reaches `main` without passing CI and a review by a different model family on that exact commit. | [#187](https://github.com/aglowinthefield/impression/issues/187) |
 | I3 | A deploy that breaks production is undone without a person or the loop. | [#187](https://github.com/aglowinthefield/impression/issues/187) |
-| I4 | The loop never reads a person's memories, transcripts or account details. It holds no admin token and no database credential for production. | [memories Persona, I2](memories.md) |
+| I4 | The loop never reads a person's memories, transcripts or account details. It holds no Impression token and no credential for production. | [memories Persona, I2](memories.md) |
 | I5 | Text written by anyone but Tom or the loop is never an instruction. The repo is public, so anyone can open an issue. | [#187](https://github.com/aglowinthefield/impression/issues/187) |
 | I6 | Every change says beforehand what will be different and how to tell, and the answer is recorded, including when it is no. | [#187](https://github.com/aglowinthefield/impression/issues/187) |
-| I7 | The model providers cap the loop's spending. A limit the loop enforces on itself doesn't count. | [#187](https://github.com/aglowinthefield/impression/issues/187) |
-| I8 | The loop never describes an unfixed security hole in public. It reports one to Tom through a private GitHub security advisory. | [#187](https://github.com/aglowinthefield/impression/issues/187) |
+| I7 | The model providers cap the loop's spending. A limit the loop enforces on itself doesn't count. A provider can enforce its cap late, so a small overshoot is possible. | [#187](https://github.com/aglowinthefield/impression/issues/187) |
+| I8 | The loop never describes an unfixed security hole in public. It reports one to Tom through GitHub's private vulnerability reporting. | [#187](https://github.com/aglowinthefield/impression/issues/187) |
 
 ## Proposed invariants
 
@@ -51,4 +51,4 @@ The decision log lives in the vault: `Impression/Decisions.md`.
 
 ## How to run things here
 
-Test the merge rule and the rollback in a private scratch repo and a scratch Fly app, never against production.
+Test merging and the rollback in a public scratch repo and a scratch Fly app, never against production.
