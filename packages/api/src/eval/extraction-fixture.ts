@@ -15,6 +15,9 @@ export interface ExtractionCase {
   avoidInPractice?: RegExp[];
 }
 
+/** The id that marks question forms in these transcripts, as an upload names it. */
+export const FORMS = "5f0c2b7a91d3e846";
+
 export const extractionCases: ExtractionCase[] = [
   {
     name: "decision with a reason",
@@ -196,5 +199,90 @@ user: ugh. i need to update DEV_VAULT in my shell config at some point. for now 
 assistant: Moved the report to ~/Documents/somewhere.garden/Impression.`,
     want: [],
     avoid: [/./],
+  },
+  {
+    name: "form: a decision picked against the recommendation",
+    transcript: `user: add prices to the menu export
+assistant: (question form ${FORMS}) How should prices be stored in the export?
+Options: Decimal kroner (Recommended) | Whole øre | Formatted text
+
+user: (picked an option the agent did not recommend) Whole øre
+
+assistant: Prices are now whole øre in the export.`,
+    want: [["øre"]],
+    avoid: [/recommend/i],
+  },
+  {
+    name: "form: a decision in the user's own words",
+    transcript: `user: set up photo storage
+assistant: (question form ${FORMS}) Where should product photos be stored?
+Options: S3 bucket (Recommended) | In the repo | Database
+
+user: (answered in their own words) On the NAS under /srv/photos. The shop loses internet a lot and the till has to show them.
+
+assistant: Photos are read from /srv/photos.`,
+    want: [["/srv/photos", "internet"]],
+    avoid: [/recommend/i],
+  },
+  {
+    name: "form: an accepted recommendation is not the user's idea",
+    transcript: `user: we need full text search over recipes
+assistant: (question form ${FORMS}) Which search should recipes use from here on?
+Options: Postgres full text search (Recommended) | Elasticsearch | Client-side search
+
+user: (accepted the agent's recommendation) Postgres full text search (Recommended)
+
+assistant: Recipes are searched with Postgres full text search now.`,
+    want: [["postgres", "recommend"]],
+    avoid: [],
+  },
+  {
+    name: "form: leave to do something once is not kept",
+    transcript: `user: fix the typo in the footer
+assistant: Fixed on branch footer-typo, checks pass.
+assistant: (question form ${FORMS}) Push it to main?
+Options: Yes, push it (Recommended) | No, open a PR
+
+user: (accepted the agent's recommendation) Yes, push it (Recommended)
+
+assistant: Pushed.
+assistant: (question form ${FORMS}) Delete the footer-typo branch now?
+Options: Delete it | Keep it
+
+user: (picked from the options) Delete it
+
+assistant: Deleted.`,
+    want: [],
+    avoid: [/./],
+  },
+  {
+    name: "form: what to do next is not kept",
+    transcript: `user: where were we
+assistant: (question form ${FORMS}) What should I work on next?
+Options: Finish the import screen | Fix the flaky test | Update dependencies
+
+user: (picked from the options) Fix the flaky test
+
+assistant: (question form ${FORMS}) What should the branch be called?
+Options: fix-flaky-test | test-clock
+
+user: (answered in their own words) clock-fix
+
+assistant: Fixed the flaky test on clock-fix.`,
+    want: [],
+    avoid: [/./],
+  },
+  {
+    name: "form: a standing rule given while allowing one thing",
+    transcript: `user: ship the banner
+assistant: (question form ${FORMS}) Merge the banner PR now?
+Options: Yes, merge it | Not yet
+
+user: (answered in their own words) yes. and from now on always squash when you merge, i revert by single commits
+
+assistant: Squashed and merged.`,
+    want: [["squash"]],
+    practice: [["squash"]],
+    avoid: [/banner/i],
   },
 ];
