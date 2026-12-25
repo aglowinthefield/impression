@@ -1,9 +1,14 @@
-import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { type ApiClient, gitPath, resolveProject } from "@impression/shared";
+import {
+  type ApiClient,
+  checkoutPath,
+  gitLine,
+  readPlainFile,
+  resolveProject,
+} from "@impression/shared";
 import { projectCandidates } from "./candidates.js";
 import { type FormTurn, formReader } from "./form-answers.js";
 
@@ -187,34 +192,26 @@ export function readInstructions(
   cwd: string,
   home: string = homedir(),
 ): string | undefined {
-  const files = [
-    join(cwd, "AGENTS.md"),
-    join(cwd, "CLAUDE.md"),
-    join(home, ".pi", "agent", "AGENTS.md"),
-    join(home, ".claude", "CLAUDE.md"),
-  ];
   const parts: string[] = [];
-  for (const f of files) {
-    try {
-      const text = readFileSync(f, "utf8").trim();
-      if (text) parts.push(`# ${f}\n${text.slice(0, MAX_INSTRUCTION_CHARS)}`);
-    } catch {}
+  // Global files are the person's own and may link to their dotfiles. The
+  // checkout can't choose a target. Bound bytes too, even for sparse files.
+  for (const [file, root] of [
+    [join(cwd, "AGENTS.md"), cwd],
+    [join(cwd, "CLAUDE.md"), cwd],
+    [join(home, ".pi", "agent", "AGENTS.md"), undefined],
+    [join(home, ".claude", "CLAUDE.md"), undefined],
+  ] as const) {
+    const text = readPlainFile(file, 4 * MAX_INSTRUCTION_CHARS, root, true)
+      ?.toString("utf8")
+      .trim();
+    if (text) parts.push(`# ${file}\n${text.slice(0, MAX_INSTRUCTION_CHARS)}`);
   }
   return parts.length ? parts.join("\n\n") : undefined;
 }
 
 function headSha(cwd: string): string | undefined {
-  try {
-    const sha = execFileSync(gitPath(), ["rev-parse", "HEAD"], {
-      cwd,
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "ignore"],
-      windowsHide: true,
-    }).trim();
-    return /^[0-9a-f]{7,40}$/i.test(sha) ? sha : undefined;
-  } catch {
-    return undefined;
-  }
+  const sha = gitLine(cwd, "rev-parse", "HEAD");
+  return sha && /^[0-9a-f]{7,40}$/i.test(sha) ? sha : undefined;
 }
 
 /** Candidates are a bonus: if working them out fails, the session still uploads. */
@@ -318,7 +315,9 @@ export async function sendSession(
 ): Promise<string | null> {
   try {
     if (!input.transcript_path) return null;
-    const raw = readFileSync(input.transcript_path, "utf8");
+    const source = checkoutPath(input.transcript_path);
+    if (!source) return null;
+    const raw = readFileSync(source, "utf8");
     const result = await uploadSession(
       client,
       {

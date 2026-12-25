@@ -1,5 +1,12 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  writeFileSync,
+  symlinkSync,
+  rmSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
@@ -202,6 +209,18 @@ function drift() {
 }
 
 describe("projectCandidates", () => {
+  test("a repo link can't put another repo in a session upload", ({
+    onTestFinished,
+  }) => {
+    const { root, home, other } = drift();
+    onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+    symlinkSync(other, join(home, "link"));
+    const read = piCall("read", { path: "link/src/a.ts" });
+    expect(
+      projectCandidates([read], home, "github.com/acme/impression"),
+    ).toEqual([]);
+  });
+
   test("a pi session that starts in one repo and edits another", () => {
     const { home, other, raw } = drift();
     const sha = execFileSync("git", ["rev-parse", "HEAD"], {

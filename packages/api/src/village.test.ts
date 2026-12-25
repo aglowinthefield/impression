@@ -383,6 +383,7 @@ test("sessions in a repo you can't reach any more leave nothing behind, whatever
     memoryId,
     projectId: project,
     principal: "dora",
+    userId: u?.id,
     source: "core" as const,
     sessionKey,
     agent: sessionKey,
@@ -567,4 +568,37 @@ test("a memory that objects says so on the map, and why behind its door", async 
 
 test("needs a token", async () => {
   expect((await app.request("/api/village")).status).toBe(401);
+});
+
+test("a login's new holder sees only their own visits to team memories", async () => {
+  const accounts = await t.db
+    .insert(users)
+    .values([
+      { githubId: 81, login: "former" },
+      { githubId: 82, login: "successor" },
+    ])
+    .returning();
+  const current = accounts[1]?.id as string;
+  await t.db.insert(memoryServes).values(
+    [accounts[0]?.id, null, current].map((userId, i) => ({
+      memoryId: ids["third wording"] as string,
+      projectId,
+      source: "core" as const,
+      principal: "successor",
+      userId,
+      sessionKey: ["previous", "manual", "mine"][i],
+    })),
+  );
+  const reader = new Hono<AuthEnv>();
+  reader.use(async (c, next) => {
+    c.set("principal", "successor");
+    c.set(
+      "access",
+      new Access(false, current, new Set(["github.com/acme/quay"])),
+    );
+    await next();
+  });
+  reader.route("/", villageRoutes(t.db));
+  const v = (await (await reader.request("/")).json()) as VillageMap;
+  expect(v.visits.map((x) => x.key)).toEqual(["mine"]);
 });

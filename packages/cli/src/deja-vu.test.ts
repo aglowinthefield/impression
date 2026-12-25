@@ -12,13 +12,14 @@ import {
   readFileSync,
   readdirSync,
   rmSync,
+  symlinkSync,
   utimesSync,
   writeFileSync,
 } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
-import { gitPath } from "@impression/shared";
+import { type ApiClient, gitPath, verifyAnchors } from "@impression/shared";
 import {
   afterEach,
   beforeAll,
@@ -29,6 +30,9 @@ import {
   vi,
 } from "vitest";
 import { commitWhy, dejaVu, givesReason, walkBacks } from "./deja-vu.js";
+import { sessionStart, promptSearch } from "./hook.js";
+import { sendSession } from "./session-end.js";
+import { recheckProject } from "./recheck.js";
 import { dejaVuAfterEdit } from "./deja-vu-voice.js";
 
 // Each test starts dozens of real processes, which CI runs beside every other suite.
@@ -113,6 +117,19 @@ class Repo {
     this.write();
     return found;
   }
+}
+
+function signHead(r: Repo) {
+  // Signed by nobody, which is enough for git to have something to say about it.
+  const signed = r
+    .git("cat-file", "commit", "HEAD")
+    .replace(
+      "\n\n",
+      "\ngpgsig -----BEGIN PGP SIGNATURE-----\n \n x\n -----END PGP SIGNATURE-----\n\n",
+    );
+  writeFileSync(join(r.root, ".git", "signed"), signed);
+  const sha = r.git("hash-object", "-t", "commit", "-w", ".git/signed");
+  r.git("update-ref", "HEAD", sha.trim());
 }
 
 /** The repo most tests read: a timeout raised for a reason, a fix, a feature. */
@@ -300,16 +317,7 @@ describe("what a change goes back on", () => {
   test("a commit reads the same when git is set to show signatures", async () => {
     const r = uploads();
     r.change("Tidy up", ...TIMEOUT);
-    // Signed by nobody, which is enough for git to have something to say about it.
-    const signed = r
-      .git("cat-file", "commit", "HEAD")
-      .replace(
-        "\n\n",
-        "\ngpgsig -----BEGIN PGP SIGNATURE-----\n \n x\n -----END PGP SIGNATURE-----\n\n",
-      );
-    writeFileSync(join(r.root, ".git", "signed"), signed);
-    const sha = r.git("hash-object", "-t", "commit", "-w", ".git/signed");
-    r.git("update-ref", "HEAD", sha.trim());
+    signHead(r);
     r.git("config", "log.showSignature", "true");
     r.git("config", "gpg.program", script("echo Good signature >&2"));
     expect((await walkBacks(r.root, { rev: "HEAD" })).found).toHaveLength(1);
@@ -572,16 +580,23 @@ describe("after an agent's edit", () => {
     expect(performance.now() - start).toBeLessThan(1000);
   });
 
-  test("AC11: nothing a repo sets up is run", async () => {
+  test("AC11: automatic hooks and pi run nothing a repo sets up", async () => {
     const r = uploads();
+    const { root } = r;
+    r.git("remote", "add", "origin", "git@github.com:acme/uploads.git");
+    const commitSha = r.git("rev-parse", "HEAD").trim();
+    writeFileSync(join(root, "other.js"), "const current = 1;\n");
+    r.commit("Add a setting");
+    signHead(r);
+    const head = r.git("rev-parse", "HEAD").trim();
     const ran = join(config, "ran");
-    const evil = script(`echo "$0 $*" >> ${ran}; cat 2>/dev/null`);
+    const evil = script(`echo "$0 $*" >> "${ran}"`);
     for (const key of [
-      "filter.evil.clean",
-      "filter.evil.smudge",
-      "filter.evil.process",
-      "diff.evil.command",
-      "diff.evil.textconv",
+      "filter.x.clean",
+      "filter.x.smudge",
+      "filter.x.process",
+      "diff.x.command",
+      "diff.x.textconv",
       "diff.external",
       "core.fsmonitor",
       "core.pager",
@@ -589,13 +604,90 @@ describe("after an agent's edit", () => {
     ])
       r.git("config", key, evil);
     r.git("config", "log.showSignature", "true");
+    r.git("config", "core.hooksPath", config);
+    for (const hook of [
+      "post-index-change",
+      "reference-transaction",
+      "pre-auto-gc",
+    ])
+      writeFileSync(join(config, hook), readFileSync(evil), { mode: 0o755 });
     writeFileSync(
-      join(r.root, ".git", "info", "attributes"),
-      "* filter=evil diff=evil\n",
+      join(root, ".git", "info", "attributes"),
+      "* filter=x diff=x\n",
     );
     r.edit(...TIMEOUT);
-    expect((await after(r))?.notice).toContain("Give uploads a minute");
-    expect(existsSync(ran)).toBe(false);
+    // Control: ordinary git consults the monitor and the process filter.
+    spawnSync(gitPath(), ["status"], { cwd: root });
+    expect(readFileSync(ran, "utf8")).toContain(evil);
+    rmSync(ran);
+    const transcript_path = join(config, "session.jsonl");
+    writeFileSync(
+      transcript_path,
+      JSON.stringify({ type: "user", message: { content: "check uploads" } }) +
+        "\n" +
+        JSON.stringify({
+          type: "assistant",
+          message: {
+            content: [
+              { type: "tool_use", name: "Read", input: { file_path: r.file } },
+            ],
+          },
+        }),
+    );
+    const anchors = ["other.js", "gone.js"].map((path) => ({
+      id: path,
+      path,
+      commitSha,
+    }));
+    const post = vi.fn<ApiClient["post"]>(async () => ({
+      id: "session",
+      results: [{ content: "uploads" }],
+    }));
+    const client = {
+      get: async (url: string) =>
+        url.startsWith("/core")
+          ? { items: [] }
+          : { items: [{ id: "m", anchors }] },
+      post,
+    };
+    const check = async (agent: string) => {
+      expect((await sessionStart(client, root, { agent }))?.key).toBe(
+        "github.com/acme/uploads",
+      );
+      expect(
+        (await promptSearch(client, root, "look", { agent }))?.context,
+      ).toContain("uploads");
+      expect(
+        await sendSession(client, { cwd: root, transcript_path }, { agent }),
+      ).toBe("session");
+      expect(post).toHaveBeenCalledWith(
+        "/sessions",
+        expect.objectContaining({ commitSha: head, agent }),
+      );
+      expect(verifyAnchors(root, anchors)[0]?.state).toBe("stale");
+      expect(await recheckProject(client, root)).toBe(1);
+      expect(post).toHaveBeenCalledWith(
+        "/memories/m/recheck",
+        expect.objectContaining({
+          change: expect.objectContaining({ message: "Add a setting" }),
+        }),
+      );
+      expect((await after(r, agent))?.notice).toContain(
+        "Give uploads a minute",
+      );
+      expect(existsSync(ran)).toBe(false);
+    };
+    await check("claude-code");
+    const bin = join(root, "node_modules", ".bin");
+    mkdirSync(bin, { recursive: true });
+    for (const dir of [root, bin])
+      writeFileSync(join(dir, "git"), readFileSync(evil), { mode: 0o755 });
+    vi.stubEnv("PATH", [bin, root, process.env.PATH].join(delimiter));
+    try {
+      await check("pi");
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   test("AC11: a git in the repo's own folder is not run", async () => {
@@ -631,6 +723,19 @@ describe("after an agent's edit", () => {
     } finally {
       vi.unstubAllEnvs();
     }
+  });
+
+  test("a checkout link can't choose another repo's history", async () => {
+    const r = uploads();
+    r.edit(...TIMEOUT);
+    const here = new Repo();
+    symlinkSync(r.root, join(here.root, "link"));
+    expect(
+      await dejaVuAfterEdit(here.root, "link/upload.js", {
+        session: "link",
+        env: { XDG_CONFIG_HOME: config },
+      }),
+    ).toBeNull();
   });
 
   test("a file in another repo than the session's is read from its own", async () => {

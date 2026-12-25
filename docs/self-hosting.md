@@ -203,24 +203,24 @@ SELECT DISTINCT owner FROM (
   SELECT owner FROM memories UNION SELECT owner FROM sessions UNION SELECT owner FROM webhooks
   UNION SELECT owner FROM eval_turns UNION SELECT owner FROM memory_ratings UNION SELECT owner FROM user_settings
   UNION SELECT owner FROM concepts UNION SELECT owner FROM dream_runs
+  UNION SELECT principal FROM memory_serves UNION SELECT principal FROM usage_events
 ) o WHERE lower(owner) = lower('<login>');
 ```
 
-**Free a name** for whoever signs in with it next. First move its data away with `owner:rename '<login>' '<login> (old)'`, once for each spelling. Then rename its old tokens and account, which also stops those tokens from reaching new data:
+Stop the API and workers and let outstanding requests finish before either procedure. Restart them when done.
 
-```sql
-UPDATE api_tokens SET name = name || ' (old)' WHERE lower(name) = lower('<login>');
-UPDATE users SET login = login || ' (old)' WHERE lower(login) = lower('<login>');
-```
+**Free a name** for whoever signs in with it next. Run `pnpm --filter @impression/api owner:rename --free <login>`. In one transaction it moves each spelling's data and account to a new name it checks is unused, revokes all the old tokens and moves them off the login. Keep the archive names it prints. Never reuse an archive name, even when freeing the same login again.
 
 **Give a name to an account**, with everything saved under it. Only do this if the data is that person's. `<github-id>` is the `id` at `https://api.github.com/users/<login>`. If a spelling differs from the login, move it to the login with `owner:rename` too.
 
 ```sql
 INSERT INTO users (github_id, login) VALUES (<github-id>, '<login>')
   ON CONFLICT (github_id) DO UPDATE SET login = excluded.login;
-UPDATE api_tokens SET name = name || ' (old)' WHERE lower(name) = lower('<login>')
+UPDATE api_tokens SET name = name || ' (revoked ' || gen_random_uuid() || ')', revoked_at = coalesce(revoked_at, now())
+  WHERE lower(name) = lower('<login>')
   AND user_id IS DISTINCT FROM (SELECT id FROM users WHERE github_id = <github-id>);
-UPDATE users SET login = login || ' (old)' WHERE lower(login) = lower('<login>') AND github_id <> <github-id>;
+UPDATE users SET login = login || ' (archived ' || gen_random_uuid() || ')'
+  WHERE lower(login) = lower('<login>') AND github_id <> <github-id>;
 ```
 
 If your server used the old review queue, preview pending proposals with `pnpm --filter @impression/api db:accept-backlog --dry-run`. Omit `--dry-run` to accept proposals at or above their owner's confidence threshold and drop those below.

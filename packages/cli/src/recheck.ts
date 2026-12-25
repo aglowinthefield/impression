@@ -1,4 +1,4 @@
-import { execFileSync, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   closeSync,
@@ -12,7 +12,8 @@ import {
 } from "node:fs";
 import { dirname, join } from "node:path";
 import {
-  gitPath,
+  gitOutput,
+  dirtyPaths,
   type AnchorRef,
   type ApiClient,
   configPath,
@@ -91,32 +92,18 @@ export function claimRecheck(
   }
 }
 
-function git(cwd: string, ...args: string[]): string | null {
-  try {
-    return execFileSync(gitPath(), ["--literal-pathspecs", ...args], {
-      cwd,
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "ignore"],
-      windowsHide: true,
-      maxBuffer: 64 * 1024 * 1024,
-    });
-  } catch {
-    return null;
-  }
-}
-
 /**
  * A file as committed at HEAD: null if HEAD doesn't have it, undefined if it
  * can't be sent (too big, a symlink, a submodule or a directory). The working
  * tree is never read, so the check judges what anchors move to.
  */
 function headFile(root: string, path: string): string | null | undefined {
-  if (git(root, "cat-file", "-e", `HEAD:${path}`) === null) return null;
-  const entry = git(root, "ls-tree", "-l", "HEAD", "--", path) ?? "";
+  if (gitOutput(root, "cat-file", "-e", `HEAD:${path}`) === null) return null;
+  const entry = gitOutput(root, "ls-tree", "-l", "HEAD", "--", path) ?? "";
   const m = /^(\d+) (\w+) \S+ +(\d+|-)\t/.exec(entry);
   if (!m || m[1] === "120000" || m[2] !== "blob") return undefined;
   if (Number(m[3]) > MAX_READ_BYTES) return undefined;
-  return git(root, "show", `HEAD:${path}`) ?? undefined;
+  return gitOutput(root, "cat-file", "blob", `HEAD:${path}`) ?? undefined;
 }
 
 /** What the server accepts of the commits behind a recheck. */
@@ -135,14 +122,13 @@ function sameFilesInHistory(
   sha: string,
   paths: string[],
 ): string | undefined {
-  if (git(root, "merge-base", "--is-ancestor", sha, "HEAD") !== null)
+  if (gitOutput(root, "merge-base", "--is-ancestor", sha, "HEAD") !== null)
     return sha;
-  const fork = git(root, "merge-base", sha, "HEAD")?.trim();
+  const fork = gitOutput(root, "merge-base", sha, "HEAD")?.trim();
   if (!fork) return undefined;
-  const since = git(
+  const since = gitOutput(
     root,
     "log",
-    "--no-show-signature",
     "--format=%H",
     `--max-count=${MAX_COMMITS}`,
     `${fork}..HEAD`,
@@ -153,17 +139,7 @@ function sameFilesInHistory(
     .filter(Boolean)
     .find(
       (c) =>
-        git(
-          root,
-          "diff",
-          "--quiet",
-          "--no-ext-diff",
-          "--no-textconv",
-          sha,
-          c,
-          "--",
-          ...paths,
-        ) !== null,
+        gitOutput(root, "diff", "--quiet", sha, c, "--", ...paths) !== null,
     );
 }
 
@@ -184,27 +160,17 @@ function changeSince(
   if (!from) return undefined;
   const range = `${from}..HEAD`;
   // Full history, since a pull request's title is on its merge commit.
-  const message = git(
+  const message = gitOutput(
     root,
     "log",
     "--full-history",
-    "--no-show-signature",
     "--format=%B",
     range,
     "--",
     ...paths,
   )?.trim();
   if (!message || message.length > MAX_MESSAGES) return undefined;
-  const diff = git(
-    root,
-    "diff",
-    "--no-color",
-    "--no-ext-diff",
-    "--no-textconv",
-    range,
-    "--",
-    ...paths,
-  );
+  const diff = gitOutput(root, "diff", "--no-color", range, "--", ...paths);
   return diff ? { message, diff: clip(diff, MAX_DIFF) } : undefined;
 }
 
@@ -214,9 +180,9 @@ function changeSince(
  * restoring the file is noticed; until then there is nothing new to check.
  */
 const stillGone = (root: string, a: AnchorRef) =>
-  git(root, "cat-file", "-e", `HEAD:${a.path}`) === null &&
-  git(root, "cat-file", "-e", `${a.commitSha}:${a.path}`) === null &&
-  git(
+  gitOutput(root, "cat-file", "-e", `HEAD:${a.path}`) === null &&
+  gitOutput(root, "cat-file", "-e", `${a.commitSha}:${a.path}`) === null &&
+  gitOutput(
     root,
     "log",
     "-1",
@@ -225,25 +191,6 @@ const stillGone = (root: string, a: AnchorRef) =>
     "--",
     a.path,
   ) === "";
-
-/** Paths with uncommitted changes, untracked files included. Null if git can't tell. */
-function dirtyPaths(root: string): Set<string> | null {
-  const out = git(
-    root,
-    "status",
-    "--porcelain=v1",
-    "-z",
-    "--no-renames",
-    "--untracked-files=all",
-  );
-  if (out === null) return null;
-  return new Set(
-    out
-      .split("\0")
-      .filter((e) => e.length > 3)
-      .map((e) => e.slice(3)),
-  );
-}
 
 interface Anchored {
   id: string;
@@ -282,24 +229,34 @@ export async function recheckProject(
   limit = MAX_RECHECKS,
 ): Promise<number> {
   try {
-    const root = git(cwd, "rev-parse", "--show-toplevel")?.trim();
-    const head = root && git(root, "rev-parse", "HEAD")?.trim();
+    const root = gitOutput(cwd, "rev-parse", "--show-toplevel")?.trim();
+    const head = root && gitOutput(root, "rev-parse", "HEAD")?.trim();
     if (!root || !head) return 0;
-    const dirty = dirtyPaths(root);
-    if (!dirty) return 0;
     const p = resolveProject(cwd);
     const items = await listAnchored(client, p.key);
+    const dirty = dirtyPaths(
+      root,
+      items.flatMap((m) => m.anchors),
+    );
+    if (!dirty) return 0;
     const changed = new Map<string, Set<string> | null>();
     let sent = 0;
     for (const m of items) {
       if (sent >= limit) break;
-      if (m.anchors.some((a) => dirty.has(a.path))) continue;
-      const checks = verifyAnchors(root, m.anchors, changed).map((check, i) => {
-        const a = m.anchors[i];
-        return check.state === "stale" && a && stillGone(root, a)
-          ? { state: "ok" as const }
-          : check;
-      });
+      if (
+        m.anchors.some(
+          (a) => dirty.has(a.path) || !/^[0-9a-f]{7,64}$/i.test(a.commitSha),
+        )
+      )
+        continue;
+      const checks = verifyAnchors(root, m.anchors, changed, dirty).map(
+        (check, i) => {
+          const a = m.anchors[i];
+          return check.state === "stale" && a && stillGone(root, a)
+            ? { state: "ok" as const }
+            : check;
+        },
+      );
       const summary = summarizeChecks(checks);
       if (summary.state !== "stale") continue;
       const paths = [

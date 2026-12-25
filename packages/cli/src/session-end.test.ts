@@ -1,5 +1,12 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  writeFileSync,
+  rmSync,
+  symlinkSync,
+  truncateSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
@@ -244,6 +251,22 @@ test("transcriptText reads pi session files", () => {
   expect(transcriptText(jsonl)).toBe("user: use pnpm\n\nassistant: ok");
 });
 
+test("a transcript path in a repo cannot link out", async ({
+  onTestFinished,
+}) => {
+  const { dir } = setup();
+  const home = mkdtempSync(join(tmpdir(), "imp-private-"));
+  onTestFinished(() => {
+    for (const path of [dir, home])
+      rmSync(path, { recursive: true, force: true });
+  });
+  const transcript_path = join(dir, "transcript.jsonl");
+  writeFileSync(join(home, "private"), jsonl);
+  symlinkSync(join(home, "private"), transcript_path);
+  const client = { get: async () => null, post: async () => ({ id: "sent" }) };
+  expect(await sendSession(client, { cwd: dir, transcript_path })).toBeNull();
+});
+
 describe("instructions", () => {
   const home = mkdtempSync(join(tmpdir(), "imp-home-"));
   test("readInstructions reads project and global files, skipping missing", () => {
@@ -258,6 +281,29 @@ describe("instructions", () => {
     expect(
       readInstructions(mkdtempSync(join(tmpdir(), "e-")), "/nope"),
     ).toBeUndefined();
+  });
+  test("reads a bounded prefix of regular files, ignoring repo links but allowing global dotfile links", ({
+    onTestFinished,
+  }) => {
+    const root = mkdtempSync(join(tmpdir(), "imp-links-"));
+    onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+    const dir = join(root, "repo");
+    mkdirSync(dir);
+    writeFileSync(join(root, "secret"), "not for upload");
+    symlinkSync(join(root, "secret"), join(dir, "AGENTS.md"));
+    mkdirSync(join(dir, "CLAUDE.md"));
+    expect(readInstructions(dir, root)).toBeUndefined();
+    rmSync(join(dir, "CLAUDE.md"), { recursive: true });
+    const file = join(dir, "CLAUDE.md");
+    writeFileSync(file, "x".repeat(8001));
+    truncateSync(file, 3_000_000_000);
+    mkdirSync(join(root, ".claude"));
+    writeFileSync(join(root, "dotfile"), "global");
+    symlinkSync(join(root, "dotfile"), join(root, ".claude", "CLAUDE.md"));
+    const text = readInstructions(dir, root);
+    expect(text).toContain("global");
+    expect(text).toContain("x".repeat(8000));
+    expect(text).not.toContain("x".repeat(8001));
   });
   test("sent to extract only when sendInstructions is on", async () => {
     const { dir, file } = setup();

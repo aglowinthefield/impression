@@ -1,12 +1,13 @@
+import { randomUUID } from "node:crypto";
 import { sql } from "drizzle-orm";
-import type { Db } from "./db/client.js";
+import type { Db, Queryer } from "./db/client.js";
 
 /**
  * Moves everything one owner name wrote onto another. A person signing in with GitHub
  * is a new owner (their login), so this carries over what an earlier `token:create`
  * name wrote. It also repairs data after a GitHub login rename.
  */
-export async function renameOwner(db: Db, from: string, to: string) {
+export async function renameOwner(db: Queryer, from: string, to: string) {
   return db.transaction(async (tx) => {
     const n = async (q: ReturnType<typeof sql>) => (await tx.execute(q)).count;
     // A rating the new owner already gave the same memory wins.
@@ -46,6 +47,8 @@ export async function renameOwner(db: Db, from: string, to: string) {
     await tx.execute(
       sql`UPDATE user_settings SET owner = ${to} WHERE owner = ${from}`,
     );
+    // Keep an existing account id. Only manual-token rows take the new login's id.
+    const account = sql`coalesce(user_id, (SELECT id FROM users WHERE login = ${to} ORDER BY last_login_at DESC LIMIT 1))`;
     return {
       memories: await n(
         sql`UPDATE memories SET owner = ${to}, updated_at = now() WHERE owner = ${from}`,
@@ -60,7 +63,10 @@ export async function renameOwner(db: Db, from: string, to: string) {
       // A GitHub user's spend is summed by user id, so rows without one take
       // the new name's user, if it is one.
       usageEvents: await n(
-        sql`UPDATE usage_events SET principal = ${to}, user_id = coalesce(user_id, (SELECT id FROM users WHERE login = ${to} ORDER BY last_login_at DESC LIMIT 1)) WHERE principal = ${from}`,
+        sql`UPDATE usage_events SET principal = ${to}, user_id = ${account} WHERE principal = ${from}`,
+      ),
+      serves: await n(
+        sql`UPDATE memory_serves SET principal = ${to}, user_id = ${account} WHERE principal = ${from}`,
       ),
       evalTurns: await n(
         sql`UPDATE eval_turns SET owner = ${to} WHERE owner = ${from}`,
@@ -75,5 +81,37 @@ export async function renameOwner(db: Db, from: string, to: string) {
       ),
       concepts,
     };
+  });
+}
+
+/** Archive each spelling separately. No token may move with its data and stay usable. */
+export async function freeOwner(db: Db, login: string) {
+  return db.transaction(async (tx) => {
+    const spellings = (name: string) =>
+      tx.execute<{ owner: string }>(sql`
+      SELECT DISTINCT owner FROM (
+        SELECT owner FROM memories UNION ALL SELECT author FROM memories
+        UNION ALL SELECT owner FROM sessions UNION ALL SELECT owner FROM webhooks
+        UNION ALL SELECT owner FROM eval_turns UNION ALL SELECT owner FROM memory_ratings
+        UNION ALL SELECT owner FROM user_settings UNION ALL SELECT owner FROM concepts
+        UNION ALL SELECT owner FROM dream_runs UNION ALL SELECT principal FROM usage_events
+        UNION ALL SELECT principal FROM memory_serves UNION ALL SELECT name FROM api_tokens
+        UNION ALL SELECT login FROM users
+      ) names WHERE lower(owner) = lower(${name})`);
+    const archives = [];
+    for (const { owner } of await spellings(login)) {
+      const archive = `${owner} (archived ${randomUUID()})`;
+      if ((await spellings(archive)).length)
+        throw new Error("Archive name already used");
+      await renameOwner(tx, owner, archive);
+      await tx.execute(
+        sql`UPDATE api_tokens SET name = ${archive}, revoked_at = coalesce(revoked_at, now()) WHERE name = ${owner}`,
+      );
+      await tx.execute(
+        sql`UPDATE users SET login = ${archive} WHERE login = ${owner}`,
+      );
+      archives.push(archive);
+    }
+    return archives;
   });
 }

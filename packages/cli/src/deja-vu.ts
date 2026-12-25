@@ -6,20 +6,10 @@
  */
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import {
-  closeSync,
-  constants,
-  fstatSync,
-  mkdtempSync,
-  openSync,
-  readSync,
-  realpathSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { isAbsolute, join, relative, sep } from "node:path";
-import { gitPath } from "@impression/shared";
+import { join } from "node:path";
+import { gitCommand, readPlainFile } from "@impression/shared";
 
 interface Hunk {
   file: string;
@@ -98,40 +88,14 @@ const REASON =
 const FIXES_CHORE =
   /\bfix\w*( \w+)? (typos?|lint\w*|tests?|types?|typings?|docs?|builds?|ci|format\w*|merge|conflicts?)\b/i;
 
-/**
- * Starts git for reading. It runs after every edit in whatever repo that is, so nothing
- * the repo sets up may run: git is taken from PATH, these commands never read the working
- * tree (which runs filters), and external diffs, textconv, signature checks and fetching
- * are off. Git then has no children of its own, so stopping it stops everything.
- */
 function startGit(cwd: string, args: string[]) {
-  const child = spawn(
-    gitPath(),
-    [
-      "--literal-pathspecs",
-      "-c",
-      "core.quotepath=off",
-      "-c",
-      "core.fsmonitor=false",
-      ...args,
-    ],
-    {
-      cwd,
-      stdio: ["ignore", "pipe", "ignore"],
-      windowsHide: true,
-      env: {
-        ...process.env,
-        // In a partial clone, history that isn't here stays unread. Older gits only
-        // know the second of these.
-        GIT_NO_LAZY_FETCH: "1",
-        GIT_ALLOW_PROTOCOL: "none",
-        // The folder a file is compared in is no repo, whatever is above it.
-        GIT_CEILING_DIRECTORIES: tmpdir(),
-        GIT_OPTIONAL_LOCKS: "0",
-        GIT_TERMINAL_PROMPT: "0",
-      },
-    },
-  );
+  const command = gitCommand(args);
+  const child = spawn(command.file, command.args, {
+    cwd,
+    stdio: ["ignore", "pipe", "ignore"],
+    windowsHide: true,
+    env: command.env,
+  });
   // Settles even when git isn't installed.
   const code = new Promise<number | null>((resolve) => {
     child.on("error", () => resolve(null));
@@ -214,8 +178,6 @@ const PATCH = [
   "-U0",
   "--inter-hunk-context=0",
   "--no-color",
-  "--no-ext-diff",
-  "--no-textconv",
   "--submodule=short",
   "--src-prefix=a/",
   "--dst-prefix=b/",
@@ -319,15 +281,12 @@ async function* changesTo(
   const log = readGit(
     root,
     [
-      "-c",
-      "i18n.logOutputEncoding=UTF-8",
       "log",
       "--no-renames",
       "--first-parent",
       "-m",
       "-p",
       ...PATCH,
-      "--no-show-signature",
       `-${HISTORY}`,
       `--format=${mark}+%H${mark}%ct${mark}%an${mark}%B${mark}`,
       ...range,
@@ -527,44 +486,16 @@ export function cut(s: string, max: number): string {
 const isoDay = (seconds: number) =>
   new Date(seconds * 1000).toISOString().slice(0, 10);
 
-/** Whether `path` is somewhere below `root`. */
-function isBelow(root: string, path: string): boolean {
-  const way = relative(root, path);
-  return (
-    way !== "" &&
-    way !== ".." &&
-    !way.startsWith(`..${sep}`) &&
-    !isAbsolute(way)
-  );
-}
-
-/** The text of a file in the checkout, or null unless it is a plain one of a sane size. */
-function readText(root: string, file: string): string | null {
-  let fd: number | undefined;
-  try {
-    const path = realpathSync(join(root, file));
-    if (!isBelow(realpathSync(root), path)) return null;
-    // Opening a pipe would wait for a writer. Windows has neither.
-    fd = openSync(path, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0));
-    const stat = fstatSync(fd);
-    if (!stat.isFile() || stat.size > MAX_FILE_BYTES) return null;
-    const bytes = Buffer.alloc(stat.size);
-    return bytes.toString("utf8", 0, readSync(fd, bytes, 0, stat.size, 0));
-  } catch {
-    return null;
-  } finally {
-    if (fd !== undefined) closeSync(fd);
-  }
-}
-
 /** What is uncommitted in `file` and its text now, or null when that can't be compared. */
 async function uncommitted(
   root: string,
   file: string,
   signal?: AbortSignal,
 ): Promise<{ hunks: Hunk[]; left: string } | null> {
-  const now = readText(root, file);
-  if (now === null) return null;
+  const now = readPlainFile(join(root, file), MAX_FILE_BYTES, root)?.toString(
+    "utf8",
+  );
+  if (now === undefined) return null;
   const was = await git(root, ["cat-file", "blob", `HEAD:${file}`], {
     signal,
     maxChars: MAX_FILE_BYTES,
@@ -632,7 +563,7 @@ export async function walkBacks(
       if (known) known.push(h);
       else edits.set(h.file, [h]);
     }
-  } else if (path) edits.set(path, []);
+  } else if (path !== undefined) edits.set(path, []);
   else {
     // Only for somebody who asked: this looks at the working tree as `git status` does,
     // the repo's filters included.
@@ -649,13 +580,7 @@ export async function walkBacks(
   if (!edits.size) return result;
 
   const now = rev
-    ? Number(
-        await git(
-          root,
-          ["log", "-1", "--no-show-signature", "--format=%ct", rev],
-          { signal },
-        ),
-      )
+    ? Number(await git(root, ["log", "-1", "--format=%ct", rev], { signal }))
     : Date.now() / 1000;
   const cutoff =
     depth &&

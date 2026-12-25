@@ -1,7 +1,8 @@
-import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, lstatSync } from "node:fs";
 import { join } from "node:path";
-import { gitPath } from "./git-path.js";
+import { gitLine, gitOutput } from "./git-path.js";
+import { readPlainFile } from "./plain-file.js";
 
 export interface AnchorRef {
   path: string;
@@ -19,35 +20,99 @@ export interface AnchorCheck {
 
 const MAX_SYMBOL_FILE_BYTES = 1_000_000;
 
-/** Files changed between `sha` and the working tree, or null if git can't tell (unknown commit, no repo). */
+/** Compare commits only. Asking git about the working tree can run clean filters. */
 function changedSince(repo: string, sha: string): Set<string> | null {
-  try {
-    const out = execFileSync(
-      gitPath(),
-      ["diff", "--name-only", "--no-renames", "-z", sha, "--"],
-      {
-        cwd: repo,
-        encoding: "utf8",
-        stdio: ["ignore", "pipe", "ignore"],
-        windowsHide: true,
-        maxBuffer: 64 * 1024 * 1024,
-      },
-    );
-    return new Set(out.split("\0").filter(Boolean));
-  } catch {
-    return null;
+  if (!/^[0-9a-f]{7,64}$/i.test(sha)) return null;
+  const out = gitOutput(
+    repo,
+    "diff",
+    "--name-only",
+    "--no-renames",
+    "-z",
+    sha,
+    "HEAD",
+    "--",
+  );
+  return out === null ? null : new Set(out.split("\0").filter(Boolean));
+}
+
+/** Git's blob id, without sending the working copy through git's filters. */
+function matches(bytes: Buffer, id: string): boolean {
+  return (
+    createHash(id.length === 64 ? "sha256" : "sha1")
+      .update(`blob ${bytes.length}\0`)
+      .update(bytes)
+      .digest("hex") === id
+  );
+}
+
+/** A clean checkout may have CRLF where the blob has LF, as in déjà vu. */
+function matchesIndex(
+  repo: string,
+  path: string,
+  entry: string,
+  fileMode: boolean,
+): boolean {
+  const [mode, id] = entry.split(" ");
+  if (!id || (mode !== "100644" && mode !== "100755")) return false;
+  const file = join(repo, path);
+  const bytes = readPlainFile(file, 5_000_000, repo);
+  if (!bytes) return false;
+  if (fileMode && Boolean(lstatSync(file).mode & 0o100) !== (mode === "100755"))
+    return false;
+  if (matches(bytes, id)) return true;
+  if (!bytes.includes("\r\n") || bytes.includes(0)) return false;
+  const lf = bytes.toString("latin1").replaceAll("\r\n", "\n");
+  return matches(Buffer.from(lf, "latin1"), id);
+}
+
+/** Staged changes, then compare just the anchored files with the index ourselves. */
+export function dirtyPaths(
+  repo: string,
+  anchors: AnchorRef[],
+): Set<string> | null {
+  const paths = new Set(anchors.map((a) => a.path));
+  if (!paths.size) return new Set();
+  const staged = gitOutput(
+    repo,
+    "diff",
+    "--cached",
+    "--name-only",
+    "--no-renames",
+    "-z",
+    "HEAD",
+    "--",
+  );
+  const index = gitOutput(repo, "ls-files", "--stage", "-z");
+  if (staged === null || index === null) return null;
+  const fileMode =
+    gitLine(repo, "config", "--bool", "core.filemode") === "true";
+  const dirty = new Set(staged.split("\0").filter(Boolean));
+  for (const entry of index.split("\0")) {
+    const tab = entry.indexOf("\t");
+    const path = entry.slice(tab + 1);
+    if (!paths.delete(path) || dirty.has(path)) continue;
+    if (!matchesIndex(repo, path, entry.slice(0, tab), fileMode))
+      dirty.add(path);
   }
+  // New files have no index entry. An anchor may also name a directory.
+  for (const path of paths) {
+    const stat = lstatSync(join(repo, path), { throwIfNoEntry: false });
+    if (stat && !stat.isDirectory()) dirty.add(path);
+  }
+  return dirty;
 }
 
 function escapeRegExp(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-function hasSymbol(file: string, symbol: string): boolean | null {
+function hasSymbol(repo: string, file: string, symbol: string): boolean | null {
   try {
-    if (statSync(file).size > MAX_SYMBOL_FILE_BYTES) return null;
+    const text = readPlainFile(file, MAX_SYMBOL_FILE_BYTES, repo);
+    if (!text) return null;
     const re = new RegExp(`(?<![\\w$])${escapeRegExp(symbol)}(?![\\w$])`);
-    return re.test(readFileSync(file, "utf8"));
+    return re.test(text.toString("utf8"));
   } catch {
     return null;
   }
@@ -62,14 +127,14 @@ function hasSymbol(file: string, symbol: string): boolean | null {
  * ok: the symbol is the stronger signal. If the recorded commit is unknown to
  * this checkout the result is "unknown", never stale.
  *
- * Cost is one `git diff` per distinct commit plus a file read per symbol anchor
- * on a changed file, so it stays cheap enough to run on every search. Pass the
- * same `changed` map to calls on the same checkout to diff each commit once.
+ * Batch the working-copy checks in `dirty` and share `changed` between calls
+ * on the same checkout to diff each commit once.
  */
 export function verifyAnchors(
   repo: string,
   anchors: AnchorRef[],
   changed = new Map<string, Set<string> | null>(),
+  dirty = dirtyPaths(repo, anchors),
 ): AnchorCheck[] {
   for (const a of anchors) {
     if (!changed.has(a.commitSha))
@@ -88,10 +153,11 @@ export function verifyAnchors(
         reason: `commit ${a.commitSha.slice(0, 7)} not found in this checkout`,
       };
     }
-    if (!diff.has(a.path)) return { state: "ok" };
+    if (!dirty) return { state: "unknown" };
+    if (!diff.has(a.path) && !dirty.has(a.path)) return { state: "ok" };
 
     if (a.symbol) {
-      const found = hasSymbol(file, a.symbol);
+      const found = hasSymbol(repo, file, a.symbol);
       if (found === null)
         return { state: "unknown", reason: `couldn't read ${a.path}` };
       return found

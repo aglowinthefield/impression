@@ -15,7 +15,7 @@ import {
   webhooks,
 } from "./db/schema.js";
 import type { DevicePoll, GithubClient } from "./github.js";
-import { renameOwner } from "./owner-rename.js";
+import { freeOwner } from "./owner-rename.js";
 import { createTestDb } from "./test-db.js";
 import { fakeProviders } from "./test-providers.js";
 import { approve, remove } from "./waitlist.js";
@@ -630,21 +630,34 @@ describe("a name another account or API token has used", () => {
         ),
       );
     };
-    await callback(is(60, "usedname"));
-    await remember("usedname");
-    await t.db
-      .insert(userSettings)
-      .values({ owner: "usedname", extractionFloor: 0.5 });
-    expect((await callback(is(61, "usedname"))).status).toBe(403);
-    await renameOwner(t.db, "usedname", "usedname (old)");
-    await run("Free a name", 61, "usedname");
-    expect((await callback("tok-61")).status).toBe(302);
+    expect(guide).toContain("owner:rename --free <login>");
+    const archives = new Set<string>();
+    for (const id of [60, 61]) {
+      const token = tokenFrom(await callback(is(id, "usedname")));
+      const manual = await createToken(t.db, "UsedName");
+      await remember("usedname");
+      await t.db
+        .insert(userSettings)
+        .values({ owner: "usedname", extractionFloor: 0.5 });
+      expect((await callback(is(id + 1, "usedname"))).status).toBe(403);
+      await freeOwner(t.db, "USEDNAME");
+      for (const old of [token, manual])
+        expect((await whoami(old)).name).toBeUndefined();
+      const login = (await userRow(id))[0]?.login as string;
+      archives.add(login);
+      expect(
+        await t.db.select().from(memories).where(eq(memories.owner, login)),
+      ).toHaveLength(1);
+    }
+    expect(archives.size).toBe(2);
+    expect((await callback(is(64, "usedname"))).status).toBe(302);
 
     await callback(is(62, "given"));
     await remember("given");
-    await createToken(t.db, "given");
+    const displaced = await createToken(t.db, "given");
     expect((await callback(is(63, "given"))).status).toBe(403);
     await run("Give a name to an account", 63, "given");
+    expect((await whoami(displaced)).name).toBeUndefined();
     expect((await callback("tok-63")).status).toBe(302);
     expect((await callback("tok-62")).status).toBe(403);
   });

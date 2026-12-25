@@ -2,7 +2,6 @@
  * Finds a repo's past pi, Claude Code and Codex transcripts on this machine and
  * splits them into pieces for `impression backfill`.
  */
-import { execFileSync } from "node:child_process";
 import {
   closeSync,
   existsSync,
@@ -15,7 +14,7 @@ import {
 } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
-import { gitPath } from "@impression/shared";
+import { gitLine } from "@impression/shared";
 import { transcriptText } from "./session-end.js";
 
 export const BACKFILL_AGENTS = ["pi", "claude", "codex"] as const;
@@ -83,18 +82,7 @@ export function isUnder(dir: string, repo: string): boolean {
 export function gitTopLevel(dir: string): string | undefined {
   let d = resolve(dir);
   while (!existsSync(d) && dirname(d) !== d) d = dirname(d);
-  try {
-    return (
-      execFileSync(gitPath(), ["rev-parse", "--show-toplevel"], {
-        cwd: d,
-        encoding: "utf8",
-        stdio: ["ignore", "pipe", "ignore"],
-        windowsHide: true,
-      }).trim() || undefined
-    );
-  } catch {
-    return undefined;
-  }
+  return gitLine(d, "rev-parse", "--show-toplevel") || undefined;
 }
 
 function real(path: string): string {
