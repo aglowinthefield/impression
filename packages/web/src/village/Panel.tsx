@@ -1,10 +1,11 @@
 import { type ReactNode, useEffect, useState } from "react";
-import { ApiError, api } from "../api";
+import { api } from "../api";
 import { Markdown } from "../Markdown";
 import { DAY, type House, short, type VillageData, type Words } from "./data";
 import type { Hamlet, Lane, Layout } from "./layout";
 import type { Palette } from "./palette";
 import { evening, type Standing } from "./state";
+import { refused, useAnswer } from "./useAnswer";
 
 /** Everything the words beside the map need to know. */
 export interface Place {
@@ -56,7 +57,7 @@ const villageOf = (p: Place, i: number) =>
   p.layout.hamlets.find((h) => h.id === p.layout.plots[i]?.lane.village)
     ?.name ?? "";
 
-type MarkKind = "doubt" | "new" | "cover" | "gone" | "none";
+type MarkKind = "doubt" | "objection" | "new" | "cover" | "gone" | "none";
 function Mark({ kind, covering }: { kind: MarkKind; covering?: string }) {
   if (kind === "none") return <i className="mark" />;
   return (
@@ -67,6 +68,9 @@ function Mark({ kind, covering }: { kind: MarkKind; covering?: string }) {
       aria-hidden="true"
     >
       {kind === "doubt" && <path d="M4 15V2l9 3-9 4" />}
+      {kind === "objection" && (
+        <path d="M8 15V9.5M2.5 1.5h11v8h-11zM8 3.4v2.4M8 7.5v.1" />
+      )}
       {kind === "new" && (
         <path d="M8 2v4M8 10v4M2.5 6l3.8 1.2M9.8 8.9l3.5 1.6M13.4 5.8 9.7 7.2M6.2 9l-3.4 2.2" />
       )}
@@ -83,6 +87,7 @@ function Mark({ kind, covering }: { kind: MarkKind; covering?: string }) {
 export function markOf(s: Standing): MarkKind {
   if (s.gone) return "gone";
   if (s.doubted) return "doubt";
+  if (s.objects) return "objection";
   if (s.isNew) return "new";
   return s.cover > 1 ? "cover" : "none";
 }
@@ -152,10 +157,13 @@ export function Letter({
   const which = (f: (s: Standing, i: number) => boolean) =>
     standings.flatMap((s, i) => (s.built && f(s, i) ? [i] : []));
   const doubted = which((s) => s.doubted);
+  const objecting = which((s) => s.objects && !s.doubted);
   const fresh = which((s) => s.isNew);
   const buried = which((s) => !s.gone && s.cover >= 2).sort(
     (a, b) => (standings[b]?.quiet ?? 0) - (standings[a]?.quiet ?? 0),
   );
+  const mineFirst = (a: number, b: number) =>
+    Number(data.houses[b]?.mine) - Number(data.houses[a]?.mine);
   const visits = data.visits.filter((v) => v.at >= from && v.at <= t);
   const usual = data.usual * ((t - from) / DAY);
   const signs = data.concepts.filter((c) => c.at >= from && c.at <= t);
@@ -222,13 +230,17 @@ export function Letter({
               ? "One memory is disputed"
               : `${doubted.length} memories are disputed`}
           </h2>
-          <Rows
-            place={place}
-            houses={doubted.sort(
-              (a, b) =>
-                Number(data.houses[b]?.mine) - Number(data.houses[a]?.mine),
-            )}
-          />
+          <Rows place={place} houses={doubted.sort(mineFirst)} />
+        </section>
+      )}
+      {objecting.length > 0 && (
+        <section>
+          <h2>
+            {objecting.length === 1
+              ? "One memory objects to the code"
+              : `${objecting.length} memories object to the code`}
+          </h2>
+          <Rows place={place} houses={objecting.sort(mineFirst)} />
         </section>
       )}
       {(fresh.length > 0 || signs.length > 0) && (
@@ -359,26 +371,16 @@ export function Vacant({ children }: { children?: ReactNode }) {
 export function LanePanel({ place, lane }: { place: Place; lane: Lane }) {
   const here = lane.houses.filter((i) => place.standings[i]?.built);
   const outskirts = lane.id.endsWith(OUTSKIRTS);
-  const [summary, setSummary] = useState("");
-  useEffect(() => {
-    let left = false;
-    setSummary("");
-    if (!outskirts)
-      api<{ summary: string }>(`/village/lanes/${lane.id}`).then(
-        (r) => !left && setSummary(r.summary),
-        () => {},
-      );
-    return () => {
-      left = true;
-    };
-  }, [lane.id, outskirts]);
+  const { value } = useAnswer<{ summary: string }>(
+    outskirts ? null : `/village/lanes/${lane.id}`,
+  );
   return (
     <div className="letter">
       <h2 className="lane-title" dir="auto">
         {lane.name || "The outskirts"}
       </h2>
       <p className="lead" dir="auto">
-        {outskirts ? "Memories that belong to no lane yet." : summary}
+        {outskirts ? "Memories that belong to no lane yet." : value?.summary}
       </p>
       <Rows
         place={place}
@@ -438,13 +440,15 @@ export function VillagePanel({
                       data-is={
                         x.doubted
                           ? "doubt"
-                          : x.isNew
-                            ? "new"
-                            : x.cover > 1
-                              ? "cover"
-                              : x.lit
-                                ? "lit"
-                                : "calm"
+                          : x.objects
+                            ? "objection"
+                            : x.isNew
+                              ? "new"
+                              : x.cover > 1
+                                ? "cover"
+                                : x.lit
+                                  ? "lit"
+                                  : "calm"
                       }
                     />
                   ))}
@@ -457,30 +461,6 @@ export function VillagePanel({
       </ul>
     </div>
   );
-}
-
-/** The words behind a door. Read again whenever the map is, since something changed. */
-function useWords(house: House, data: VillageData) {
-  const [got, setGot] = useState<{ id: string; words: Words } | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  useEffect(() => {
-    let left = false;
-    setError(null);
-    api<Words>(`/village/houses/${house.id}`).then(
-      (words) => !left && setGot({ id: house.id, words }),
-      (e) =>
-        !left &&
-        setError(
-          e instanceof ApiError && e.status === 404
-            ? "This memory isn't here any more. Reload the page to see what changed."
-            : "Couldn't fetch the rest of this memory. Reload the page to try again.",
-        ),
-    );
-    return () => {
-      left = true;
-    };
-  }, [house.id, data]);
-  return { words: got?.id === house.id ? got.words : null, error };
 }
 
 /** Houses the same agents call at, most telling first: one everybody visits says little. */
@@ -502,10 +482,13 @@ function companions(place: Place, words: Words): number[] {
 export function HousePanel({
   place,
   index,
+  reads,
   onChanged,
 }: {
   place: Place;
   index: number;
+  /** Changes when the map has been read again, and then so are the words. */
+  reads: number;
   /** Something was saved, so the map must be read again. */
   onChanged: () => Promise<void>;
 }) {
@@ -513,10 +496,31 @@ export function HousePanel({
   const h = data.houses[index] as House;
   const s = standings[index] as Standing;
   const lane = place.layout.plots[index]?.lane;
-  const { words, error: lost } = useWords(h, data);
-  const versions = (words?.versions ?? []).filter((v) => v.at * 1000 <= t);
+  const {
+    value: words,
+    error: lost,
+    sure,
+  } = useAnswer<Words>(`/village/houses/${h.id}`, reads);
+  // Not yours to read any more, so the map, which still has its title, is read again.
+  const barred = refused(lost);
+  useEffect(() => {
+    if (barred) void onChanged();
+  }, [barred, onChanged]);
+  // The words are read after the map, so they are right where the two differ. Nobody
+  // should settle a dispute or an objection that isn't in front of them.
+  const then = <T extends { at: number }>(x?: T | null) =>
+    x && (live || x.at * 1000 <= t) ? x : null;
+  const doubt = then(words?.doubt);
+  const objection = then(words?.objection);
+  const retired = then(words?.retired);
+  const doubted = words ? doubt !== null : s.doubted;
+  const objects = words ? objection !== null : s.objects;
+  const gone = words ? retired !== null : s.gone;
+  const versions = (words?.versions ?? []).filter((v) => then(v));
   const text = versions.at(-1)?.text ?? words?.versions[0]?.text;
   const [writing, setWriting] = useState<"rewrite" | "doubt" | null>(null);
+  /** The wording a rewrite began from, which the server checks is still there. */
+  const [from, setFrom] = useState("");
   const [draft, setDraft] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -539,6 +543,7 @@ export function HousePanel({
       api(`${path}/staleness`, { method: "PUT", body: { stale: false } }),
     );
   const write = (kind: "rewrite" | "doubt") => {
+    setFrom(text ?? "");
     setDraft(kind === "rewrite" ? (text ?? "") : "");
     setWriting(kind);
   };
@@ -558,16 +563,22 @@ export function HousePanel({
       <div
         className="says"
         dir="auto"
-        data-gone={s.gone || undefined}
+        data-gone={gone || undefined}
         aria-busy={!words && !lost}
       >
         {text === undefined ? (
-          <p className="md">{short(h.title, 78)}</p>
+          !barred && <p className="md">{short(h.title, 78)}</p>
         ) : (
           <Markdown text={text} />
         )}
       </div>
-      {lost && <p role="alert">{lost}</p>}
+      {lost && (
+        <p role="alert">
+          {barred
+            ? "This memory isn't here any more."
+            : "Couldn't fetch the rest of this memory. Reload the page to try again."}
+        </p>
+      )}
       <p className="facts">
         Learned {since(h.built[0] ?? 0, t)}
         {words && ` by ${whose(words.owner, words.agent, data.you)}`}.{" "}
@@ -577,21 +588,21 @@ export function HousePanel({
         {h.fenced && " Only you can see it."}
         {h.project === null && " It goes with you into every project."}
       </p>
-      {s.gone && h.retired !== null && (
+      {retired && (
         <p className="facts">
-          Retired {since(h.retired, t)}
-          {words?.retired?.reason ? `. ${words.retired.reason}` : "."}
+          Retired {since(retired.at * 1000, t)}
+          {retired.reason ? `. ${retired.reason}` : "."}
         </p>
       )}
-      {live && s.gone && words?.retired?.undo && (
+      {live && retired?.undo && (
         <div className="deeds">
           <button
             type="button"
             className="deed first"
-            disabled={busy || !words}
+            disabled={busy || !sure}
             onClick={() =>
               act(() =>
-                api(`/activity/${words.retired?.undo}/undo`, {
+                api(`/activity/${retired.undo}/undo`, {
                   method: "POST",
                 }),
               )
@@ -601,57 +612,79 @@ export function HousePanel({
           </button>
         </div>
       )}
-      {s.doubted && words?.doubt && (
+      {objection && (
+        <blockquote className="notice" data-kind="objection">
+          <p>
+            <strong>The code no longer follows this memory.</strong>{" "}
+            <span dir="auto">{objection.says}</span>
+          </p>
+          <footer>A check, {since(objection.at * 1000, t)}</footer>
+        </blockquote>
+      )}
+      {doubt && (
         <blockquote className="notice">
-          <p dir="auto">{words.doubt.says}</p>
+          <p dir="auto">{doubt.says}</p>
           <footer>
-            {!words.doubt.by
+            {!doubt.by
               ? "A check"
-              : words.doubt.agent
-                ? whose(words.doubt.by, words.doubt.agent, data.you)
-                : words.doubt.by === data.you
+              : doubt.agent
+                ? whose(doubt.by, doubt.agent, data.you)
+                : doubt.by === data.you
                   ? "You or your agent"
-                  : words.doubt.by}
-            , {since(words.doubt.at * 1000, t)}
+                  : doubt.by}
+            , {since(doubt.at * 1000, t)}
           </footer>
         </blockquote>
       )}
-      {live && !s.gone && writing === null && (
+      {live && !gone && writing === null && (
         <div className="deeds">
-          <button
-            type="button"
-            className="deed first"
-            disabled={busy || !words}
-            onClick={stillTrue}
-          >
-            {s.doubted ? "The memory is right" : "Still true"}
-          </button>
+          {(h.mine || !objects) && (
+            <button
+              type="button"
+              className="deed first"
+              disabled={busy || !sure}
+              onClick={stillTrue}
+            >
+              {doubted || objects ? "The memory is right" : "Still true"}
+            </button>
+          )}
+          {h.mine && objects && (
+            <button
+              type="button"
+              className="deed"
+              title="Retires the memory. You can put it back."
+              disabled={busy || !sure}
+              onClick={() => act(() => api(path, { method: "DELETE" }))}
+            >
+              The change was meant
+            </button>
+          )}
           {h.mine ? (
             <button
               type="button"
               className="deed"
-              disabled={busy || !words}
+              disabled={busy || !sure}
               onClick={() => write("rewrite")}
             >
               Rewrite
             </button>
           ) : (
-            !s.doubted && (
+            !doubted && (
               <button
                 type="button"
                 className="deed"
-                disabled={busy || !words}
+                disabled={busy || !sure}
                 onClick={() => write("doubt")}
               >
                 Dispute
               </button>
             )
           )}
-          {h.mine && (
+          {h.mine && !objects && (
             <button
               type="button"
               className="deed quiet"
-              disabled={busy || !words}
+              disabled={busy || !sure}
               onClick={() => {
                 if (window.confirm("Retire this memory? It stays in history."))
                   void act(() => api(path, { method: "DELETE" }));
@@ -662,9 +695,10 @@ export function HousePanel({
           )}
         </div>
       )}
-      {live && s.doubted && !h.mine && (
+      {live && (doubted || objects) && !h.mine && (
         <p className="facts">
-          Only {words?.owner ?? "its author"} can rewrite it.
+          Only {words?.owner ?? "its author"} can{" "}
+          {objects ? "settle" : "rewrite"} it.
         </p>
       )}
       {writing && (
@@ -676,7 +710,7 @@ export function HousePanel({
               writing === "rewrite"
                 ? api(path, {
                     method: "PATCH",
-                    body: { content: draft.trim() },
+                    body: { content: draft.trim(), expectedContent: from },
                   })
                 : api(`${path}/staleness`, {
                     method: "PUT",

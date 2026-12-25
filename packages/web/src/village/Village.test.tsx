@@ -8,6 +8,7 @@ import {
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { App } from "../App";
 import type { VillageMap, Words } from "./data";
+import { birdAt } from "./MapView";
 
 const now = Math.floor(Date.now() / 1000);
 const HOUR = 3600;
@@ -18,10 +19,15 @@ const FULL =
 let asked: { method: string; path: string; body?: unknown }[];
 let map: VillageMap;
 let words: Words;
+/** Paths the server refuses, with the status and its words. */
+let refuse: Record<string, [status: number, error: string]>;
+let results: { id: string }[];
 const reads = () => asked.filter((a) => a.path === "/village").length;
 
 beforeEach(() => {
   asked = [];
+  refuse = {};
+  results = [];
   map = {
     you: "ada",
     total: 2,
@@ -55,7 +61,6 @@ beforeEach(() => {
   words = {
     owner: "ada",
     agent: "pi",
-    scope: "team",
     versions: [
       {
         text: "The poller asks as often as it likes.",
@@ -71,6 +76,7 @@ beforeEach(() => {
       agent: null,
       at: now - 30 * HOUR,
     },
+    objection: null,
     retired: null,
     together: [],
   };
@@ -109,15 +115,20 @@ beforeEach(() => {
         path,
         ...(init.body ? { body: JSON.parse(String(init.body)) } : {}),
       });
+      const no = refuse[path];
+      if (no) return Response.json({ error: no[1] }, { status: no[0] });
+      if (method === "PATCH" || method === "DELETE") return Response.json({});
       if (method === "PUT") {
         delete map.houses[0]?.doubt;
-        words = { ...words, doubt: null };
+        delete map.houses[0]?.objects;
+        words = { ...words, doubt: null, objection: null };
         return Response.json({});
       }
       const answers: Record<string, unknown> = {
         "/whoami": { name: "ada" },
         "/projects": { items: [] },
         "/setup": { name: "ada", memories: 2 },
+        "/search": { results },
         "/village": map,
         "/village/houses/m2": words,
       };
@@ -208,12 +219,198 @@ test("the map is read again on return after a while, and never while hidden", as
   await screen.findByRole("application");
   expect(reads()).toBe(1);
   const hidden = vi.spyOn(document, "hidden", "get");
-  const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 11 * 60_000);
+  vi.spyOn(Date, "now").mockReturnValue(Date.now() + 11 * 60_000);
   hidden.mockReturnValue(true);
   document.dispatchEvent(new Event("visibilitychange"));
   expect(reads()).toBe(1);
   hidden.mockReturnValue(false);
   document.dispatchEvent(new Event("visibilitychange"));
   expect(reads()).toBe(2);
-  clock.mockRestore();
+});
+
+/** Comes back to the tab after a while, so the map is read again. */
+const comeBack = async () => {
+  const before = reads();
+  vi.spyOn(Date, "now").mockReturnValue(Date.now() + 11 * 60_000);
+  document.dispatchEvent(new Event("visibilitychange"));
+  await waitFor(() => expect(reads()).toBe(before + 1));
+};
+
+test("a refused map takes every memory off the page", async () => {
+  render(<App />);
+  await screen.findByRole("button", { name: /^The poller asks/ });
+  refuse["/village"] = [403, "no"];
+  await comeBack();
+  expect((await screen.findByRole("alert")).textContent).toMatch(/didn't load/);
+  expect(screen.queryByRole("application")).toBeNull();
+  expect(document.body.textContent).not.toMatch(/poller/);
+});
+
+test("a token that has ended goes back to sign-in at once", async () => {
+  render(<App />);
+  await screen.findByRole("application");
+  refuse["/village"] = [401, "invalid token"];
+  await comeBack();
+  expect(await screen.findByLabelText("API token")).toBeTruthy();
+  expect(document.body.textContent).not.toMatch(/poller/);
+});
+
+test("when the server is only away, the map stays and says it may be old", async () => {
+  render(<App />);
+  const row = await screen.findByRole("button", { name: /^The poller asks/ });
+  refuse["/village"] = [500, "oops"];
+  await comeBack();
+  expect((await screen.findByRole("alert")).textContent).toMatch(/may be old/);
+  expect(row.isConnected).toBe(true);
+});
+
+test("another account in another tab replaces the page, and a late answer to the first is dropped", async () => {
+  const answer = vi.mocked(fetch).getMockImplementation() as typeof fetch;
+  const first = map;
+  let late: (() => void) | undefined;
+  render(<App />);
+  await screen.findByRole("button", { name: /^The poller asks/ });
+  vi.mocked(fetch).mockImplementation(async (url, init) => {
+    const { authorization } = (init as RequestInit).headers as Record<
+      string,
+      string
+    >;
+    if (url === "/api/village" && authorization === "Bearer imp_ok") {
+      asked.push({ method: "GET", path: "/village" });
+      await new Promise<void>((go) => {
+        late = go;
+      });
+      return Response.json(first);
+    }
+    return answer(url, init);
+  });
+  await comeBack();
+  map = { ...map, you: "bo", total: 0, houses: [], concepts: [], projects: [] };
+  localStorage.setItem("impression.token", "imp_bo");
+  window.dispatchEvent(new StorageEvent("storage"));
+  expect(await screen.findByText("Room to settle")).toBeTruthy();
+  late?.();
+  await new Promise((r) => setTimeout(r, 20));
+  expect(document.body.textContent).not.toMatch(/poller/);
+});
+
+test("a memory you may no longer read loses its words", async () => {
+  history.replaceState(null, "", "/?house=m1");
+  render(<App />);
+  await screen.findByText(/only after they agree in writing/);
+  refuse["/village/houses/m2"] = [404, "not found"];
+  await comeBack();
+  expect((await screen.findByRole("alert")).textContent).toMatch(
+    /isn't here any more/,
+  );
+  expect(document.querySelector("article")?.textContent).not.toMatch(/poller/);
+  // The map still has its title, so it is read again too, and once is enough.
+  await waitFor(() => expect(reads()).toBe(3));
+  await new Promise((r) => setTimeout(r, 20));
+  expect(reads()).toBe(3);
+});
+
+const object = (mine: boolean) => {
+  const house = map.houses[0] as VillageMap["houses"][number];
+  delete house.doubt;
+  if (!mine) delete house.mine;
+  house.objects = now - 30 * HOUR;
+  words = {
+    ...words,
+    owner: mine ? "ada" : "bo",
+    doubt: null,
+    objection: { says: "The code polls 40 times.", at: now - 30 * HOUR },
+  };
+};
+
+test.each([
+  ["The memory is right", "PUT", "/memories/m2/staleness"],
+  ["The change was meant", "DELETE", "/memories/m2"],
+])(
+  "the author settles an objection in one step: %s",
+  async (name, method, path) => {
+    object(true);
+    render(<App />);
+    await screen.findByText("One memory objects to the code");
+    fireEvent.click(screen.getByRole("button", { name: /^The poller asks/ }));
+    expect(await screen.findByText("The code polls 40 times.")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Still true" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name }));
+    await waitFor(() =>
+      expect(asked.some((a) => a.method === method && a.path === path)).toBe(
+        true,
+      ),
+    );
+  },
+);
+
+test("a teammate reads the objection but can't settle it", async () => {
+  object(false);
+  history.replaceState(null, "", "/?house=m1");
+  render(<App />);
+  expect(await screen.findByText("The code polls 40 times.")).toBeTruthy();
+  expect(screen.getByText(/Only bo can settle it/)).toBeTruthy();
+  for (const name of [
+    "The memory is right",
+    "The change was meant",
+    "Still true",
+  ])
+    expect(screen.queryByRole("button", { name })).toBeNull();
+});
+
+test("an objection the map hasn't heard of still shows before it can be settled", async () => {
+  object(true);
+  delete map.houses[0]?.objects;
+  history.replaceState(null, "", "/?house=m1");
+  render(<App />);
+  expect(await screen.findByText("The code polls 40 times.")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Still true" })).toBeNull();
+});
+
+test("a rewrite never overwrites somebody else's, and keeps the draft", async () => {
+  history.replaceState(null, "", "/?house=m1");
+  render(<App />);
+  await screen.findByText(/only after they agree in writing/);
+  const said = "this memory changed since you opened it, so nothing was saved";
+  refuse["/memories/m2"] = [409, said];
+  fireEvent.click(screen.getByRole("button", { name: "Rewrite" }));
+  const box = screen.getByLabelText("What it should say");
+  fireEvent.change(box, { target: { value: "Ask less often." } });
+  // Somebody else's wording arrives while the draft is open.
+  words = {
+    ...words,
+    versions: [{ text: "Newer words.", at: now, reason: "" }],
+  };
+  await comeBack();
+  await screen.findByText("Newer words.");
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  expect((await screen.findByRole("alert")).textContent).toBe(said);
+  expect(asked.find((a) => a.method === "PATCH")?.body).toEqual({
+    content: "Ask less often.",
+    expectedContent: FULL,
+  });
+  expect(
+    (screen.getByLabelText("What it should say") as HTMLTextAreaElement).value,
+  ).toBe("Ask less often.");
+});
+
+test("a match that leaves the map leaves the results, and no other takes its place", async () => {
+  results = [{ id: "m3" }];
+  render(<App />);
+  const box = await screen.findByLabelText("Search memories");
+  fireEvent.change(box, { target: { value: "deploy" } });
+  await screen.findByText("1 house");
+  // It was the last house; then a different one is last.
+  map = { ...map, total: 1, houses: map.houses.slice(0, 1) };
+  results = [];
+  await comeBack();
+  await screen.findByText("Nothing about “deploy”");
+  expect(document.querySelector(".indoors .rows")?.childElementCount).toBe(0);
+});
+
+test("with reduced motion the robin is there at once", () => {
+  const to = { x: 10, y: 20 };
+  const bird = { at: to, from: to, to, since: 0 };
+  expect(birdAt(bird, 300, false).flying).toBe(true);
+  expect(birdAt(bird, 300, true)).toEqual({ at: to, flying: false });
 });

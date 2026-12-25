@@ -3,8 +3,8 @@ import { type SQL, sql } from "drizzle-orm";
 import { Hono } from "hono";
 import { compress } from "hono/compress";
 import { z } from "zod";
-import { memoryVisible } from "./access.js";
-import type { AuthEnv } from "./auth.js";
+import { type Access, memoryVisible } from "./access.js";
+import { type AuthEnv, END_USER_HEADER } from "./auth.js";
 import type { Db } from "./db/client.js";
 
 /** Most houses one map holds. Above it the browser takes too long over each frame. */
@@ -17,7 +17,7 @@ const MAX_VISITS = 400;
 /** Characters of a memory the map carries: enough for a sign or a row. */
 const TITLE_CHARS = 84;
 /** Part of the ETag. Raise it when the shape of the map changes, so browsers drop their copy. */
-const MAP_FORMAT = 1;
+const MAP_FORMAT = 2;
 
 /**
  * A memory on the map, through all its rewrites. Times are in seconds. `project`
@@ -42,6 +42,8 @@ export interface VillageHouse {
   /** When somebody last changed it or said it still holds, if later than `built`. */
   tended?: number;
   doubt?: { by: string | null; at: number };
+  /** When the staleness check found code that breaks its reason. See objection.ts. */
+  objects?: number;
   retired?: number;
   /** Days since `since` on which your agents were given it, each followed by how many sessions. */
   calls?: number[];
@@ -77,7 +79,6 @@ export interface VillageMap {
 export interface VillageWords {
   owner: string;
   agent: string | null;
-  scope: "user" | "project" | "team";
   /** Oldest first. `reason` says why it replaced the one before. */
   versions: { text: string; at: number; reason: string }[];
   anchors: { path: string; symbol: string | null }[];
@@ -87,6 +88,8 @@ export interface VillageWords {
     agent: string | null;
     at: number;
   } | null;
+  /** What it says is wrong with the code. Only its author can settle it. */
+  objection: { says: string; at: number } | null;
   /** `undo` is the event to undo, when it was yours to retire. */
   retired: { at: number; reason: string; undo: string | null } | null;
   /** Memories your agents were given in the same sessions, and in how many. */
@@ -101,10 +104,37 @@ const REWORDED = sql.raw(
   "e.kind IN ('edited', 'merged') AND e.detail->>'before' IS NOT NULL AND e.undone_by IS NULL",
 );
 
+/** Runs a query over the `my_` tables, and over events and anchors only by the ids of those. */
+type Read = <T extends Record<string, unknown>>(query: SQL) => Promise<T[]>;
+
 /**
- * Reads for the village. It changes nothing, and shows only what `memoryVisible`
- * lets the Memories tab show.
+ * The one place that decides what a reader sees. Every query here goes through it and
+ * reads these in place of the real tables, so a count, visit or companion can't take in
+ * a memory or project the Memories tab wouldn't show. Embeddings aren't among the columns.
  */
+async function reader(db: Db, access: Access, me: string): Promise<Read> {
+  const ids = await access.projectIds(db);
+  const reach =
+    ids === null ? sql`true` : sql`id = ANY(${`{${ids.join()}}`}::uuid[])`;
+  const mine = sql`
+    my_projects AS NOT MATERIALIZED (SELECT id, key, name, created_at FROM projects WHERE ${reach}),
+    my_memories AS NOT MATERIALIZED (
+      SELECT m.id, m.superseded_by, m.project_id, m.scope, m.owner, m.agent, m.content, m.tags, m.status,
+        m.stale_reason, m.objection, m.created_at, m.updated_at
+      FROM memories m WHERE ${await memoryVisible(db, access, me, "m")}),
+    my_serves AS NOT MATERIALIZED (
+      SELECT s.id, s.memory_id, s.project_id, s.session_key, s.agent, s.created_at
+      FROM memory_serves s JOIN my_memories m ON m.id = s.memory_id
+      WHERE s.principal = ${me} AND (s.project_id IS NULL OR s.project_id IN (SELECT id FROM my_projects))),
+    my_concepts AS NOT MATERIALIZED (
+      SELECT id, project_id, name, summary, created_at, updated_at FROM concepts
+      WHERE owner = ${me} AND project_id IN (SELECT id FROM my_projects))`;
+  return async <T extends Record<string, unknown>>(query: SQL) =>
+    // A plain list: the driver's own carries the query and its columns.
+    [...(await db.execute(sql`WITH ${mine} ${query}`))] as T[];
+}
+
+/** Reads for the village. It changes nothing. */
 export function villageRoutes(
   db: Db,
   { maxHouses = MAX_HOUSES }: { maxHouses?: number } = {},
@@ -115,42 +145,36 @@ export function villageRoutes(
   /** Everything the map draws, or a 304 when nothing on it has changed. */
   app.get("/", async (c) => {
     const me = c.get("principal");
-    const access = c.get("access");
-    const visible = await memoryVisible(db, access, me, "m");
-    // A sum, unlike a latest time, also moves when a slow transaction commits an older change.
-    const [stamp] = await db.execute<{ total: number; state: string }>(sql`
-      SELECT count(*) FILTER (WHERE m.status <> 'superseded')::int AS total,
-        concat_ws('/', count(*), sum((extract(epoch from m.updated_at) * 1000000)::int8),
-          (SELECT max(created_at) FROM memory_serves WHERE principal = ${me}),
-          (SELECT concat(count(*), '-', max(updated_at)) FROM concepts WHERE owner = ${me})) AS state
-      FROM memories m WHERE ${visible}`);
+    const read = await reader(db, c.get("access"), me);
+    const today = Math.floor(Date.now() / 86_400_000) * 86_400;
+    // Hashes of single rows, summed, so one memory can't stand in for another. The
+    // staleness check sets an objection without touching updated_at.
+    const [stamp] = await read<{ total: number; state: string }>(sql`
+      SELECT count(*) FILTER (WHERE status <> 'superseded')::int AS total,
+        concat_ws('/', count(*),
+          sum(hashtextextended(concat_ws(' ', id, updated_at, status, objection IS NULL), 0)),
+          (SELECT concat(count(*), '-', max(created_at)) FROM my_serves),
+          (SELECT concat(count(*), '-', sum(hashtextextended(concat_ws(' ', id, updated_at), 0))) FROM my_concepts)) AS state
+      FROM my_memories`);
+    // The day is in it because calls, visits and the usual number of them are counted from today.
     const etag = `W/"${createHash("sha256")
-      .update(
-        JSON.stringify([
-          MAP_FORMAT,
-          maxHouses,
-          me,
-          await access.projectIds(db),
-          stamp,
-        ]),
-      )
+      .update(JSON.stringify([MAP_FORMAT, maxHouses, me, today, stamp]))
       .digest("base64url")
       .slice(0, 27)}"`;
     // The browser may keep the map, but asks each time whether it still holds.
     c.header("Cache-Control", "private, no-cache");
-    c.header("Vary", "Authorization");
+    c.header("Vary", `Authorization, ${END_USER_HEADER}`);
     c.header("ETag", etag);
     if (c.req.header("if-none-match") === etag) return c.body(null, 304);
-    return c.json(await readMap(db, me, visible, stamp?.total ?? 0, maxHouses));
+    return c.json(await readMap(read, me, today, stamp?.total ?? 0, maxHouses));
   });
 
   app.get("/houses/:id", async (c) => {
     const id = c.req.param("id");
     const words = z.uuid().safeParse(id).success
       ? await readWords(
-          db,
+          await reader(db, c.get("access"), c.get("principal")),
           c.get("principal"),
-          await memoryVisible(db, c.get("access"), c.get("principal"), "m"),
           id,
         )
       : null;
@@ -160,16 +184,14 @@ export function villageRoutes(
 
   app.get("/lanes/:id", async (c) => {
     const id = c.req.param("id");
-    const ids = await c.get("access").projectIds(db);
+    const read = await reader(db, c.get("access"), c.get("principal"));
     const [lane] = z.uuid().safeParse(id).success
-      ? await db.execute<{ summary: string; project: string }>(
-          sql`SELECT summary, project_id AS project FROM concepts WHERE id = ${id} AND owner = ${c.get("principal")}`,
+      ? await read<{ summary: string }>(
+          sql`SELECT summary FROM my_concepts WHERE id = ${id}`,
         )
       : [];
     c.header("Cache-Control", "no-store");
-    return lane && (ids === null || ids.includes(lane.project))
-      ? c.json({ summary: lane.summary })
-      : c.json({ error: "not found" }, 404);
+    return lane ? c.json(lane) : c.json({ error: "not found" }, 404);
   });
   return app;
 }
@@ -191,30 +213,31 @@ interface HouseRow extends WordingRow {
   doubted: boolean;
   doubt_by: string | null;
   doubt_at: string | null;
+  objects_at: string | null;
   retired_at: string | null;
 }
 
 async function readMap(
-  db: Db,
+  read: Read,
   me: string,
-  visible: SQL,
+  today: number,
   total: number,
   maxHouses: number,
 ): Promise<VillageMap> {
-  const today = Math.floor(Date.now() / 86_400_000) * 86_400;
   const since = today - CALL_DAYS * 86_400;
   const tracksFrom = today - TRACK_DAYS * 86_400;
   const wording = sql`m.id, m.superseded_by, ${seconds("m.created_at")} AS born,
-    (SELECT c.id FROM concept_memories cm JOIN concepts c ON c.id = cm.concept_id
-     WHERE cm.memory_id = m.id AND c.owner = ${me} ORDER BY c.created_at LIMIT 1) AS concept,
+    (SELECT c.id FROM concept_memories cm JOIN my_concepts c ON c.id = cm.concept_id
+     WHERE cm.memory_id = m.id ORDER BY c.created_at LIMIT 1) AS concept,
     (SELECT array_agg(${seconds("e.created_at")} ORDER BY e.created_at) FROM memory_events e
      WHERE e.memory_id = m.id AND ${REWORDED}) AS edits`;
   const last = (kind: string, col: string) =>
     sql.raw(`(SELECT ${col} FROM memory_events e WHERE e.memory_id = m.id AND e.kind = '${kind}'
       AND e.undone_by IS NULL ORDER BY e.created_at DESC LIMIT 1)`);
   const at = "extract(epoch from e.created_at)::int8";
+  const objects = sql`(m.objection IS NOT NULL AND m.status <> 'retired')`;
   const [current, replaced] = await Promise.all([
-    db.execute<HouseRow>(sql`
+    read<HouseRow>(sql`
         SELECT ${wording}, m.project_id AS project, left(m.content, ${TITLE_CHARS}) AS title,
           (SELECT k FROM unnest(ARRAY['decision', 'gotcha', 'command', 'setup']) WITH ORDINALITY AS x(k, n)
            WHERE k = ANY(m.tags) ORDER BY n LIMIT 1) AS kind,
@@ -222,28 +245,29 @@ async function readMap(
           m.status = 'possibly_stale' AS doubted,
           CASE WHEN m.status = 'possibly_stale' THEN ${last("flagged", "e.principal")} END AS doubt_by,
           CASE WHEN m.status = 'possibly_stale' THEN ${last("flagged", at)} END AS doubt_at,
+          CASE WHEN ${objects} THEN coalesce(${last("objected", at)}, ${seconds("m.updated_at")}) END AS objects_at,
           CASE WHEN m.status = 'retired' THEN coalesce(${last("retired", at)}, ${seconds("m.updated_at")}) END AS retired_at
-        FROM memories m WHERE ${visible} AND m.status <> 'superseded'
-        ORDER BY m.status = 'possibly_stale' DESC, m.status = 'retired', m.created_at DESC, m.id
+        FROM my_memories m WHERE m.status <> 'superseded'
+        ORDER BY m.status = 'possibly_stale' OR ${objects} DESC, m.status = 'retired', m.created_at DESC, m.id
         LIMIT ${maxHouses}`),
-    db.execute<WordingRow>(sql`
-        SELECT ${wording} FROM memories m WHERE ${visible} AND m.status = 'superseded'
+    read<WordingRow>(sql`
+        SELECT ${wording} FROM my_memories m WHERE m.status = 'superseded'
         ORDER BY m.created_at DESC, m.id LIMIT ${maxHouses * 2}`),
   ]);
   const shown = `{${[...current, ...replaced].map((m) => m.id).join()}}`;
   const [concepts, called, visited, [recent]] = await Promise.all([
-    db.execute<{ id: string; project: string; name: string; at: string }>(sql`
+    read<{ id: string; project: string; name: string; at: string }>(sql`
         SELECT id, project_id AS project, name, ${seconds("created_at")} AS at
-        FROM concepts WHERE owner = ${me} ORDER BY created_at, id`),
-    db.execute<{ memory: string; days: string }>(sql`
+        FROM my_concepts ORDER BY created_at, id`),
+    read<{ memory: string; days: string }>(sql`
         SELECT memory, string_agg(day || ' ' || n, ' ' ORDER BY day) AS days
         FROM (SELECT s.memory_id AS memory, (${seconds("s.created_at")} - ${since}) / 86400 AS day,
             count(DISTINCT ${VISIT}) AS n
-          FROM memory_serves s
-          WHERE s.principal = ${me} AND s.created_at >= to_timestamp(${since})
+          FROM my_serves s
+          WHERE s.created_at >= to_timestamp(${since})
             AND s.memory_id = ANY(${shown}::uuid[]) GROUP BY 1, 2) d
         GROUP BY memory`),
-    db.execute<{
+    read<{
       key: string;
       project: string | null;
       agent: string | null;
@@ -254,22 +278,20 @@ async function readMap(
           string_agg(memory || ' ' || at, ' ' ORDER BY at) AS stops
         FROM (SELECT ${VISIT} AS key, s.memory_id AS memory, min(s.project_id::text) AS project,
             min(s.agent) AS agent, min(${seconds("s.created_at")}) AS at
-          FROM memory_serves s
-          WHERE s.principal = ${me} AND s.created_at >= to_timestamp(${tracksFrom}) GROUP BY 1, 2) d
+          FROM my_serves s
+          WHERE s.created_at >= to_timestamp(${tracksFrom}) GROUP BY 1, 2) d
         GROUP BY key ORDER BY min(at) DESC LIMIT ${MAX_VISITS}`),
-    db.execute<{ n: number }>(sql`
-        SELECT count(DISTINCT ${VISIT})::int AS n FROM memory_serves s
-        WHERE s.principal = ${me} AND s.created_at > now() - interval '28 days'`),
+    read<{ n: number }>(sql`
+        SELECT count(DISTINCT ${VISIT})::int AS n FROM my_serves s
+        WHERE s.created_at >= to_timestamp(${today - 28 * 86_400})`),
   ]);
   const projectIds = [
     ...new Set(current.flatMap((m) => (m.project ? [m.project] : []))),
   ];
   const projects = projectIds.length
-    ? await db.execute<VillageMap["projects"][number]>(
-        sql`SELECT id, key, name FROM projects WHERE id IN (${sql.join(
-          projectIds.map((id) => sql`${id}::uuid`),
-          sql`, `,
-        )}) ORDER BY created_at, id`,
+    ? await read<VillageMap["projects"][number]>(
+        sql`SELECT id, key, name FROM my_projects WHERE id = ANY(${`{${projectIds.join()}}`}::uuid[])
+          ORDER BY created_at, id`,
       )
     : [];
   const projectAt = new Map(projects.map((p, i) => [p.id, i]));
@@ -315,6 +337,7 @@ async function readMap(
       ...(m.doubted && {
         doubt: { by: m.doubt_by, at: Number(m.doubt_at ?? m.tended) },
       }),
+      ...(m.objects_at && { objects: Number(m.objects_at) }),
       ...(m.retired_at && { retired: Number(m.retired_at) }),
       ...(days.size > 0 && {
         calls: [...days].sort((a, b) => a[0] - b[0]).flat(),
@@ -359,7 +382,7 @@ async function readMap(
     since,
     tracksFrom,
     usual: Math.round(((recent?.n ?? 0) / 28) * 100) / 100,
-    projects: [...projects],
+    projects,
     concepts: lanes,
     houses: built.map((b) => b.house),
     visits,
@@ -384,35 +407,35 @@ function history<T extends { id: string }>(
 }
 
 async function readWords(
-  db: Db,
+  read: Read,
   me: string,
-  visible: SQL,
   id: string,
 ): Promise<VillageWords | null> {
   const cols = sql.raw(
-    "m.id, m.superseded_by, m.content, m.scope, m.status, m.stale_reason, m.owner, m.agent, m.created_at, m.updated_at",
+    "m.id, m.superseded_by, m.content, m.status, m.stale_reason, m.objection, m.owner, m.agent, m.created_at, m.updated_at",
   );
-  const rows = await db.execute<{
+  const rows = await read<{
     id: string;
     superseded_by: string | null;
     content: string;
-    scope: VillageWords["scope"];
     status: string;
     stale_reason: string | null;
+    objection: string | null;
     owner: string;
     agent: string | null;
     born: string;
     tended: string;
   }>(sql`
-    WITH RECURSIVE wording AS (
-      SELECT ${cols} FROM memories m WHERE m.id = ${id} AND m.status <> 'superseded' AND ${visible}
-      UNION
-      SELECT ${cols} FROM memories m JOIN wording w ON m.superseded_by = w.id
-      WHERE m.status = 'superseded' AND ${visible}
-    )
-    SELECT id, superseded_by, content, scope, status, stale_reason, owner, agent,
+    SELECT id, superseded_by, content, status, stale_reason, objection, owner, agent,
       ${seconds("created_at")} AS born, ${seconds("updated_at")} AS tended
-    FROM wording ORDER BY created_at, id`);
+    FROM (
+      WITH RECURSIVE wording AS (
+        SELECT ${cols} FROM my_memories m WHERE m.id = ${id} AND m.status <> 'superseded'
+        UNION
+        SELECT ${cols} FROM my_memories m JOIN wording w ON m.superseded_by = w.id
+        WHERE m.status = 'superseded'
+      ) SELECT * FROM wording) w
+    ORDER BY created_at, id`);
   const m = rows.find((r) => r.id === id);
   if (!m) return null;
   const wordings = history(m, (w) => rows.filter((r) => r.superseded_by === w));
@@ -421,7 +444,7 @@ async function readWords(
     sql`, `,
   );
   const [events, anchors, together] = await Promise.all([
-    db.execute<{
+    read<{
       id: string;
       memory: string;
       kind: string;
@@ -435,32 +458,30 @@ async function readWords(
         CASE WHEN ${REWORDED} THEN e.detail->>'before' END AS before, ${seconds("e.created_at")} AS at
       FROM memory_events e
       WHERE e.memory_id IN (${ids}) AND e.undone_by IS NULL
-        AND e.kind IN ('rewritten', 'superseded', 'merged', 'edited', 'retired', 'flagged')
+        AND e.kind IN ('rewritten', 'superseded', 'merged', 'edited', 'retired', 'flagged', 'objected')
       ORDER BY e.created_at`),
-    db.execute<{ path: string; symbol: string | null }>(
+    read<{ path: string; symbol: string | null }>(
       sql`SELECT DISTINCT path, symbol FROM anchors WHERE memory_id = ${id} ORDER BY path, symbol`,
     ),
-    db.execute<{ id: string; times: number }>(sql`
-      WITH called AS (
-        SELECT session_key FROM memory_serves
-        WHERE memory_id IN (${ids}) AND principal = ${me} AND session_key IS NOT NULL
-        GROUP BY 1 ORDER BY max(created_at) DESC LIMIT 200)
+    read<{ id: string; times: number }>(sql`
       SELECT m.id, count(DISTINCT s.session_key)::int AS times
-      FROM called JOIN memory_serves s USING (session_key) JOIN memories m ON m.id = s.memory_id
-      WHERE s.principal = ${me} AND m.id NOT IN (${ids})
-        AND m.status IN ('active', 'possibly_stale') AND ${visible}
+      FROM (SELECT session_key FROM my_serves
+          WHERE memory_id IN (${ids}) AND session_key IS NOT NULL
+          GROUP BY 1 ORDER BY max(created_at) DESC LIMIT 200) called
+        JOIN my_serves s USING (session_key) JOIN my_memories m ON m.id = s.memory_id
+      WHERE m.id NOT IN (${ids}) AND m.status IN ('active', 'possibly_stale')
       GROUP BY m.id HAVING count(DISTINCT s.session_key) > 2
       ORDER BY times DESC, m.id LIMIT 30`),
   ]);
   const latest = (memory: string, ...kinds: string[]) =>
     events.findLast((e) => e.memory === memory && kinds.includes(e.kind));
   const flag = latest(id, "flagged");
+  const objected = latest(id, "objected");
   const gone = latest(id, "retired");
   return {
     owner: m.owner,
     // Extraction names itself as the agent, which tells a person nothing.
     agent: m.agent === "extraction" ? null : m.agent,
-    scope: m.scope,
     versions: wordings.flatMap((w, i) => {
       const edits = events.filter(
         (e) => e.memory === w.id && e.before !== null,
@@ -477,7 +498,7 @@ async function readWords(
         }),
       );
     }),
-    anchors: [...anchors],
+    anchors,
     doubt:
       m.status === "possibly_stale"
         ? {
@@ -487,6 +508,10 @@ async function readWords(
             at: Number(flag?.at ?? m.tended),
           }
         : null,
+    objection:
+      m.objection !== null && m.status !== "retired"
+        ? { says: m.objection, at: Number(objected?.at ?? m.tended) }
+        : null,
     retired:
       m.status === "retired"
         ? {
@@ -495,6 +520,6 @@ async function readWords(
             undo: m.owner === me ? (gone?.id ?? null) : null,
           }
         : null,
-    together: [...together],
+    together,
   };
 }

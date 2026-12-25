@@ -7,6 +7,8 @@ export interface Standing {
   versions: number;
   isNew: boolean;
   doubted: boolean;
+  /** It says the code is wrong. */
+  objects: boolean;
   gone: boolean;
   /** Days since an agent was given it or a person tended it. */
   quiet: number;
@@ -46,6 +48,7 @@ export function standing(h: House, t: number): Standing {
     versions,
     isNew: born <= t && born >= tonight,
     doubted: !gone && h.doubt !== null && h.doubt.at <= t,
+    objects: !gone && h.objects !== null && h.objects <= t,
     gone,
     quiet,
     cover: quiet < 21 ? 0 : quiet < 45 ? 1 : quiet < 90 ? 2 : 3,

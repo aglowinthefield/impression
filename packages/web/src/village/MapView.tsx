@@ -36,6 +36,26 @@ export const still = () =>
   matchMedia("(prefers-reduced-motion: reduce)").matches;
 /** How far out the view goes: far enough for a village of 1,500 or forty small ones. */
 const FURTHEST = 0.07;
+interface Bird {
+  at: Point;
+  from: Point;
+  to: Point;
+  since: number;
+}
+const FLIGHT = 900;
+/** Where the robin is on her way. With reduced motion she is there already. */
+export function birdAt(b: Bird, now: number, quiet: boolean) {
+  const k = quiet ? 1 : Math.min(1, (now - b.since) / FLIGHT);
+  if (k === 1) return { at: b.to, flying: false };
+  const e = k * k * (3 - 2 * k);
+  return {
+    at: {
+      x: b.from.x + (b.to.x - b.from.x) * e,
+      y: b.from.y + (b.to.y - b.from.y) * e - Math.sin(k * Math.PI) * 60,
+    },
+    flying: true,
+  };
+}
 const CAMERA_KEY = "impression.village.camera";
 
 export function MapView({
@@ -89,12 +109,7 @@ export function MapView({
     at: number;
     ms: number;
   } | null>(null);
-  const bird = useRef<{
-    at: Point;
-    from: Point;
-    to: Point;
-    since: number;
-  } | null>(null);
+  const bird = useRef<Bird | null>(null);
   const stale = useRef(true);
   /** When the view last moved. */
   const swept = useRef(0);
@@ -325,15 +340,9 @@ export function MapView({
       const c = cam.current;
       if (!c) return;
       const b = bird.current;
-      const flying = b !== null && now - b.since < 900;
-      if (b) {
-        const k = Math.min(1, (now - b.since) / 900);
-        const e = k * k * (3 - 2 * k);
-        b.at = {
-          x: b.from.x + (b.to.x - b.from.x) * e,
-          y: b.from.y + (b.to.y - b.from.y) * e - Math.sin(k * Math.PI) * 60,
-        };
-      }
+      const perch = b && birdAt(b, now, quiet);
+      const flying = perch?.flying ?? false;
+      if (b && perch) b.at = perch.at;
       const beat = quiet ? 0 : Math.floor(now / 83);
       const drawAir = stale.current || flying || beat !== beatWas;
       if (!drawAir) return;
@@ -406,7 +415,11 @@ export function MapView({
           );
       flat();
       const mark = Math.max(0.62, Math.min(1.15, c.z));
-      const onTop = (i: number, kind: "doubt" | "new", dx: number) => {
+      const onTop = (
+        i: number,
+        kind: "doubt" | "objection" | "new",
+        dx: number,
+      ) => {
         const at = toScreen(top(i));
         actx.save();
         actx.translate(at.x + dx * c.z, at.y);
@@ -417,6 +430,7 @@ export function MapView({
       scene.standings.forEach((s, i) => {
         if (!s.built || (scene.found && !scene.found.has(i))) return;
         if (s.isNew) onTop(i, "new", -3);
+        if (s.objects) onTop(i, "objection", s.doubted ? -3 : 16);
         if (s.doubted) onTop(i, "doubt", 13);
       });
       for (const [i, strong] of [

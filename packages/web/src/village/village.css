@@ -366,6 +366,9 @@
   stroke: var(--alarm);
   fill: var(--alarm);
 }
+.mark[data-kind="objection"] {
+  stroke: var(--alarm);
+}
 .mark[data-kind="new"] {
   stroke: var(--pen);
 }
@@ -387,6 +390,9 @@
 .tally [data-is="doubt"] {
   background: var(--alarm);
   border-color: var(--alarm);
+}
+.tally [data-is="objection"] {
+  border: 2px solid var(--alarm);
 }
 .tally [data-is="new"] {
   background: var(--pen);
@@ -433,6 +439,14 @@
   border-radius: 50%;
   background: var(--alarm);
   border: 1px solid var(--ink);
+}
+/* The memory's own placard, not somebody's note on its door. */
+.notice[data-kind="objection"] {
+  border: 2px solid var(--alarm);
+  rotate: 0.5deg;
+}
+.notice[data-kind="objection"]::before {
+  display: none;
 }
 .notice p {
   font-size: 14.5px;

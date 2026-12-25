@@ -19,6 +19,7 @@ export interface VillageMap {
     built: number[];
     tended?: number;
     doubt?: { by: string | null; at: number };
+    objects?: number;
     retired?: number;
     calls?: number[];
   }[];
@@ -35,7 +36,6 @@ export interface VillageMap {
 export interface Words {
   owner: string;
   agent: string | null;
-  scope: "user" | "project" | "team";
   versions: { text: string; at: number; reason: string }[];
   anchors: { path: string; symbol: string | null }[];
   doubt: {
@@ -44,6 +44,8 @@ export interface Words {
     agent: string | null;
     at: number;
   } | null;
+  /** What it says is wrong with the code. Only its author can settle it. */
+  objection: { says: string; at: number } | null;
   /** `undo` is the event to undo, when it was yours to retire. */
   retired: { at: number; reason: string; undo: string | null } | null;
   together: { id: string; times: number }[];
@@ -64,6 +66,8 @@ export interface House {
   built: number[];
   tended: number;
   doubt: { by: string | null; at: number } | null;
+  /** When a check found code that breaks its reason. */
+  objects: number | null;
   retired: number | null;
   /** When your agents were given it, oldest first. Before the last week only the day is known. */
   calls: number[];
@@ -114,7 +118,12 @@ export function unpack(map: VillageMap, clock: number): VillageData {
   for (const v of visits)
     for (const [h, after] of v.stops) exact[h]?.push(v.at + after * MINUTE);
   const newest = map.houses.map((h) =>
-    Math.max(h.built.at(-1) ?? 0, h.tended ?? 0, h.retired ?? 0),
+    Math.max(
+      h.built.at(-1) ?? 0,
+      h.tended ?? 0,
+      h.objects ?? 0,
+      h.retired ?? 0,
+    ),
   );
   // This clock can run behind the server's. Nothing on the map is from the future.
   const now = Math.max(clock, ...newest.map((s) => s * 1000), ...exact.flat());
@@ -147,6 +156,7 @@ export function unpack(map: VillageMap, clock: number): VillageData {
         built,
         tended: h.tended ? h.tended * 1000 : (built.at(-1) ?? 0),
         doubt: h.doubt ? { by: h.doubt.by, at: h.doubt.at * 1000 } : null,
+        objects: h.objects ? h.objects * 1000 : null,
         retired: h.retired ? h.retired * 1000 : null,
         calls: callsOf(h.calls ?? [], exact[i] ?? [], map.since * 1000, now),
       };

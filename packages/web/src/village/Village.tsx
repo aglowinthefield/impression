@@ -23,6 +23,7 @@ import {
   VillagePanel,
 } from "./Panel";
 import { evening, standing } from "./state";
+import { useAnswer } from "./useAnswer";
 
 type Seen =
   | { kind: "letter" }
@@ -82,48 +83,54 @@ export function Village({
   project: string;
   setup?: ReactNode;
 }) {
-  const [data, setData] = useState<VillageData | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const read = useRef(0);
-  const load = useCallback(async () => {
-    try {
-      const map = await api<VillageMap>("/village");
-      read.current = Date.now();
-      setData(unpack(map, read.current));
-      setError(null);
-    } catch (e) {
-      setError((e as Error).message);
-    }
-  }, []);
+  const {
+    value: map,
+    at: readAt,
+    error,
+    reads,
+    read,
+  } = useAnswer<VillageMap>("/village");
+  const data = useMemo(() => map && unpack(map, readAt), [map, readAt]);
   useEffect(() => {
-    void load();
     // No polling. A tab you come back to after a while is read again, once.
     const back = () => {
-      if (!document.hidden && Date.now() - read.current > 10 * MINUTE)
-        void load();
+      if (!document.hidden && Date.now() - readAt > 10 * MINUTE) void read();
     };
     document.addEventListener("visibilitychange", back);
     return () => document.removeEventListener("visibilitychange", back);
-  }, [load]);
-  if (error !== null && !data)
+  }, [read, readAt]);
+  if (error && !data)
     return (
       <div className="village-away">
-        <p role="alert">The map didn't load. {error}</p>
+        <p role="alert">The map didn't load. {error.message}</p>
         {setup}
       </div>
     );
   return data ? (
-    <Standing data={data} reload={load} project={project} setup={setup} />
+    <Standing
+      data={data}
+      reads={reads}
+      old={error !== null}
+      reload={read}
+      project={project}
+      setup={setup}
+    />
   ) : null;
 }
 
 function Standing({
   data,
+  reads,
+  old,
   reload,
   project,
   setup,
 }: {
   data: VillageData;
+  /** How often the map has been read, so an open house reads its words again too. */
+  reads: number;
+  /** The last read failed, so this is the map from before. */
+  old: boolean;
   reload: () => Promise<void>;
   project: string;
   setup?: ReactNode;
@@ -170,10 +177,14 @@ function Standing({
   });
   const [loud, setLoud] = useState<string | null>(null);
   const [query, setQuery] = useState("");
-  const [found, setFound] = useState<{
-    houses: number[];
-    missing: number;
-  } | null>(null);
+  /** Ids, not places in the list: the map may be read again under them. */
+  const [matches, setMatches] = useState<string[] | null>(null);
+  const found = useMemo(() => {
+    if (!matches) return null;
+    const where = new Map(data.houses.map((h, i) => [h.id, i]));
+    const houses = matches.flatMap((id) => where.get(id) ?? []);
+    return { houses, missing: matches.length - houses.length };
+  }, [matches, data]);
 
   // Null as well when a link names a house that isn't here for you.
   const selected = useMemo(() => {
@@ -227,17 +238,19 @@ function Standing({
 
   useEffect(() => {
     const q = query.trim();
-    if (!q) return setFound(null);
+    if (!q) return setMatches(null);
     let late = false;
     const wait = setTimeout(async () => {
       const r = await api<{ results: { id: string }[] }>("/search", {
         body: { query: q, source: "web", limit: 24 },
       }).catch(() => null);
       // An answer to what you typed before.
-      if (!r || late) return;
-      const where = new Map(data.houses.map((h, i) => [h.id, i]));
-      const houses = r.results.flatMap((m) => where.get(m.id) ?? []);
-      setFound({ houses, missing: r.results.length - houses.length });
+      if (late) return;
+      const ids = r?.results.map((m) => m.id) ?? null;
+      setMatches(ids);
+      const houses = data.houses.flatMap((h, i) =>
+        ids?.includes(h.id) ? [i] : [],
+      );
       if (houses.length > 0) map.current?.visit(houses);
     }, 220);
     return () => {
@@ -298,14 +311,15 @@ function Standing({
     return () => cancelAnimationFrame(frame);
   }, [playing, data.now]);
 
-  // She worries about disputes you can settle first, then any dispute, then what is new.
+  // She worries about disputes and objections you can settle first, then any, then what is new.
   const robin = useMemo(() => {
     const ask = (f: (i: number) => boolean) =>
       data.houses.findIndex((_, i) => f(i));
     const s = (i: number) => calm[i];
+    const troubled = (i: number) => Boolean(s(i)?.doubted || s(i)?.objects);
     for (const f of [
-      (i: number) => Boolean(s(i)?.doubted && data.houses[i]?.mine),
-      (i: number) => Boolean(s(i)?.doubted),
+      (i: number) => troubled(i) && Boolean(data.houses[i]?.mine),
+      troubled,
       (i: number) => Boolean(s(i)?.isNew),
     ]) {
       const i = ask(f);
@@ -319,7 +333,9 @@ function Standing({
       ? null
       : doubt && calm[robin]?.doubted
         ? `${doubt.by ? cap(doubt.by) : "Someone"} says this is wrong. Is it?`
-        : "This one is new.";
+        : calm[robin]?.objects
+          ? "The code no longer follows this. Which is right?"
+          : "This one is new.";
 
   useEffect(() => {
     const on = (e: KeyboardEvent) => {
@@ -504,9 +520,26 @@ function Standing({
             </button>
           )}
         </div>
+        {old && (
+          <p role="alert" className="full">
+            Couldn't check for changes, so this map may be old.{" "}
+            <button
+              type="button"
+              className="textual"
+              onClick={() => void reload()}
+            >
+              Try again
+            </button>
+          </p>
+        )}
         <div aria-live="polite" key={JSON.stringify(seen)}>
           {selected !== null ? (
-            <HousePanel place={place} index={selected} onChanged={reload} />
+            <HousePanel
+              place={place}
+              index={selected}
+              reads={reads}
+              onChanged={reload}
+            />
           ) : seenLane ? (
             <LanePanel place={place} lane={seenLane} />
           ) : seen.kind === "village" ? (

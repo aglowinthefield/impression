@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, expect, test } from "vitest";
+import { afterAll, beforeAll, expect, test, vi } from "vitest";
 import { createApp } from "./app.js";
 import { createToken } from "./auth.js";
 import {
@@ -351,6 +351,176 @@ test("the map never carries a memory's whole text", async () => {
   const h = (await village(alice)).houses.find((x) => x.id === ids.everywhere);
   expect(h?.title.length).toBeLessThan(100);
   expect((await read(alice, "everywhere")).versions[0]?.text).toHaveLength(500);
+});
+
+test("sessions in a repo you can't reach any more leave nothing behind, whatever else they were given", async () => {
+  const [u] = await t.db
+    .insert(users)
+    .values({ githubId: 78, login: "dora" })
+    .returning();
+  const dora = await createToken(t.db, "dora", {
+    userId: (u as { id: string }).id,
+  });
+  const practices = await t.db
+    .insert(memories)
+    .values(
+      ["always test", "never guess"].map((content) => ({
+        scope: "user" as const,
+        owner: "dora",
+        author: "dora",
+        content,
+      })),
+    )
+    .returning({ id: memories.id });
+  const [first, second] = practices.map((m) => m.id) as [string, string];
+  const serve = (
+    memoryId: string,
+    sessionKey: string,
+    minute: number,
+    project: string | null,
+  ) => ({
+    memoryId,
+    projectId: project,
+    principal: "dora",
+    source: "core" as const,
+    sessionKey,
+    agent: sessionKey,
+    createdAt: new Date(DAY_AGO + minute * 60_000),
+  });
+  const quay = ids["third wording"] as string;
+  await t.db.insert(memoryServes).values([
+    // Both practices, three times, always in the lost repo.
+    ...["a", "b", "c"].flatMap((key) => [
+      serve(first, key, 0, projectId),
+      serve(second, key, 1, projectId),
+    ]),
+    // A session that named no repo began with a memory from the lost one.
+    serve(quay, "kept", 10, null),
+    serve(first, "kept", 15, null),
+  ]);
+  const v = await village(dora);
+  expect(v.houses).toHaveLength(2);
+  expect(v.visits).toHaveLength(1);
+  expect(v.visits[0]).toMatchObject({
+    key: "kept",
+    at: DAY_AGO / 1000 + 15 * 60,
+  });
+  expect(v.usual).toBe(0.04);
+  expect(v.houses.flatMap((h) => h.calls?.[1] ?? [])).toEqual([1]);
+  const res = await get(dora, `/village/houses/${first}`);
+  expect(((await res.json()) as VillageWords).together).toEqual([]);
+
+  // Nor does another such session show as a change.
+  const etag = async () => (await get(dora, "/village")).headers.get("etag");
+  const before = await etag();
+  await t.db.insert(memoryServes).values(serve(first, "d", 20, projectId));
+  expect(await etag()).toBe(before);
+});
+
+test("swapping one memory for another of the same age is a change", async () => {
+  // Whole milliseconds, as an import keeps them.
+  await t.db
+    .update(memories)
+    .set({ updatedAt: new Date("2026-03-01") })
+    .where(eq(memories.id, ids.doubted as string));
+  const headers = {
+    "if-none-match": (await get(bob, "/village")).headers.get("etag") as string,
+  };
+  expect((await get(bob, "/village", headers)).status).toBe(304);
+  const [gone] = await t.db
+    .update(memories)
+    .set({ scope: "project" })
+    .where(eq(memories.id, ids.doubted as string))
+    .returning();
+  const { id: _, search: _s, ...same } = gone as typeof gone & object;
+  await t.db
+    .insert(memories)
+    .values({ ...same, scope: "team", content: "came in with an import" });
+  const res = await get(bob, "/village", headers);
+  expect(res.status).toBe(200);
+  const titles = words((await res.json()) as VillageMap);
+  expect(titles).toContain("came in with an import");
+  expect(titles).not.toContain("doubted");
+});
+
+test("a new day is a change, and end users never share a copy", async () => {
+  const res = await get(alice, "/village");
+  expect(res.headers.get("vary")).toMatch(/X-Impression-End-User/i);
+  const headers = { "if-none-match": res.headers.get("etag") as string };
+  expect((await get(alice, "/village", headers)).status).toBe(304);
+  const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 86_400_000);
+  try {
+    expect((await get(alice, "/village", headers)).status).toBe(200);
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+test("a memory that objects says so on the map, and why behind its door", async () => {
+  const [m] = await t.db
+    .insert(memories)
+    .values({
+      scope: "team",
+      projectId,
+      owner: "alice",
+      author: "alice",
+      content: "poll 12 times a minute",
+      createdAt: new Date("2025-01-01"),
+      updatedAt: new Date("2025-01-01"),
+    })
+    .returning();
+  const { id } = m as { id: string };
+  const house = async (token: string) =>
+    (await village(token)).houses.find((h) => h.id === id);
+  expect(await house(bob)).not.toHaveProperty("objects");
+  const etag = (await get(bob, "/village")).headers.get("etag") as string;
+
+  // As the staleness check does it: updatedAt stays.
+  await t.db
+    .update(memories)
+    .set({ objection: "The code polls 40 times." })
+    .where(eq(memories.id, id));
+  const [event] = await t.db
+    .insert(memoryEvents)
+    .values({
+      memoryId: id,
+      kind: "objected",
+      reason: "",
+      actor: "check",
+      principal: "alice",
+    })
+    .returning();
+  const at = Math.round(
+    (event as { createdAt: Date }).createdAt.getTime() / 1000,
+  );
+  expect((await get(bob, "/village", { "if-none-match": etag })).status).toBe(
+    200,
+  );
+  expect((await house(bob))?.objects).toBe(at);
+  const door = async () =>
+    (await (await get(bob, `/village/houses/${id}`)).json()) as VillageWords;
+  expect((await door()).objection).toEqual({
+    says: "The code polls 40 times.",
+    at,
+  });
+
+  // It is worth a place on a full map, old as it is.
+  const small = new Hono<AuthEnv>();
+  small.use(requireAuth(t.db));
+  small.route("/", villageRoutes(t.db, { maxHouses: 2 }));
+  const full = await small.request("/", {
+    headers: { authorization: `Bearer ${bob}` },
+  });
+  expect(words((await full.json()) as VillageMap)).toContain(
+    "poll 12 times a minute",
+  );
+
+  await t.db
+    .update(memories)
+    .set({ status: "retired" })
+    .where(eq(memories.id, id));
+  expect(await house(bob)).not.toHaveProperty("objects");
+  expect((await door()).objection).toBeNull();
 });
 
 test("needs a token", async () => {

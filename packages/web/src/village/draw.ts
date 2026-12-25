@@ -667,7 +667,7 @@ export function drawWalker(ctx: Ctx, at: Point, p: Palette, step: number) {
 /** Marks that must be findable from any height, so they don't shrink with the map. */
 export function drawMark(
   ctx: Ctx,
-  kind: "doubt" | "new",
+  kind: "doubt" | "objection" | "new",
   x: number,
   y: number,
   p: Palette,
@@ -690,6 +690,27 @@ export function drawMark(
     ctx.lineTo(0, -8.6);
     ctx.closePath();
     ctx.fill();
+    ctx.stroke();
+  } else if (kind === "objection") {
+    // A placard: the house itself has something to say.
+    ctx.strokeStyle = p.night ? p.cover : p.ink;
+    ctx.lineWidth = 1.3;
+    ctx.beginPath();
+    ctx.moveTo(0, 2);
+    ctx.lineTo(0, -8);
+    ctx.stroke();
+    ctx.fillStyle = p.night ? p.ink : p.wall;
+    ctx.strokeStyle = p.alarm;
+    ctx.lineWidth = 1.8;
+    ctx.beginPath();
+    ctx.rect(-6.5, -20, 13, 12);
+    ctx.fill();
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(0, -17.2);
+    ctx.lineTo(0, -13.4);
+    ctx.moveTo(0, -10.8);
+    ctx.lineTo(0, -10.7);
     ctx.stroke();
   } else {
     ctx.strokeStyle = p.pen;

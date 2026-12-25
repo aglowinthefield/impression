@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { Activity } from "./Activity";
 import {
   ApiError,
@@ -7,6 +7,7 @@ import {
   type Project,
   setToken,
   takeTokenFromHash,
+  watchToken,
 } from "./api";
 import { MemoriesPage } from "./Concepts";
 import { CONTACT } from "./contact";
@@ -17,7 +18,7 @@ import { Start } from "./Start";
 import { Village } from "./village/Village";
 import { type SetupStatus, Welcome } from "./Welcome";
 
-function Login({ onDone }: { onDone: () => void }) {
+function Login() {
   const [token, setTok] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [github, setGithub] = useState(false);
@@ -38,7 +39,6 @@ function Login({ onDone }: { onDone: () => void }) {
           try {
             await api("/whoami", { token: token.trim() });
             setToken(token.trim());
-            onDone();
           } catch (err) {
             setError(
               err instanceof ApiError && err.status === 401
@@ -120,9 +120,6 @@ const pathFor = (t: Tab, p: string) => {
 const parsePath = (): { tab: Tab; project: string } => {
   const parts = location.pathname.split("/").filter(Boolean);
   const last = parts.length > 0 ? parts[parts.length - 1] : "";
-  const tab = oldTabs.includes(last ?? "")
-    ? "Activity"
-    : (tabs.find((t) => t.toLowerCase() === last) ?? "Village");
   const repo = parts.length >= 2 && parts.length <= 3 ? parts.slice(0, 2) : [];
   const fromPath =
     repo.length === 2 &&
@@ -130,11 +127,14 @@ const parsePath = (): { tab: Tab; project: string } => {
     !oldTabs.includes(repo[0] ?? "")
       ? `${GITHUB}${repo.join("/")}`
       : "";
-  return {
-    tab,
-    project:
-      fromPath || new URLSearchParams(location.search).get("project") || "",
-  };
+  const project =
+    fromPath || new URLSearchParams(location.search).get("project") || "";
+  // A link to one project without a tab is a link to its memories.
+  const tab = oldTabs.includes(last ?? "")
+    ? "Activity"
+    : (tabs.find((t) => t.toLowerCase() === last) ??
+      (project ? "Memories" : "Village"));
+  return { tab, project };
 };
 
 /** Keeps the tab and project in the URL, so views can be linked and reloaded. */
@@ -156,7 +156,7 @@ function useLocation(): [Tab, string, (t: Tab, p: string) => void] {
   return [tab, project, go];
 }
 
-function Shell({ onSignOut }: { onSignOut: () => void }) {
+function Shell() {
   const [who, setWho] = useState("");
   const [admin, setAdmin] = useState(false);
   const [setup, setSetup] = useState<SetupStatus | null>(null);
@@ -235,7 +235,7 @@ function Shell({ onSignOut }: { onSignOut: () => void }) {
         <button
           className="btn btn-sm btn-ghost"
           type="button"
-          onClick={onSignOut}
+          onClick={() => setToken(null)}
         >
           Sign out
         </button>
@@ -265,25 +265,10 @@ function Shell({ onSignOut }: { onSignOut: () => void }) {
 }
 
 export function App() {
-  const [signedIn, setSignedIn] = useState(() => {
-    takeTokenFromHash();
-    return getToken() !== null;
-  });
-  // A 401 anywhere clears the token; re-check whenever the tab regains focus.
-  const check = useCallback(() => setSignedIn(getToken() !== null), []);
-  useEffect(() => {
-    window.addEventListener("focus", check);
-    return () => window.removeEventListener("focus", check);
-  }, [check]);
-  if (location.pathname === "/start") return <Start signedIn={signedIn} />;
-  return signedIn ? (
-    <Shell
-      onSignOut={() => {
-        setToken(null);
-        setSignedIn(false);
-      }}
-    />
-  ) : (
-    <Login onDone={() => setSignedIn(true)} />
-  );
+  useState(takeTokenFromHash);
+  const token = useSyncExternalStore(watchToken, getToken);
+  if (location.pathname === "/start")
+    return <Start signedIn={token !== null} />;
+  // A new page for each token, so nothing one account was shown is left for the next.
+  return token === null ? <Login /> : <Shell key={token} />;
 }

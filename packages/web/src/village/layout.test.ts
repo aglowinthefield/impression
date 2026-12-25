@@ -18,6 +18,7 @@ const house = (n: number, more: Partial<House> = {}): House => ({
   mine: true,
   built: [NOW - 200 * DAY],
   doubt: null,
+  objects: null,
   retired: null,
   calls: [],
   tended: NOW - 200 * DAY,

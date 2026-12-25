@@ -115,6 +115,20 @@ test("tab and repo live in the URL", async () => {
   );
 });
 
+test.each([
+  ["/", "Village"],
+  ["/a/x", "Memories"],
+  ["/?project=path%3A%2Fhome%2Fa", "Memories"],
+])("%s opens %s", async (url, tab) => {
+  history.replaceState(null, "", url);
+  localStorage.setItem("impression.token", "imp_ok");
+  respond({ "/whoami": { name: "alice" }, "/projects": { items: [] } });
+  render(<App />);
+  expect((await screen.findByText(tab)).getAttribute("aria-current")).toBe(
+    "true",
+  );
+});
+
 test("shows the GitHub button only when the server has it on", async () => {
   vi.stubGlobal(
     "fetch",
