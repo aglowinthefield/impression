@@ -12,6 +12,7 @@ import {
 } from "node:fs";
 import { dirname, join } from "node:path";
 import {
+  gitPath,
   type AnchorRef,
   type ApiClient,
   configPath,
@@ -92,7 +93,7 @@ export function claimRecheck(
 
 function git(cwd: string, ...args: string[]): string | null {
   try {
-    return execFileSync("git", ["--literal-pathspecs", ...args], {
+    return execFileSync(gitPath(), ["--literal-pathspecs", ...args], {
       cwd,
       encoding: "utf8",
       stdio: ["ignore", "pipe", "ignore"],

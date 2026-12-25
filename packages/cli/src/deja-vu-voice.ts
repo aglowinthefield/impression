@@ -30,7 +30,8 @@ export const AFTER_EDIT_MS = 1000;
 const DEPTH = 5000;
 /** Commits told after one edit. */
 const MAX_TOLD = 3;
-const KEEP_SESSIONS_MS = 7 * 86_400_000;
+/** As long as Claude Code keeps a session that could be picked up again. */
+const KEEP_SESSIONS_MS = 30 * 86_400_000;
 
 const hash = (s: string) =>
   createHash("sha256").update(s).digest("hex").slice(0, 16);

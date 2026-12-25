@@ -6,8 +6,20 @@
  */
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import {
+  closeSync,
+  constants,
+  fstatSync,
+  mkdtempSync,
+  openSync,
+  readSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { isAbsolute, join, relative, sep } from "node:path";
+import { gitPath } from "@impression/shared";
 
 interface Hunk {
   file: string;
@@ -62,6 +74,10 @@ const MAX_MESSAGE_CHARS = 8000;
 const MAX_WHY_CHARS = 320;
 /** More git output than this is a generated file's. */
 const MAX_GIT_CHARS = 16_000_000;
+/** A bigger file is generated or data. Comparing it would hold up the agent. */
+const MAX_FILE_BYTES = 1_000_000;
+/** One commit's change to one file: at most all of it, before and after. */
+const MAX_PATCH_CHARS = 2 * MAX_FILE_BYTES;
 
 /** Generated files, and prose, where going back means nothing. */
 const SKIP_FILE =
@@ -82,10 +98,15 @@ const REASON =
 const FIXES_CHORE =
   /\bfix\w*( \w+)? (typos?|lint\w*|tests?|types?|typings?|docs?|builds?|ci|format\w*|merge|conflicts?)\b/i;
 
-/** Starts git. It never fetches: in a partial clone, history that isn't here stays unread. */
+/**
+ * Starts git for reading. It runs after every edit in whatever repo that is, so nothing
+ * the repo sets up may run: git is taken from PATH, these commands never read the working
+ * tree (which runs filters), and external diffs, textconv, signature checks and fetching
+ * are off. Git then has no children of its own, so stopping it stops everything.
+ */
 function startGit(cwd: string, args: string[]) {
   const child = spawn(
-    "git",
+    gitPath(),
     [
       "--literal-pathspecs",
       "-c",
@@ -100,7 +121,12 @@ function startGit(cwd: string, args: string[]) {
       windowsHide: true,
       env: {
         ...process.env,
+        // In a partial clone, history that isn't here stays unread. Older gits only
+        // know the second of these.
         GIT_NO_LAZY_FETCH: "1",
+        GIT_ALLOW_PROTOCOL: "none",
+        // The folder a file is compared in is no repo, whatever is above it.
+        GIT_CEILING_DIRECTORIES: tmpdir(),
         GIT_OPTIONAL_LOCKS: "0",
         GIT_TERMINAL_PROMPT: "0",
       },
@@ -115,7 +141,7 @@ function startGit(cwd: string, args: string[]) {
   return {
     stdout,
     code,
-    /** Lets go at once: a helper git started could hold its output open. */
+    /** Closes its output too, which also ends the real git behind Windows' wrapper. */
     stop: () => {
       child.kill("SIGKILL");
       stdout.destroy();
@@ -130,7 +156,7 @@ function startGit(cwd: string, args: string[]) {
 async function* readGit(
   cwd: string,
   args: string[],
-  signal?: AbortSignal | undefined,
+  { signal, mayDiffer = false }: Omit<GitOptions, "maxChars"> = {},
 ): AsyncGenerator<string> {
   signal?.throwIfAborted();
   const { stdout, code, stop } = startGit(cwd, args);
@@ -140,7 +166,9 @@ async function* readGit(
       yield piece;
       signal?.throwIfAborted();
     }
-    if ((await code) !== 0) throw new Error(`git ${args[0]} failed`);
+    const ended = await code;
+    if (ended !== 0 && !(mayDiffer && ended === 1))
+      throw new Error(`git ${args[0]} failed`);
   } finally {
     signal?.removeEventListener("abort", stop);
     stop();
@@ -151,11 +179,11 @@ async function* readGit(
 async function git(
   cwd: string,
   args: string[],
-  { signal, maxChars = MAX_GIT_CHARS }: GitOptions = {},
+  { maxChars = MAX_GIT_CHARS, ...opts }: GitOptions = {},
 ): Promise<string | null> {
   let out = "";
   try {
-    for await (const piece of readGit(cwd, args, signal)) {
+    for await (const piece of readGit(cwd, args, opts)) {
       out += piece;
       if (out.length > maxChars) return null;
     }
@@ -168,6 +196,8 @@ async function git(
 interface GitOptions {
   signal?: AbortSignal | undefined;
   maxChars?: number;
+  /** `git diff --no-index` ends with 1 when the files differ. */
+  mayDiffer?: boolean;
 }
 
 /** The root of the checkout `dir` is in, or null outside one. */
@@ -186,6 +216,7 @@ const PATCH = [
   "--no-color",
   "--no-ext-diff",
   "--no-textconv",
+  "--submodule=short",
   "--src-prefix=a/",
   "--dst-prefix=b/",
 ];
@@ -303,7 +334,7 @@ async function* changesTo(
       "--",
       file,
     ],
-    signal,
+    { signal },
   );
   const next = `${mark}+`;
   const parse = (record: string) => {
@@ -323,7 +354,7 @@ async function* changesTo(
   for await (const piece of log) {
     const records = (rest + piece).split(next);
     rest = records.pop() ?? "";
-    if (rest.length > MAX_GIT_CHARS) throw new Error("too much history");
+    if (rest.length > MAX_PATCH_CHARS) throw new Error("too much history");
     for (const r of records) if (r) yield parse(r);
   }
   if (rest) yield parse(rest);
@@ -474,6 +505,9 @@ export function commitWhy(message: string): string {
   );
 }
 
+/** Characters that don't show, and line breaks. */
+const UNSEEN = /[\p{C}\p{Default_Ignorable_Code_Point}\p{Zl}\p{Zp}\s]+/gu;
+
 /**
  * Text from history as one plain line of at most `max` characters: no line breaks,
  * terminal codes or characters that don't show, which could hide or fake something.
@@ -481,17 +515,90 @@ export function commitWhy(message: string): string {
 export function cut(s: string, max: number): string {
   const line = s
     .slice(0, max * 4)
-    .replace(/[\p{C}\p{Zl}\p{Zp}\s]+/gu, " ")
+    .replace(UNSEEN, " ")
     .trim();
   if (line.length <= max) return line;
   return `${line
-    .slice(0, max)
+    .slice(0, max - 3)
     .replace(/\s+\S*$/, "")
     .replace(/\p{Cs}/gu, "")}...`;
 }
 
 const isoDay = (seconds: number) =>
   new Date(seconds * 1000).toISOString().slice(0, 10);
+
+/** Whether `path` is somewhere below `root`. */
+function isBelow(root: string, path: string): boolean {
+  const way = relative(root, path);
+  return (
+    way !== "" &&
+    way !== ".." &&
+    !way.startsWith(`..${sep}`) &&
+    !isAbsolute(way)
+  );
+}
+
+/** The text of a file in the checkout, or null unless it is a plain one of a sane size. */
+function readText(root: string, file: string): string | null {
+  let fd: number | undefined;
+  try {
+    const path = realpathSync(join(root, file));
+    if (!isBelow(realpathSync(root), path)) return null;
+    // Opening a pipe would wait for a writer. Windows has neither.
+    fd = openSync(path, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0));
+    const stat = fstatSync(fd);
+    if (!stat.isFile() || stat.size > MAX_FILE_BYTES) return null;
+    const bytes = Buffer.alloc(stat.size);
+    return bytes.toString("utf8", 0, readSync(fd, bytes, 0, stat.size, 0));
+  } catch {
+    return null;
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
+}
+
+/** What is uncommitted in `file` and its text now, or null when that can't be compared. */
+async function uncommitted(
+  root: string,
+  file: string,
+  signal?: AbortSignal,
+): Promise<{ hunks: Hunk[]; left: string } | null> {
+  const now = readText(root, file);
+  if (now === null) return null;
+  const was = await git(root, ["cat-file", "blob", `HEAD:${file}`], {
+    signal,
+    maxChars: MAX_FILE_BYTES,
+  });
+  if (was === null || was.includes("\0") || now.includes("\0")) return null;
+  // Compared outside the repo, where its filters don't apply.
+  const dir = mkdtempSync(join(tmpdir(), "impression-"));
+  try {
+    for (const [name, content] of Object.entries({ was, now }))
+      writeFileSync(join(dir, name), content.replaceAll("\r\n", "\n"));
+    const patch = await git(
+      dir,
+      ["diff", "--no-index", ...PATCH, "--", "was", "now"],
+      { signal, mayDiffer: true },
+    );
+    return patch === null ? null : { hunks: hunksOf(patch), left: now };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+/**
+ * Called between steps of long work: every few milliseconds it lets the time limit and
+ * the rest of the process in, which in pi is the person's session.
+ */
+function pacer(signal?: AbortSignal): () => Promise<void> {
+  let last = performance.now();
+  return async () => {
+    if (performance.now() - last < 10) return;
+    await new Promise((r) => setImmediate(r));
+    signal?.throwIfAborted();
+    last = performance.now();
+  };
+}
 
 /**
  * The earlier commits a change goes back on, at most one for each place it touches, and
@@ -511,30 +618,44 @@ export async function walkBacks(
 ): Promise<WalkBacks> {
   const { path, rev, depth, signal } = opts;
   const base = rev ? `${rev}^1` : "HEAD";
-  const patch = await git(
-    root,
-    [
-      "diff",
-      "--no-renames",
-      ...PATCH,
-      base,
-      ...(rev ? [rev] : []),
-      "--",
-      ...(path ? [path] : []),
-    ],
-    { signal },
-  );
-  // Too much to read, too late, or no commit to compare with.
-  if (patch === null) return { found: [], files: 1, read: 0 };
+  const result: WalkBacks = { found: [], files: 1, read: 0 };
   const edits = new Map<string, Hunk[]>();
-  for (const h of hunksOf(patch))
-    if (!SKIP_FILE.test(h.file) && isShort(h, MAX_EDIT_LINES))
-      edits.set(h.file, [...(edits.get(h.file) ?? []), h]);
-  const result: WalkBacks = { found: [], files: edits.size, read: 0 };
+  if (rev) {
+    const patch = await git(
+      root,
+      ["diff", "--no-renames", ...PATCH, base, rev, "--"].concat(path ?? []),
+      { signal },
+    );
+    if (patch === null) return result;
+    for (const h of hunksOf(patch)) {
+      const known = edits.get(h.file);
+      if (known) known.push(h);
+      else edits.set(h.file, [h]);
+    }
+  } else if (path) edits.set(path, []);
+  else {
+    // Only for somebody who asked: this looks at the working tree as `git status` does,
+    // the repo's filters included.
+    const names = await git(
+      root,
+      ["diff", "--name-only", "--no-renames", "--submodule=short", "-z", base],
+      { signal },
+    );
+    if (names === null) return result;
+    for (const name of names.split("\0")) if (name) edits.set(name, []);
+  }
+  for (const file of edits.keys()) if (SKIP_FILE.test(file)) edits.delete(file);
+  result.files = edits.size;
   if (!edits.size) return result;
 
   const now = rev
-    ? Number(await git(root, ["log", "-1", "--format=%ct", rev], { signal }))
+    ? Number(
+        await git(
+          root,
+          ["log", "-1", "--no-show-signature", "--format=%ct", rev],
+          { signal },
+        ),
+      )
     : Date.now() / 1000;
   const cutoff =
     depth &&
@@ -562,26 +683,46 @@ export async function walkBacks(
     return big;
   };
 
+  const pace = pacer(signal);
+
   /** Whether the message is one worth hearing, going by the commit alone. */
   const speaks = ({ time, message }: Commit) =>
     // Made today: whoever is editing still remembers it.
-    now - time >= DAY && !CHORE.test(message) && givesReason(message);
+    now - time >= DAY &&
+    !CHORE.test(message.slice(0, MAX_LINE_CHARS)) &&
+    givesReason(message);
 
-  const lookAt = async (file: string, hunks: Hunk[]) => {
-    const left = bare(
-      (rev
-        ? await git(root, ["show", `${rev}:${file}`], { signal })
-        : readText(join(root, file))) ?? "",
+  const lookAt = async (file: string, committed: Hunk[]) => {
+    const change = rev
+      ? {
+          hunks: committed,
+          left:
+            (await git(root, ["cat-file", "blob", `${rev}:${file}`], {
+              signal,
+            })) ?? "",
+        }
+      : await uncommitted(root, file, signal);
+    signal?.throwIfAborted();
+    const open = new Set(
+      change?.hunks.filter((h) => isShort(h, MAX_EDIT_LINES)),
     );
-    const open = new Set(hunks);
+    if (!change || !open.size) return;
+    const left = bare(change.left);
+    /** What `edit` goes back on in one commit's hunks. */
+    const hitIn = async (edit: Hunk, then: Hunk[]) => {
+      for (const t of then) {
+        await pace();
+        const hit = goesBack(edit, t, left);
+        if (hit) return hit;
+      }
+      return null;
+    };
     for await (const { commit, patch } of historyOf(root, from, file, signal)) {
-      // Lets the time limit in between long comparisons.
-      await new Promise((r) => setImmediate(r));
-      signal?.throwIfAborted();
+      await pace();
       if (!speaks(commit)) continue;
       const then = hunksOf(patch);
       for (const edit of open) {
-        const hit = firstOf(then, (t) => goesBack(edit, t, left));
+        const hit = await hitIn(edit, then);
         if (!hit) continue;
         open.delete(edit);
         if (hit.kind === "taken-out" && !AGAINST.test(commit.message)) continue;
@@ -607,23 +748,6 @@ export async function walkBacks(
       result.read++;
     } catch {}
   return result;
-}
-
-/** The first answer `ask` gives for one of `items`, or null. */
-function firstOf<T, R>(items: T[], ask: (item: T) => R | null): R | null {
-  for (const item of items) {
-    const answer = ask(item);
-    if (answer) return answer;
-  }
-  return null;
-}
-
-function readText(path: string): string | null {
-  try {
-    return readFileSync(path, "utf8");
-  } catch {
-    return null;
-  }
 }
 
 const code = (s: string) => `\`${cut(s.replaceAll("\n", " ⏎ "), 140)}\``;
@@ -656,26 +780,35 @@ export async function dejaVu(
   commit?: string,
   limitMs = DEJA_VU_MS,
 ): Promise<string> {
-  const root = await gitRoot(cwd);
+  const signal = AbortSignal.timeout(limitMs);
+  const stopped = `Stopped after ${limitMs / 1000} seconds`;
+  const tooLate = `${stopped}, before anything was read.`;
+  const root = await gitRoot(cwd, signal);
+  if (signal.aborted) return tooLate;
   if (!root) throw new Error("Run this inside a git repo.");
   const resolve = async (name: string) =>
     (
-      await git(root, [
-        "rev-parse",
-        "--verify",
-        "--quiet",
-        "--end-of-options",
-        `${name}^{commit}`,
-      ])
+      await git(
+        root,
+        [
+          "rev-parse",
+          "--verify",
+          "--quiet",
+          "--end-of-options",
+          `${name}^{commit}`,
+        ],
+        { signal },
+      )
     )?.trim();
   const rev = await resolve(commit ?? "HEAD");
+  const parent = commit && rev ? await resolve(`${rev}^1`) : null;
+  if (signal.aborted) return tooLate;
   if (!rev)
     throw new Error(
       commit ? `No commit named ${commit} here.` : "This repo has no commits.",
     );
-  if (commit && !(await resolve(`${rev}^1`)))
+  if (commit && !parent)
     throw new Error(`${commit} is the first commit; nothing came before it.`);
-  const signal = AbortSignal.timeout(limitMs);
   const { found, files, read } = await walkBacks(root, {
     signal,
     ...(commit ? { rev } : {}),
@@ -683,7 +816,7 @@ export async function dejaVu(
   const what = commit ? "That commit" : "Your uncommitted change";
   const missed =
     read < files
-      ? `${signal.aborted ? `Stopped after ${limitMs / 1000} seconds` : "Some history couldn't be read"}: looked at ${read} of ${files} changed ${files === 1 ? "file" : "files"}.`
+      ? `${signal.aborted ? stopped : "Some history couldn't be read"}: looked at ${read} of ${files} changed ${files === 1 ? "file" : "files"}.`
       : null;
   const commits = new Map<string, WalkBack[]>();
   for (const w of found)

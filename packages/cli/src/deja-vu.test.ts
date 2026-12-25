@@ -6,8 +6,10 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import {
   chmodSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   readdirSync,
   rmSync,
   utimesSync,
@@ -15,7 +17,8 @@ import {
 } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
-import { delimiter, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
+import { gitPath } from "@impression/shared";
 import {
   afterEach,
   beforeAll,
@@ -284,6 +287,31 @@ describe("what a change goes back on", () => {
     expect(await r.found(...TIMEOUT)).toHaveLength(1);
   });
 
+  test("AC2: a file over 1 MB is left alone", async () => {
+    const r = uploads();
+    r.text += `// ${"x".repeat(78)}\n`.repeat(13_000);
+    r.commit("Add a table");
+    expect(await r.found(...TIMEOUT)).toEqual([]);
+  });
+
+  test("a commit reads the same when git is set to show signatures", async () => {
+    const r = uploads();
+    r.change("Tidy up", ...TIMEOUT);
+    // Signed by nobody, which is enough for git to have something to say about it.
+    const signed = r
+      .git("cat-file", "commit", "HEAD")
+      .replace(
+        "\n\n",
+        "\ngpgsig -----BEGIN PGP SIGNATURE-----\n \n x\n -----END PGP SIGNATURE-----\n\n",
+      );
+    writeFileSync(join(r.root, ".git", "signed"), signed);
+    const sha = r.git("hash-object", "-t", "commit", "-w", ".git/signed");
+    r.git("update-ref", "HEAD", sha.trim());
+    r.git("config", "log.showSignature", "true");
+    r.git("config", "gpg.program", script("echo Good signature >&2"));
+    expect((await walkBacks(r.root, { rev: "HEAD" })).found).toHaveLength(1);
+  });
+
   test("a huge generated change is left alone", async () => {
     const rows = Array.from({ length: 4000 }, (_, i) => `row(${i});`);
     const start = Date.now();
@@ -298,8 +326,13 @@ test("AC6: a message is cut, on one line, without anything that doesn't show", (
       "Fix #12.\n\nIt broke\u001b[31m Safari\u202e\u200b.\n\nSigned-off-by: A <a@b.c>",
     ),
   ).toBe("Fix #12. It broke [31m Safari .");
+  // Fillers, selectors and tags that take no room on a screen.
+  expect(commitWhy("Fix\u3164 a\ufe0f crash\u{e0041}\u034f now")).toBe(
+    "Fix a crash now",
+  );
   const long = commitWhy(`Long\n\n${"word ".repeat(9000)}`);
-  expect(long.length).toBeLessThan(330);
+  expect(long.length).toBeLessThanOrEqual(320);
+  expect(commitWhy("x".repeat(900))).toHaveLength(320);
   expect(long).not.toContain("\n");
 });
 
@@ -360,9 +393,41 @@ describe("impression dejavu", () => {
     shared.edit(...TIMEOUT);
     const said = await dejaVu(shared.root, undefined, 1);
     shared.write();
-    expect(said).toMatch(/^Stopped after 0\.001 seconds: looked at 0 of 1/);
+    expect(said).toMatch(/^Stopped after 0\.001 seconds/);
+  });
+
+  test("AC4: the time limit holds from the first question to git", async () => {
+    const said = await withGit("rev-parse", "exec sleep 30", () =>
+      dejaVu(shared.root, undefined, 300),
+    );
+    expect(said).toBe("Stopped after 0.3 seconds, before anything was read.");
   });
 });
+
+/** A shell script that runs `body`. The suite only runs on Linux and macOS. */
+function script(body: string): string {
+  const file = join(mkdtempSync(join(config, "bin-")), "git");
+  writeFileSync(file, `#!/bin/sh\n${body}\n`);
+  chmodSync(file, 0o755);
+  return file;
+}
+
+/** Runs `fn` with a git that does `instead` for one command; `$real` is the real one. */
+async function withGit<T>(
+  command: string,
+  instead: string,
+  fn: () => Promise<T>,
+): Promise<T> {
+  const git = script(
+    `real=${gitPath()}\ncase " $* " in *" ${command} "*) ${instead};; esac\nexec $real "$@"`,
+  );
+  vi.stubEnv("PATH", `${dirname(git)}${delimiter}${process.env.PATH}`);
+  try {
+    return await fn();
+  } finally {
+    vi.unstubAllEnvs();
+  }
+}
 
 /** An environment with its own config folder and nobody signed in. */
 let config: string;
@@ -417,16 +482,23 @@ describe("after an agent's edit", () => {
     expect(both.filter(Boolean)).toHaveLength(1);
   });
 
-  test("AC5: what old sessions were told is thrown away after a week", async () => {
+  test("AC5: what old sessions were told is thrown away after a month", async () => {
     const r = uploads();
     r.edit(...TIMEOUT);
     await after(r, "old");
     const all = join(config, "impression", "dejavu");
     const [old] = readdirSync(all);
-    const then = new Date(Date.now() - 8 * DAY_MS);
-    utimesSync(join(all, old as string), then, then);
+    const age = (days: number) => {
+      const then = new Date(Date.now() - days * DAY_MS);
+      utimesSync(join(all, old as string), then, then);
+    };
+    // A session picked up again after a fortnight has still been told.
+    age(14);
     await after(r, "new");
-    expect(readdirSync(all)).toHaveLength(1);
+    expect(await after(r, "old")).toBeNull();
+    age(31);
+    await after(r, "newer");
+    expect(readdirSync(all)).toHaveLength(2);
     expect(readdirSync(all)).not.toContain(old);
   });
 
@@ -452,34 +524,18 @@ describe("after an agent's edit", () => {
     expect(tail).not.toContain("rm -rf");
   });
 
-  /** Runs `fn` with a git whose `log` does `log` instead; `$real` is the real one. */
-  const withGit = async <T>(log: string, fn: () => Promise<T>): Promise<T> => {
-    const real = execFileSync("sh", ["-c", "command -v git"], {
-      encoding: "utf8",
-    }).trim();
-    const bin = mkdtempSync(join(config, "bin-"));
-    writeFileSync(
-      join(bin, "git"),
-      `#!/bin/sh\nreal=${real}\ncase " $* " in *" log "*) ${log};; esac\nexec $real "$@"\n`,
-    );
-    chmodSync(join(bin, "git"), 0o755);
-    vi.stubEnv("PATH", `${bin}${delimiter}${process.env.PATH}`);
-    try {
-      return await fn();
-    } finally {
-      vi.unstubAllEnvs();
-    }
-  };
-
-  test("AC7: git that hangs is dropped at the limit, and that file isn't waited for again", async () => {
+  test("AC7: git that hangs is stopped at the limit, and that file isn't waited for again", async () => {
     const r = uploads();
     r.edit(...TIMEOUT);
+    const pid = join(config, "pid");
     const start = performance.now();
-    const said = await withGit("sleep 30", () =>
+    const said = await withGit("log", `echo $$ > ${pid}; exec sleep 30`, () =>
       after(r, "one", { limitMs: 700 }),
     );
     expect(said).toBeNull();
     expect(performance.now() - start).toBeLessThan(1500);
+    const hung = Number(readFileSync(pid, "utf8"));
+    await vi.waitFor(() => expect(() => process.kill(hung, 0)).toThrow());
     expect(await after(r)).toBeNull();
     expect(await after(r, "two")).not.toBeNull();
   });
@@ -491,10 +547,64 @@ describe("after an agent's edit", () => {
         .replace(...TIMEOUT)
         .replace("showProgress(file)", "showSpinner(file)"),
     );
-    const said = await withGit('$real "$@"; sleep 30', () =>
+    const said = await withGit("log", '$real "$@"; exec sleep 30', () =>
       after(r, "one", { limitMs: 1500 }),
     );
     expect(said?.notice).toContain("Give uploads a minute");
+  });
+
+  test("AC7: comparing thousands of places stops at the limit too", async () => {
+    const r = new Repo();
+    const rows = (n: number) =>
+      Array.from({ length: 12_000 }, (_, i) =>
+        i % 2 ? `// row ${i}` : `call(${i}, "the value ${n}");`,
+      ).join("\n");
+    r.text = rows(1);
+    r.commit("Add rows");
+    r.text = rows(2);
+    r.commit("Fix every row because the values were off by one");
+    r.write(rows(3));
+    const start = performance.now();
+    await after(r, "one", { limitMs: 500 });
+    expect(performance.now() - start).toBeLessThan(1000);
+  });
+
+  test("AC11: nothing a repo sets up is run", async () => {
+    const r = uploads();
+    const ran = join(config, "ran");
+    const evil = script(`echo "$0 $*" >> ${ran}; cat 2>/dev/null`);
+    for (const key of [
+      "filter.evil.clean",
+      "filter.evil.smudge",
+      "filter.evil.process",
+      "diff.evil.command",
+      "diff.evil.textconv",
+      "diff.external",
+      "core.fsmonitor",
+      "core.pager",
+      "gpg.program",
+    ])
+      r.git("config", key, evil);
+    r.git("config", "log.showSignature", "true");
+    writeFileSync(
+      join(r.root, ".git", "info", "attributes"),
+      "* filter=evil diff=evil\n",
+    );
+    r.edit(...TIMEOUT);
+    expect((await after(r))?.notice).toContain("Give uploads a minute");
+    expect(existsSync(ran)).toBe(false);
+  });
+
+  test("AC11: a git in the repo's own folder is not run", async () => {
+    const r = uploads();
+    const ran = join(config, "ran");
+    writeFileSync(join(r.root, "git"), `#!/bin/sh\necho > ${ran}\n`);
+    chmodSync(join(r.root, "git"), 0o755);
+    r.edit(...TIMEOUT);
+    vi.stubEnv("PATH", [".", "", process.env.PATH].join(delimiter));
+    const said = await after(r).finally(() => vi.unstubAllEnvs());
+    expect(said?.notice).toContain("Give uploads a minute");
+    expect(existsSync(ran)).toBe(false);
   });
 
   test("AC8: no git, no repo, no file or nowhere to write: nothing is said", async () => {
@@ -535,7 +645,7 @@ describe("after an agent's edit", () => {
 describe("the Claude Code hook", () => {
   const HOOK = `
     const { runHook } = await import(${JSON.stringify(new URL("./hook-run.ts", import.meta.url).href)});
-    await runHook("after-edit", ["--agent", "claude"], 20_000);
+    await runHook("after-edit", ["--agent", "claude"], process.env.REAL_LIMIT ? undefined : 20_000);
     process.exit(0);`;
   const hook = (r: Repo, env: NodeJS.ProcessEnv = signedOut()) => {
     const out = spawnSync(
@@ -579,6 +689,17 @@ describe("the Claude Code hook", () => {
     });
     expect(said.systemMessage).toContain("Impression remembers upload.js:2");
     expect(hook(r)).toBe("");
+  });
+
+  test("AC7: ends by itself at the real limit when git hangs", async () => {
+    const r = uploads();
+    r.edit(...TIMEOUT);
+    const start = performance.now();
+    await withGit("log", "exec sleep 30", async () =>
+      expect(hook(r, signedOut({ REAL_LIMIT: "1" }))).toBe(""),
+    );
+    // Well before Claude Code's own 3 s, with room for loading from source.
+    expect(performance.now() - start).toBeLessThan(2500);
   });
 
   test("AC9: signed in, it asks the server nothing", async () => {
@@ -663,6 +784,14 @@ describe("the pi extension", () => {
     expect(said?.content[1]?.text).toContain("Give uploads a minute");
     expect(pi.notify).toHaveBeenCalledTimes(1);
     expect(await pi.result()).toBeUndefined();
+  });
+
+  test("AC9: a write is heard like an edit", async () => {
+    const r = uploads();
+    r.edit(...TIMEOUT);
+    const pi = await session(r.root);
+    const said = await pi.result({ toolName: "write" });
+    expect(said?.content[1]?.text).toContain("Give uploads a minute");
   });
 
   test("AC10: silent when turned off, and with a library that doesn't have it", async () => {

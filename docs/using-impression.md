@@ -151,7 +151,7 @@ This reads your local git history. It sends nothing to the server and works with
 <details>
 <summary>What it looks at, how long it takes, and how to turn it off</summary>
 
-It speaks when a change puts back text that was replaced or removed, takes out lines that were added as a fix, or turns a number back the way it came. It skips releases, formatting, generated files, Markdown, and commits less than a day old.
+It speaks when a change puts back text that was replaced or removed, takes out lines that were added as a fix, or turns a number back the way it came. It skips releases, formatting, generated files, files over 1 MB, Markdown, and commits less than a day old.
 
 An edit waits at most one second. If a file's history takes longer, Impression leaves that file alone for the rest of the session. It doesn't see edits an agent makes through shell commands; `impression dejavu` does.
 

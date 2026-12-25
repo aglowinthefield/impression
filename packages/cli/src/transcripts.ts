@@ -15,6 +15,7 @@ import {
 } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
+import { gitPath } from "@impression/shared";
 import { transcriptText } from "./session-end.js";
 
 export const BACKFILL_AGENTS = ["pi", "claude", "codex"] as const;
@@ -84,7 +85,7 @@ export function gitTopLevel(dir: string): string | undefined {
   while (!existsSync(d) && dirname(d) !== d) d = dirname(d);
   try {
     return (
-      execFileSync("git", ["rev-parse", "--show-toplevel"], {
+      execFileSync(gitPath(), ["rev-parse", "--show-toplevel"], {
         cwd: d,
         encoding: "utf8",
         stdio: ["ignore", "pipe", "ignore"],
