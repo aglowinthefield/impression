@@ -33,6 +33,7 @@ None yet.
 
 ## Standing questions
 
+- What could an agent with a good memory do that none can do today, and what is the smallest working version of it?
 - If the loop is wrong about this, what notices, and how long does that take?
 - Could the loop make its own numbers look better this way without the product getting better?
 - Does this need Tom more often than it saves him time?
