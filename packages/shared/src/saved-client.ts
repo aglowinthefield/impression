@@ -2,7 +2,7 @@ import { createClient, type FullApiClient } from "./client.js";
 import { type Config, loadConfig } from "./config.js";
 
 /**
- * A client for long-lived callers (the MCP server, the pi extension) that signs
+ * A client for a long-lived caller, the MCP server, that signs
  * requests with the saved sign-in. After a 401 it re-reads the config, and if
  * `impression login` has saved a new token since, retries once with it, so a
  * re-login takes effect without restarting the agent.

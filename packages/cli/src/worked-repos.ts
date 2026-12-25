@@ -1,19 +1,19 @@
-import { realpathSync, statSync } from "node:fs";
+import { existsSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { resolveProject } from "@impression/shared";
 
 /** How far back to look, in entries of the branch: about the last few turns. */
 const RECENT_ENTRIES = 60;
-/** Every prompt waits for this, so it looks at few folders and has its own short limit. */
-const RECENT_DIRS = 10;
+/** Every prompt waits for this, so it looks at few checkouts and has its own short limit. */
+const RECENT_CHECKOUTS = 10;
 const RECENT_REPOS = 2;
 const LIMIT_MS = 300;
 
 /** A tool call that ran and succeeded. */
 interface Ran {
   name: string;
-  arguments?: { path?: unknown; command?: unknown };
+  arguments?: { path?: unknown };
 }
 interface PiEntry {
   message?: {
@@ -43,38 +43,30 @@ function ranCalls(branch: PiEntry[]): Ran[] {
   return out;
 }
 
-/** A command's working directory when it opens with a plain `cd`. Nothing else in it counts. */
-const OPENING_CD = /^\s*cd\s+([^\s;&|()<>'"`$\\*?[\]{}#]+)[ \t]*(?:&&|;|\n|$)/;
-
-/** The folder a call really worked in, or null: a file it read or changed, or where it ran. */
-function folderOf(call: Ran, cwd: string): string | null {
-  const { path, command } = call.arguments ?? {};
-  const file = ["read", "edit", "write"].includes(call.name);
-  const given = file
-    ? path
-    : call.name === "bash" && typeof command === "string"
-      ? OPENING_CD.exec(command)?.[1]
-      : undefined;
-  if (typeof given !== "string" || !given) return null;
+/** The checkout holding the file a call read or changed, or null. */
+function checkoutOf(call: Ran, cwd: string): string | null {
+  const path = call.arguments?.path;
+  if (!["read", "edit", "write"].includes(call.name)) return null;
+  if (typeof path !== "string" || !path) return null;
   try {
-    const real = realpathSync(
-      resolve(cwd, given.replace(/^~(?=\/|$)/, homedir())),
+    const file = realpathSync(
+      resolve(cwd, path.replace(/^~(?=\/|$)/, homedir())),
     );
-    const stat = statSync(real);
-    if (file) return stat.isFile() ? dirname(real) : null;
-    return stat.isDirectory() ? real : null;
+    if (!statSync(file).isFile()) return null;
+    for (let dir = dirname(file); ; dir = dirname(dir)) {
+      if (existsSync(join(dir, ".git"))) return dir;
+      if (dir === dirname(dir)) return null;
+    }
   } catch {
     return null;
   }
 }
 
-/** A folder's repo is looked up once per process; null when it has no remote. */
-const repoOf = new Map<string, string | null>();
-
 /**
- * Keys of the other repos a pi session's last tool calls worked in, latest first, from
- * its active branch. A wrong repo would show one client's memories in another's session,
- * so only calls that ran and succeeded count, never text that names a path.
+ * Keys of the other repos whose files a pi session last read or changed, latest first,
+ * from its active branch. A wrong repo would show one client's memories in another's
+ * session, so a command never counts (its text doesn't prove where it ran), and git is
+ * asked every time, as a folder can come to hold another repo.
  */
 export function workedRepos(
   branch: unknown[],
@@ -83,21 +75,17 @@ export function workedRepos(
   deadline = Infinity,
 ): string[] {
   const by = Math.min(deadline, Date.now() + LIMIT_MS);
-  const dirs = new Set<string>();
+  const checkouts = new Set<string>();
   const repos = new Set<string>();
   try {
     for (const call of ranCalls(branch as PiEntry[])) {
-      const dir = folderOf(call, cwd);
-      if (!dir || dirs.has(dir)) continue;
-      dirs.add(dir);
-      let key = repoOf.get(dir);
-      if (key === undefined) {
-        const found = resolveProject(dir, by).key;
-        key = found.startsWith("path:") ? null : found;
-        repoOf.set(dir, key);
-      }
-      if (key && key !== sessionKey) repos.add(key);
-      if (repos.size >= RECENT_REPOS || dirs.size >= RECENT_DIRS) break;
+      const dir = checkoutOf(call, cwd);
+      if (!dir || checkouts.has(dir)) continue;
+      checkouts.add(dir);
+      const { key } = resolveProject(dir, by);
+      if (!key.startsWith("path:") && key !== sessionKey) repos.add(key);
+      if (repos.size >= RECENT_REPOS || checkouts.size >= RECENT_CHECKOUTS)
+        break;
     }
   } catch {
     // Other repos are a bonus: the session's own is searched without them.

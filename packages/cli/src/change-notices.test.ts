@@ -338,7 +338,7 @@ describe("pi extension", () => {
     const fakeCli = {
       ...lib,
       loadConfig: () => ({ url: "http://imp", token: "imp_t", ...config }),
-      createSavedClient: () => server.client(),
+      createClient: () => server.client(),
       startRecheck: () => {},
     };
     const mod = await import(/* @vite-ignore */ PI);

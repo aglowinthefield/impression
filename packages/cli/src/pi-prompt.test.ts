@@ -19,6 +19,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { saveConfig } from "@impression/shared";
 import { promptOutput } from "./hook-run.js";
 
 const PI = new URL("../../pi/impression.ts", import.meta.url).href;
@@ -38,10 +39,11 @@ type Search = { alsoProjects?: string[] };
 type Results = { content: string; project?: string }[];
 
 let cwd: string;
-let config: { url: string; token?: string };
 let entries: unknown[];
 let branch: unknown[];
 let searches: Search[];
+/** The server and token each search was sent with. */
+let askedAs: string[];
 /** Set to hold every search until the test calls `answer`. */
 let hold: boolean;
 let answer: (results: Results) => Promise<void>;
@@ -51,29 +53,45 @@ let sent: { content: string; opts: unknown }[];
 
 beforeEach(async () => {
   cwd = repo("acme/home");
-  config = { url: "http://imp", token: "imp_t" };
   entries = [];
   branch = [];
   searches = [];
+  askedAs = [];
   hold = false;
   results = [];
   on = {};
   sent = [];
   vi.stubEnv("XDG_CONFIG_HOME", temp());
+  vi.stubEnv("IMPRESSION_URL", undefined);
+  vi.stubEnv("IMPRESSION_TOKEN", undefined);
+  signIn("imp_a");
   const lib = await import("./lib.js");
-  const client = {
-    get: async () => ({ items: [{ content: "Given at the start" }] }),
-    post: (_path: string, body: Search) => {
-      searches.push(body);
-      if (!hold) return Promise.resolve({ results });
+  const reply = (json: unknown) => ({
+    ok: true,
+    status: 200,
+    text: async () => JSON.stringify(json),
+  });
+  vi.stubGlobal(
+    "fetch",
+    (
+      url: string,
+      init: { headers: { authorization: string }; body?: string },
+    ) => {
+      if (!init.body)
+        return Promise.resolve(
+          reply({ items: [{ content: "Given at the start" }] }),
+        );
+      searches.push(JSON.parse(init.body));
+      askedAs.push(`${new URL(url).host} ${init.headers.authorization}`);
+      if (!hold) return Promise.resolve(reply({ results }));
       return new Promise((resolve) => {
         answer = async (r) => {
-          resolve({ results: r });
+          resolve(reply({ results: r }));
           await new Promise((done) => setImmediate(done));
         };
       });
     },
-  };
+  );
   const mod = await import(/* @vite-ignore */ PI);
   mod.default(
     {
@@ -84,8 +102,6 @@ beforeEach(async () => {
     {
       loadCli: async () => ({
         ...lib,
-        loadConfig: () => config,
-        createSavedClient: () => client,
         startRecheck: () => {},
       }),
     },
@@ -94,7 +110,11 @@ beforeEach(async () => {
 afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
 });
+/** Saves a sign-in, as `impression login` does; without a token, a sign-out. */
+const signIn = (token?: string, url = "http://imp") =>
+  saveConfig({ url, token });
 
 const ctx = () => ({
   cwd,
@@ -153,13 +173,37 @@ describe("a search that outlasts the prompt", () => {
     ["a move in /tree", () => fire("session_tree")],
     ["/new, /resume or /fork", () => fire("session_shutdown")],
     ["a session that starts in its place", () => fire("session_start")],
-    ["a sign-out", () => (config = { url: "http://imp" })],
-    ["another account", () => (config = { ...config, token: "imp_other" })],
+    ["a sign-out", () => signIn()],
+    ["another account", () => signIn("imp_b")],
   ])("%s drops it", async (_name, happens) => {
     await late();
     await happens();
     await answer([{ content: "Slots use a lock" }]);
     expect(sent).toEqual([]);
+  });
+
+  test("a prompt after a change of account or server asks as the new one", async () => {
+    await fire("session_start");
+    signIn("imp_b", "http://imp-b");
+    await prompt();
+    expect(askedAs).toEqual(["imp-b Bearer imp_b"]);
+  });
+
+  test("a prompt after a sign-out asks nothing", async () => {
+    await fire("session_start");
+    signIn();
+    await prompt();
+    expect(askedAs).toEqual([]);
+  });
+
+  test("an answer in time is dropped too when the account changed meanwhile", async () => {
+    await fire("session_start");
+    await prompt();
+    hold = true;
+    const went = prompt();
+    signIn("imp_b");
+    await answer([{ content: "Slots use a lock" }]);
+    expect(await went).toBeUndefined();
   });
 
   test("a resumed session isn't given again what its entries hold", async () => {
@@ -207,28 +251,36 @@ describe("the other repos a session works in", () => {
   };
   const OTHER = ["github.com/client/app"];
 
-  test("a file read or edited there, a command run there, and codemode's own calls count", async () => {
+  test("a file read or edited there counts, also from a codemode script", async () => {
     await fire("session_start");
     const path = join(other, "a.ts");
     expect(await searched(ran("read", { path }))).toEqual(OTHER);
     expect(await searched(ran("edit", { path }))).toEqual(OTHER);
-    for (const command of [`cd ${other} && ls`, `cd ${other}\nls`])
-      expect(await searched(ran("bash", { command }))).toEqual(OTHER);
     const calls = [{ name: "read", status: "ok", arguments: { path } }];
     expect(
       await searched(ran("codemode", { code: "" }, { nestedCalls: { calls } })),
     ).toEqual(OTHER);
   });
 
-  test("text that names it, failed calls and files that don't exist never do", async () => {
+  test("a folder whose repo was replaced counts as the repo it is now", async () => {
+    await fire("session_start");
+    const read = ran("read", { path: join(other, "a.ts") });
+    expect(await searched(read)).toEqual(OTHER);
+    const url = "git@github.com:rival/app.git";
+    execFileSync("git", ["remote", "set-url", "origin", url], { cwd: other });
+    expect(await searched(read)).toEqual(["github.com/rival/app"]);
+  });
+
+  test("commands, text that names it, failed calls and files that don't exist never do", async () => {
     await fire("session_start");
     const path = join(other, "a.ts");
     const failed = [{ name: "read", status: "error", arguments: { path } }];
     for (const call of [
+      ran("bash", { command: `cd ${other} && ls` }),
+      ran("bash", { command: `cd\n${other}; true` }),
       ran("bash", { command: `echo "cd ${other} && ls"` }),
       ran("bash", { command: `echo ${path}` }),
       ran("bash", { command: `cat ${path}; git -C ${other} log` }),
-      ran("bash", { command: `cd ${other}-gone && ls` }),
       ran("read", { path: join(other, "gone.ts") }),
       ran("read", { path: other }),
       ran("read", { path }, { isError: true }),
@@ -261,6 +313,21 @@ describe("the other repos a session works in", () => {
     expect(await prompt()).toContain(
       "\n- Slots use a lock\n- In client/app: Tides use datum",
     );
+  });
+
+  test("a memory of several lines stays one line under its label", async () => {
+    await fire("session_start");
+    results = [
+      {
+        content: "Tides use datum:\r\n- never mean sea level\n\n- see docs",
+        project: "github.com/client/app",
+      },
+    ];
+    branch = ran("read", { path: join(other, "a.ts") });
+    expect((await prompt())?.split("\n").slice(-2)).toEqual([
+      "Memories from Impression that match this prompt:",
+      "- In client/app: Tides use datum: - never mean sea level - see docs",
+    ]);
   });
 
   /** A git that never answers in `dir`. */

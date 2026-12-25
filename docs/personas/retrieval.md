@@ -29,7 +29,7 @@ What this domain refuses. Each id is written in full as `retrieval/I1` elsewhere
 Two things reach only pi:
 
 - **An answer that comes after the prompt's 2 seconds.** pi's extension lives as long as the session, so it keeps the one search it made and drops the answer when the person sends another prompt, changes session or branch, or signs out. A hook ends with its prompt. Handing its answer on would take a file holding prompts or memories, or a process that outlives it, and nothing would tell either that the person moved on. omp is left out because adding a message there would start a turn.
-- **Memories from another repo the session works in.** pi records each tool call with its result, including the calls a codemode script made, and which branch is active. The other agents' transcripts aren't read for this, so their prompts search only the session's own repo. A wrong guess would show one client's memories in another's session.
+- **Memories from another repo the session works in.** pi records each tool call with its result, including the calls a codemode script made, and which branch is active. Only reading or changing a file there counts: the text of a command doesn't prove where it ran. The other agents' transcripts aren't read for this, so their prompts search only the session's own repo. A wrong guess would show one client's memories in another's session.
 
 A search returns at most one memory from other repos (`ELSEWHERE_LIMIT`).
 

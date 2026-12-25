@@ -38,8 +38,9 @@ async function loadCli() {
 }
 
 /**
- * A client for the per-prompt search, which then skips a node start-up and reuses one
- * HTTP connection. Null if the library isn't loaded or isn't signed in.
+ * A client signed in as whoever is saved now, and `account`, which tells whether that
+ * has changed since. In this process, so a search skips a node start-up. Null if the
+ * library isn't loaded or nobody is signed in.
  */
 // biome-ignore lint/suspicious/noExplicitAny: the library is loaded at runtime
 function connect(cli: any) {
@@ -47,11 +48,8 @@ function connect(cli: any) {
     if (!cli) return null;
     const { url, token } = cli.loadConfig();
     if (!token) return null;
-    // The saved client picks up a re-login without a restart; older libraries lack it.
-    const client = cli.createSavedClient
-      ? cli.createSavedClient("pi", fetch)
-      : cli.createClient(url, token, fetch, "pi");
-    return { cli, client };
+    const client = cli.createClient(url, token, fetch, "pi");
+    return { cli, client, account: `${url} ${token}` };
   } catch {
     return null;
   }
@@ -328,12 +326,6 @@ export default function (pi: ExtensionAPI, deps: Deps = { loadCli }) {
     });
   };
 
-  /** Who asks which server: a late answer is dropped once the person signs out or changes. */
-  const account = (): string | null => {
-    const c = lib?.cli.loadConfig();
-    return c?.token ? `${c.url} ${c.token}` : null;
-  };
-
   /** What a search found that this session wasn't given yet, as text for the agent. */
   const unseen = (
     ctx: Parameters<typeof showGiven>[0],
@@ -449,7 +441,7 @@ export default function (pi: ExtensionAPI, deps: Deps = { loadCli }) {
       branch: ctx.sessionManager.getBranch?.(),
     };
     // Older bundles have only promptContext.
-    const search = (l: NonNullable<typeof lib>) =>
+    const search = (l: NonNullable<ReturnType<typeof connect>>) =>
       l.cli.promptSearch
         ? l.cli.promptSearch(l.client, ctx.cwd, prompt, opts)
         : l.cli
@@ -457,9 +449,12 @@ export default function (pi: ExtensionAPI, deps: Deps = { loadCli }) {
             .then((context: string | null) => ({ context }));
     type Found = { context?: string | null; changes?: unknown } | null;
     let result: Found = null;
-    if (lib && prompt.length >= MIN_PROMPT_CHARS) {
-      const asked = { moment, account: account() };
-      const answer: Promise<Found> = search(lib);
+    // Connected anew for each prompt, so no search runs as an account the person left.
+    const asker = prompt.length >= MIN_PROMPT_CHARS ? connect(loaded) : null;
+    if (asker) {
+      const asked = moment;
+      const sameAccount = () => connect(loaded)?.account === asker.account;
+      const answer: Promise<Found> = search(asker);
       const late = Symbol();
       const first = await Promise.race([
         answer,
@@ -467,13 +462,13 @@ export default function (pi: ExtensionAPI, deps: Deps = { loadCli }) {
           setTimeout(r, Math.max(0, deadline - Date.now()), late).unref(),
         ),
       ]);
-      if (first !== late) result = first;
+      if (first !== late) result = sameAccount() ? first : null;
       // The server was asleep. The prompt goes on, and pi adds the answer once the running
       // tools are done, without making the agent take another step. omp would, so not there.
       else if (!process.versions.bun)
         void answer
           .then((r) => {
-            if (asked.moment !== moment || asked.account !== account()) return;
+            if (asked !== moment || !sameAccount()) return;
             const content = unseen(ctx, LATE_HEADER, r?.context);
             if (content)
               pi.sendMessage(

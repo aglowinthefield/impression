@@ -2,6 +2,10 @@ import { type ApiClient, resolveProject } from "@impression/shared";
 import { openChanges, type PendingChanges } from "./changes.js";
 import { workedRepos } from "./worked-repos.js";
 
+/** A memory as one line of a list, so none of it reads as another memory. */
+const oneLine = (content: string) =>
+  content.replace(/\s*[\r\n\u2028\u2029]\s*/g, " ");
+
 /** Who is being served, so the server can log which memories reached which session. */
 export interface ServeOptions {
   /** The agent's own session id. */
@@ -65,13 +69,13 @@ export async function sessionStart(
           ...(practices.length > 0
             ? [
                 "How this user likes to work (from Impression; follow these when they apply):",
-                ...practices.map((i) => `- ${i.content}`),
+                ...practices.map((i) => `- ${oneLine(i.content)}`),
               ]
             : []),
           ...(facts.length > 0
             ? [
                 `Saved memories for ${p.name} (from Impression; use the impression search tool for more):`,
-                ...facts.map((i) => `- ${i.content}`),
+                ...facts.map((i) => `- ${oneLine(i.content)}`),
               ]
             : []),
         ].join("\n")
@@ -188,7 +192,7 @@ export async function promptSearch(
     const context = r.results?.length
       ? [
           "Memories from Impression that match this prompt:",
-          ...r.results.map((m) => `- ${from(m.project)}${m.content}`),
+          ...r.results.map((m) => `- ${from(m.project)}${oneLine(m.content)}`),
         ].join("\n")
       : null;
     return {
