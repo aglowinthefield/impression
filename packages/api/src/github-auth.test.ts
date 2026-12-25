@@ -1,10 +1,21 @@
+import { readFileSync } from "node:fs";
 import { and, eq, isNull, ne, sql } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { createApp } from "./app.js";
 import { type GithubConfig, loadConfig } from "./config.js";
 import { createToken } from "./auth.js";
-import { apiTokens, users, waitlist } from "./db/schema.js";
+import {
+  apiTokens,
+  evalTurns,
+  memories,
+  sessions,
+  userSettings,
+  users,
+  waitlist,
+  webhooks,
+} from "./db/schema.js";
 import type { DevicePoll, GithubClient } from "./github.js";
+import { renameOwner } from "./owner-rename.js";
 import { createTestDb } from "./test-db.js";
 import { fakeProviders } from "./test-providers.js";
 import { approve, remove } from "./waitlist.js";
@@ -536,6 +547,106 @@ describe("a name another account or API token has used", () => {
     await t.db.insert(users).values({ githubId: 28, login: "restored" });
     expect((await callback(is(29, "restored"))).status).toBe(403);
     expect((await callback(is(28, "restored"))).status).toBe(302);
+  });
+
+  // As after restoring a database without `api_tokens`: rows under a name, and
+  // no token that says who held it.
+  const remember = (owner: string) =>
+    t.db
+      .insert(memories)
+      .values({ scope: "user", owner, author: owner, content: `${owner}'s` });
+
+  test("a name with data and no record of its holder is refused, whatever kind the data is", async () => {
+    const kinds: [string, (owner: string) => PromiseLike<unknown>][] = [
+      ["memory", remember],
+      [
+        "webhook",
+        (owner) =>
+          t.db.insert(webhooks).values({
+            owner,
+            urlSealed: "x",
+            urlHost: "x",
+            secretSealed: "x",
+            events: ["saved"],
+          }),
+      ],
+      [
+        "session",
+        (owner) =>
+          t.db
+            .insert(sessions)
+            .values({ owner, projectKey: "github.com/a/b", transcript: "x" }),
+      ],
+      [
+        "settings",
+        (owner) =>
+          t.db.insert(userSettings).values({ owner, extractionFloor: 0.5 }),
+      ],
+      [
+        "eval",
+        (owner) =>
+          t.db.insert(evalTurns).values({
+            owner,
+            agentSessionId: "s",
+            turnIndex: 0,
+            prompt: "x",
+            reply: "x",
+          }),
+      ],
+    ];
+    for (const [i, [kind, add]] of kinds.entries()) {
+      await add(`Lost-${kind}`);
+      const res = await callback(is(40 + i, `lost-${kind}`));
+      expect([kind, res.status]).toEqual([kind, 403]);
+      expect(await userRow(40 + i)).toEqual([]);
+    }
+  });
+
+  test("the account whose user row has the name keeps it, and after it renames nobody gets the old one", async () => {
+    await remember("kept");
+    await t.db.insert(users).values({ githubId: 50, login: "Kept" });
+    expect((await callback(is(50, "kept"))).status).toBe(302);
+
+    await remember("before");
+    await t.db.insert(users).values({ githubId: 51, login: "before" });
+    expect((await callback(is(51, "after"))).status).toBe(302);
+    expect((await callback(is(52, "before"))).status).toBe(403);
+  });
+
+  test("the self-hosting guide's steps free a name, and give one to an account", async () => {
+    const guide = readFileSync(
+      new URL("../../../docs/self-hosting.md", import.meta.url),
+      "utf8",
+    );
+    const run = async (step: string, id: number, login: string) => {
+      const block = guide
+        .split(`**${step}**`)[1]
+        ?.match(/```sql\n([\s\S]*?)```/)?.[1];
+      await t.db.execute(
+        sql.raw(
+          (block as string)
+            .replaceAll("<login>", login)
+            .replaceAll("<github-id>", String(id)),
+        ),
+      );
+    };
+    await callback(is(60, "usedname"));
+    await remember("usedname");
+    await t.db
+      .insert(userSettings)
+      .values({ owner: "usedname", extractionFloor: 0.5 });
+    expect((await callback(is(61, "usedname"))).status).toBe(403);
+    await renameOwner(t.db, "usedname", "usedname (old)");
+    await run("Free a name", 61, "usedname");
+    expect((await callback("tok-61")).status).toBe(302);
+
+    await callback(is(62, "given"));
+    await remember("given");
+    await createToken(t.db, "given");
+    expect((await callback(is(63, "given"))).status).toBe(403);
+    await run("Give a name to an account", 63, "given");
+    expect((await callback("tok-63")).status).toBe(302);
+    expect((await callback("tok-62")).status).toBe(403);
   });
 });
 

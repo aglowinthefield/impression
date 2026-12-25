@@ -39,6 +39,13 @@ export async function renameOwner(db: Db, from: string, to: string) {
         );
       await tx.execute(sql`DELETE FROM sessions WHERE id = ${drop}`);
     }
+    // Settings the new owner already has win.
+    await tx.execute(
+      sql`DELETE FROM user_settings WHERE owner = ${from} AND EXISTS (SELECT 1 FROM user_settings WHERE owner = ${to})`,
+    );
+    await tx.execute(
+      sql`UPDATE user_settings SET owner = ${to} WHERE owner = ${from}`,
+    );
     return {
       memories: await n(
         sql`UPDATE memories SET owner = ${to}, updated_at = now() WHERE owner = ${from}`,

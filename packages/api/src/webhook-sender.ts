@@ -8,7 +8,12 @@ import {
   webhookDeliveries,
   webhooks,
 } from "./db/schema.js";
-import { memoryLockName, PASS_BY, webhookTakes } from "./events.js";
+import {
+  mayHavePrevious,
+  memoryLockName,
+  PASS_BY,
+  webhookTakes,
+} from "./events.js";
 import { toDto } from "./memories.js";
 import { startSweeps } from "./sweep-timer.js";
 import { tokenCipher } from "./token-cipher.js";
@@ -749,7 +754,7 @@ export class Webhooks {
     const memory = memoryRows.get(memoryId);
     if (!memory) return null;
     const previous =
-      c.type !== "memory.updated"
+      c.type !== "memory.updated" || !mayHavePrevious(webhook.projectId, d)
         ? undefined
         : e.kind === "undone"
           ? d.contentBefore

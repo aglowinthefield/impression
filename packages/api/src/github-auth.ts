@@ -1,12 +1,23 @@
 import { randomBytes } from "node:crypto";
-import { and, eq, isNull, ne, sql } from "drizzle-orm";
+import { and, eq, isNull, sql } from "drizzle-orm";
 import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { deleteCookie, getCookie, setCookie } from "hono/cookie";
 import { createToken } from "./auth.js";
 import type { GithubConfig } from "./config.js";
 import type { Db, Queryer } from "./db/client.js";
-import { apiTokens, users } from "./db/schema.js";
+import {
+  apiTokens,
+  concepts,
+  dreamRuns,
+  evalTurns,
+  memories,
+  memoryRatings,
+  sessions,
+  users,
+  userSettings,
+  webhooks,
+} from "./db/schema.js";
 import type { GithubClient, GithubTokens } from "./github.js";
 import { tokenCipher } from "./token-cipher.js";
 import { join } from "./waitlist.js";
@@ -35,11 +46,13 @@ export type SignInResult =
  * name wrote belongs to the name, so whoever signs in under it sees that data,
  * and GitHub lets anyone take a login its holder gave up. `api_tokens` keeps
  * every name anyone signed in with or `token:create` made, since nothing deletes
- * its rows. The name is taken when any of these is so, ignoring case:
+ * its rows. This account held the name if it has such a row, or its user row has
+ * that login. The name is taken when any of these is so, ignoring case:
  *
  * - another GitHub account signed in under it, or an account no longer known;
  * - an active token from `token:create` has it;
- * - a revoked one had it, unless this account signed in under it before.
+ * - a revoked one had it, or data is saved under it, and this account never held
+ *   it. A database restored without its tokens has data and no record of whose.
  */
 async function nameTaken(
   db: Queryer,
@@ -60,17 +73,39 @@ async function nameTaken(
       bool_or(t.source <> 'manual' AND u.github_id = ${githubId}) AS own
     FROM api_tokens t LEFT JOIN users u ON u.id = t.user_id
     WHERE lower(t.name) = ${name}`);
-  if (held?.others || held?.active_manual || (held?.manual && !held.own))
-    return true;
+  if (held?.others || held?.active_manual) return true;
   // A database restored without its tokens still has each person's last login.
-  const [other] = await db
-    .select({ id: users.id })
+  const rows = await db
+    .select({ githubId: users.githubId })
     .from(users)
-    .where(
-      and(sql`lower(${users.login}) = ${name}`, ne(users.githubId, githubId)),
-    )
-    .limit(1);
-  return Boolean(other);
+    .where(sql`lower(${users.login}) = ${name}`);
+  if (rows.some((r) => r.githubId !== githubId)) return true;
+  if (held?.own || rows.length > 0) return false;
+  return Boolean(held?.manual) || (await hasData(db, name));
+}
+
+/** Whether anything is saved under a name, given in lower case. */
+async function hasData(db: Queryer, name: string): Promise<boolean> {
+  const tables = [
+    memories,
+    sessions,
+    webhooks,
+    evalTurns,
+    memoryRatings,
+    userSettings,
+    concepts,
+    dreamRuns,
+  ];
+  const [r] = await db.execute<{ found: boolean }>(
+    sql`SELECT ${sql.join(
+      tables.map(
+        (t) =>
+          sql`EXISTS (SELECT 1 FROM ${t} WHERE lower(${t.owner}) = ${name})`,
+      ),
+      sql` OR `,
+    )} AS found`,
+  );
+  return Boolean(r?.found);
 }
 
 /**

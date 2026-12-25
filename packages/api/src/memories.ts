@@ -38,6 +38,7 @@ import {
   logEvent,
   memoryLockKey,
   queueDeliveries,
+  placeBefore,
 } from "./events.js";
 import type { Providers } from "./providers/index.js";
 import {
@@ -493,7 +494,12 @@ export async function storeMemory(
       // The target may have been superseded or retired since the plan was made.
       // History is never edited, so the memory is stored as new instead.
       const [target] = await tx
-        .select({ status: memories.status })
+        .select({
+          status: memories.status,
+          content: memories.content,
+          projectId: memories.projectId,
+          tags: memories.tags,
+        })
         .from(memories)
         .where(eq(memories.id, dup.id))
         .for("update");
@@ -517,6 +523,8 @@ export async function storeMemory(
           await logEvent(tx, dup.id, "merged", event, {
             before: dup.before,
             after: merged,
+            // Edited since the plan was made, `before` may be from elsewhere.
+            ...(target.content === dup.before ? placeBefore(target) : {}),
           });
       } else {
         await tx
@@ -940,6 +948,7 @@ export function memoryRoutes(db: Db, providers: Providers) {
             {
               before: existing.content,
               after: b.content,
+              ...placeBefore(existing),
               previous: {
                 status: existing.status,
                 staleReason: existing.staleReason,

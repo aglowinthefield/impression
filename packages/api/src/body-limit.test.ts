@@ -146,6 +146,29 @@ describe("request body limit", () => {
     expect(JSON.parse(res.text)).toMatchObject({ imported: 200 });
   });
 
+  test("takes the largest eval push a CLI sends, in three-byte characters, and bounds that route too", async () => {
+    const path = "/api/evals/turns";
+    const body = JSON.stringify({
+      turns: Array.from({ length: 200 }, (_, i) => ({
+        project: { key: "github.com/acme/app" },
+        agentSessionId: "s",
+        turnIndex: i,
+        prompt: "語".repeat(20_000),
+        reply: "語".repeat(2_000),
+        injected: Array.from({ length: 5 }, () => "語".repeat(3_000)),
+        at: null,
+      })),
+    });
+    expect(Buffer.byteLength(body)).toBeGreaterThan(MAX_BODY_BYTES);
+    const res = await post(path, body);
+    expect([res.status, res.text]).toEqual([200, '{"stored":200}']);
+    const over = await post(path, filler(32 * 1024 * 1024 + 1), {
+      refused: true,
+    });
+    expect(over.status).toBe(413);
+    expect(JSON.parse(over.text).error).toContain("32 MB");
+  }, 30_000);
+
   test("keeps the sign-in poll, which needs no token, to a small body", async () => {
     const path = "/auth/github/device/poll";
     const over = await post(path, filler(20_000), {

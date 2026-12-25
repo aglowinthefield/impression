@@ -134,6 +134,36 @@ export function webhookTakes(
 }
 
 /**
+ * Where a memory was before a change, for the event's `detail`: with
+ * `mayHavePrevious`, it decides which webhooks may get the text from then.
+ */
+export const placeBefore = (m: {
+  projectId: string | null;
+  tags: string[];
+}) => ({
+  placeBefore: {
+    projectId: m.projectId,
+    practice: m.tags.includes("practice"),
+  },
+});
+
+/**
+ * Whether a webhook for project `hookProject`, or for all when null, could have
+ * had the text before a change, by the rule of `webhookTakes`. An event that
+ * doesn't say where the memory was counts as no for a webhook with a project.
+ */
+export function mayHavePrevious(
+  hookProject: string | null,
+  detail: Record<string, unknown>,
+): boolean {
+  if (hookProject === null) return true;
+  const was = detail.placeBefore as
+    | ReturnType<typeof placeBefore>["placeBefore"]
+    | undefined;
+  return was?.projectId === hookProject && was.practice === false;
+}
+
+/**
  * Records one change to a memory, and queues its webhook deliveries. Call it on
  * the same transaction as the change, so a change never exists without its entry
  * and its deliveries.

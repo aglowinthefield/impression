@@ -36,6 +36,24 @@ import { Webhooks } from "./webhook-sender.js";
  * characters.
  */
 export const MAX_BODY_BYTES = 16 * 1024 * 1024;
+/**
+ * The most an eval push may hold. The CLI sends 200 turns at once, each with a
+ * prompt of 20,000 characters, a reply of 2,000 and usually up to five memories
+ * of 3,000: 22 MB in three-byte characters.
+ */
+const MAX_EVAL_PUSH_BYTES = 32 * 1024 * 1024;
+
+const limitBody = (maxSize: number) =>
+  bodyLimit({
+    maxSize,
+    onError: (c) =>
+      c.json(
+        {
+          error: `a request body can hold at most ${maxSize / 1024 / 1024} MB`,
+        },
+        413,
+      ),
+  });
 
 export function createApp(
   db: Db,
@@ -99,17 +117,10 @@ export function createApp(
   api.use(log.middleware());
   api.use(requireAuth(db, repoAccess));
   // After auth, so a stranger's body is never read.
-  api.use(
-    bodyLimit({
-      maxSize: MAX_BODY_BYTES,
-      onError: (c) =>
-        c.json(
-          {
-            error: `a request body can hold at most ${MAX_BODY_BYTES / 1024 / 1024} MB`,
-          },
-          413,
-        ),
-    }),
+  const limit = limitBody(MAX_BODY_BYTES);
+  const evalPushLimit = limitBody(MAX_EVAL_PUSH_BYTES);
+  api.use((c, next) =>
+    (c.req.path === "/api/evals/turns" ? evalPushLimit : limit)(c, next),
   );
   // After auth, so a stranger's request can't wake the sweeps.
   api.use(async (_c, next) => {
