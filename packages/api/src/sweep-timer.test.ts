@@ -37,6 +37,25 @@ test("sweeps when work is due, but rests between sweeps when it is overdue", asy
   expect(sweep).toHaveBeenCalledTimes(3);
 });
 
+test("the rest is counted from a sweep's start, so a slow one doesn't delay the next", async () => {
+  const slow = (ms: number) =>
+    vi.fn<Sweep>(() => new Promise((r) => setTimeout(r, ms, 0)));
+  const sweep = slow(10_000);
+  startSweeps("test", REST, sweep);
+  await pass(REST - 1);
+  expect(sweep).toHaveBeenCalledTimes(1);
+  await pass(1);
+  expect(sweep).toHaveBeenCalledTimes(2);
+
+  // One that outlasts the rest is followed at once, never overlapped.
+  const slower = slow(REST + 5000);
+  startSweeps("test", REST, slower);
+  await pass(REST + 4999);
+  expect(slower).toHaveBeenCalledTimes(1);
+  await pass(2);
+  expect(slower).toHaveBeenCalledTimes(2);
+});
+
 test("waking sweeps at once when rested, and once after the rest otherwise", async () => {
   const sweep = vi.fn<Sweep>(async () => null);
   const timer = startSweeps("test", REST, sweep);

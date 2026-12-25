@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -207,4 +208,33 @@ test("serves the Get started page at /start, signed in or not", async () => {
   expect(screen.getByText(/signing in puts you on the waitlist/)).toBeTruthy();
   expect(screen.queryByText(/ask the person who invited you/)).toBeNull();
   history.replaceState(null, "", "/");
+});
+
+test("a hidden tab doesn't poll, so a forgotten one lets the database sleep", async () => {
+  history.replaceState(null, "", "/debug");
+  localStorage.setItem("impression.token", "imp_ok");
+  respond({
+    "/whoami": { name: "alice", admin: true },
+    "/projects": { items: [] },
+    "/setup": { memories: 0 },
+    "/debug/requests": { items: [] },
+  });
+  const calls = (path: string) =>
+    vi.mocked(fetch).mock.calls.filter(([url]) => url === `/api${path}`).length;
+  const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+  vi.useFakeTimers();
+  try {
+    render(<App />);
+    await act(() => vi.advanceTimersByTimeAsync(60_000));
+    // Both load once when opened.
+    expect(calls("/setup")).toBe(1);
+    expect(calls("/debug/requests")).toBe(1);
+    hidden.mockReturnValue(false);
+    await act(() => vi.advanceTimersByTimeAsync(10_000));
+    expect(calls("/setup")).toBe(2);
+    expect(calls("/debug/requests")).toBeGreaterThan(1);
+  } finally {
+    vi.useRealTimers();
+    hidden.mockRestore();
+  }
 });

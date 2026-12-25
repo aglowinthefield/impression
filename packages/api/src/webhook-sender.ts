@@ -179,6 +179,8 @@ export class Webhooks {
   readonly metrics: Metrics;
   private timeoutMs: number;
   private leaseMs: number;
+  /** The last prune stopped at PRUNE_LIMIT, so more old rows may be left. */
+  private pruneCapped = false;
 
   constructor(
     private db: Db,
@@ -337,10 +339,11 @@ export class Webhooks {
 
   /**
    * Milliseconds until the next waiting delivery is due or the next lease runs
-   * out, another process's included. Negative when overdue, null when nothing
-   * waits.
+   * out, another process's included. Zero when old rows are left to prune,
+   * negative when overdue, null when nothing waits.
    */
   async nextDue(): Promise<number | null> {
+    if (this.pruneCapped) return 0;
     const [row] = await this.db.execute<{ ms: number | null }>(sql`
       SELECT ceil(extract(epoch FROM min(
         CASE state WHEN 'pending' THEN next_attempt_at ELSE lease_until END
@@ -667,6 +670,7 @@ export class Webhooks {
           AND state IN ('delivered', 'failed', 'cancelled')
           AND finished_at < now() - ${KEEP_DAYS} * interval '1 day'
         LIMIT ${PRUNE_LIMIT})`);
+    this.pruneCapped = gone.count >= PRUNE_LIMIT;
     return gone.count;
   }
 

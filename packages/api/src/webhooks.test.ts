@@ -33,6 +33,7 @@ import { type Hit, type Receiver, startReceiver } from "./test-receiver.js";
 import type { Resolver } from "./webhook-address.js";
 import {
   newSecret,
+  SWEEP_MS,
   TIMEOUT_MS,
   Webhooks,
   type WebhookOptions,
@@ -1980,6 +1981,25 @@ describe("the sweep's schedule", () => {
     expect(await due.mock.results[0]?.value).toBeNull();
     await vi.advanceTimersByTimeAsync(5 * 3600_000);
     expect(sweep).toHaveBeenCalledTimes(1);
+    timer.stop();
+  });
+
+  test("a prune that hits its cap is followed by another soon", async () => {
+    const h = sender();
+    const hook = await addHook(alice);
+    await t.db.execute(sql`
+      INSERT INTO webhook_deliveries (webhook_id, memory_id, type, state, finished_at)
+      SELECT ${hook.id}::uuid, gen_random_uuid(), 'memory.deleted', 'delivered',
+        now() - interval '31 days'
+      FROM generate_series(1, 1001)`);
+    const { timer, due, swept } = start(h);
+    await swept(1);
+    expect(await deliveries()).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(SWEEP_MS);
+    await swept(2);
+    expect(await deliveries()).toHaveLength(0);
+    await vi.advanceTimersByTimeAsync(5 * 3600_000);
+    expect(due).toHaveBeenCalledTimes(2);
     timer.stop();
   });
 

@@ -71,7 +71,10 @@ function Requests() {
   }, []);
   useEffect(() => {
     load();
-    const t = setInterval(load, 3000);
+    // Not in a hidden tab: a forgotten one would keep the database awake.
+    const t = setInterval(() => {
+      if (!document.hidden) void load();
+    }, 3000);
     return () => clearInterval(t);
   }, [load]);
   return (
