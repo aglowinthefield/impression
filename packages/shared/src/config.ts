@@ -9,6 +9,8 @@ export interface Config {
   sendInstructions?: boolean;
   /** Tell the person, one line each, when Impression saves, updates or retires a memory. On by default. */
   showChanges?: boolean;
+  /** Tell the agent and the person when an edit goes back on an earlier commit. On by default. */
+  dejaVu?: boolean;
 }
 
 export const configPath = (env: NodeJS.ProcessEnv = process.env) =>
@@ -33,6 +35,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     showChanges: env.IMPRESSION_SHOW_CHANGES
       ? !/^(0|false|no|off)$/i.test(env.IMPRESSION_SHOW_CHANGES.trim())
       : saved.showChanges !== false,
+    dejaVu: env.IMPRESSION_DEJA_VU
+      ? !/^(0|false|no|off)$/i.test(env.IMPRESSION_DEJA_VU.trim())
+      : saved.dejaVu !== false,
   };
 }
 
