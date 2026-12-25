@@ -21,9 +21,9 @@ jobs:
         options: >-
           --health-cmd "pg_isready -U impression" --health-interval 2s --health-retries 30
     steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with: { node-version: 22, cache: pnpm }
       - run: pnpm install --frozen-lockfile
       - run: pnpm lint
@@ -35,7 +35,7 @@ jobs:
     runs-on: ubuntu-latest
     concurrency: deploy
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with: { fetch-depth: 0 }
       # The server image runs only the API and web UI. Skip the deploy when a push
       # touches none of their files, such as a README or CLI-only change. Deploy
@@ -52,7 +52,8 @@ jobs:
             echo "No server changes since $BEFORE, skipping deploy."
           fi
       - if: steps.changed.outputs.deploy == 'true'
-        uses: superfly/flyctl-actions/setup-flyctl@master
+        uses: superfly/flyctl-actions/setup-flyctl@bbcd1a56a152a17ba6a0f72011ea586b7364cbaa # master, 2026-12-07
+        with: { version: 0.5.42 }
       - if: steps.changed.outputs.deploy == 'true'
         run: flyctl deploy --remote-only
         env:
