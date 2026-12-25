@@ -4,7 +4,7 @@ import { eq, sql } from "drizzle-orm";
 import type { Context } from "hono";
 import { createMiddleware } from "hono/factory";
 import { Access, ADMIN_ACCESS } from "./access.js";
-import type { Db } from "./db/client.js";
+import type { Db, Queryer } from "./db/client.js";
 import { apiTokens } from "./db/schema.js";
 import {
   ReauthRequired,
@@ -27,7 +27,7 @@ const END_USER_ID = /^[A-Za-z0-9._:-]{1,128}$/;
  * afterwards. A name can't hold `/`, since `<name>/<id>` is an end user's owner.
  */
 export async function createToken(
-  db: Db,
+  db: Queryer,
   name: string,
   opts: { userId?: string; source?: "manual" | "web" | "cli" } = {},
 ): Promise<string> {
