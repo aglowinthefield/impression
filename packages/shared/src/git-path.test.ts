@@ -30,6 +30,15 @@ test("on Windows, takes git.exe and never the folder it is started in", () => {
   expect(gitPath(`.;;${repo};"${bin}"`, true)).toBe(join(bin, "git.exe"));
 });
 
+test("never takes a git that a repo's packages bring", () => {
+  mkdirSync(join(root, "node_modules"));
+  const mine = folder("node_modules/.bin", "git");
+  const bin = folder("bin-after", "git");
+  expect(gitPath([mine, `${mine}/`, bin].join(":"), false)).toBe(
+    join(bin, "git"),
+  );
+});
+
 test("throws when there is no git, or none outside relative folders", () => {
   expect(() => gitPath("", false)).toThrow("git isn't on PATH");
   expect(() => gitPath(".:bin", false)).toThrow("git isn't on PATH");

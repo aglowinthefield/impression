@@ -742,11 +742,13 @@ export async function walkBacks(
       if (!open.size) return;
     }
   };
-  for (const [file, hunks] of edits)
+  for (const [file, hunks] of edits) {
+    if (signal?.aborted) break;
     try {
       await lookAt(file, hunks);
       result.read++;
     } catch {}
+  }
   return result;
 }
 
