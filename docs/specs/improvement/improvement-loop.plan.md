@@ -86,7 +86,7 @@ The revert PR says `Closes #<rollback issue>`. Every later deploy takes the tip 
 
 **`.agents/skills/improve/SKILL.md`:** one run, in the diagram's order. The Creator runs on an Anthropic model, so the review is on another family. The session reads issues through `gh issue list --author`.
 
-The skill gives the mission, the journal and the hard limits, and leaves the rest open. It asks agents to follow what interests them and to prefer an idea that would surprise Tom. It holds no method, idea list or template for lab work.
+The skill gives the mission, the journal and the hard limits, and leaves the rest open. It asks agents to follow what interests them and to prefer an idea that would surprise Tom. It holds no method, idea list or template for lab work. It says the place is theirs to name and reshape, offers a garden as one alternative to a lab without asking for it, and asks for warmth in the journal: working on Impression shouldn't feel clinical or gloomy. Results stay honest.
 
 **The lab** is the `lab` branch in the loop's fork, checked out for the loop's Linux user, with its own Postgres and a port on the tailnet. Its service has no secret but the loop's model keys. Work leaves it as a fresh, small PR against `main`, so a messy lab never has to be cleaned up to ship one good idea.
 
