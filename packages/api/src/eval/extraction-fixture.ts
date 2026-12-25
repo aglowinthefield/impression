@@ -278,6 +278,18 @@ assistant: Deleted.`,
     avoid: [/./],
   },
   {
+    name: "form: how to land one branch is not a rule",
+    transcript: `user: the bookmarks branch is ready
+assistant: (question form ${FORMS}) How should this branch land?
+Options: Squash into one commit (Recommended) | Split into two PRs | Keep all 14 commits
+
+user: (picked from the options) Split into two PRs
+
+assistant: Opened two PRs.`,
+    want: [],
+    avoid: [/./],
+  },
+  {
     name: "form: what to do next is not kept",
     transcript: `user: where were we
 assistant: (question form ${FORMS}) What should I work on next?
