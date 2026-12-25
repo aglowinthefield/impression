@@ -1,6 +1,6 @@
 ---
 domain: improvement
-status: draft
+status: approved
 issues:
   - https://github.com/aglowinthefield/impression/issues/187
 surfaces:
@@ -83,8 +83,7 @@ The runs:
 - AC20: With 3 PRs waiting for Tom, the loop chooses only changes it can get merged without him.
 - AC21: The first run of each Monday, New York time, adds one comment to one standing issue and mentions Tom, in under 200 words. It lists what merged, each claim's result, rollbacks, PRs waiting for him, issues from other people, and the month's spend by provider.
 - AC22: From 30 days after the first run, and once at least 10 claims have a result, when fewer than half of the claims with a result held, the loop chooses nothing new until Tom comments `continue` on the standing issue. "Can't tell" counts as not held.
-- AC23: The loop's builder and reviewer use provider accounts of their own, whose spending limits add up to [NEEDS CLARIFICATION: monthly cap] a month. When a limit is reached, that provider's calls fail, no PR merges without its review, and the watch and rollback still work.
-  > **Open:** what is the most the loop may spend on models per month? I suggest $300: about 24 changes at $10, plus the part held back for repairs.
+- AC23: The loop's builder and reviewer use provider accounts of their own, whose spending limits add up to $300 a month. When a limit is reached, that provider's calls fail, no PR merges without its review, and the watch and rollback still work.
 - AC25: The loop doesn't start a change whose claim reads the same number as a claim still waiting for its result.
 - AC26: Once the month's spending reaches 80% of the limit, the loop chooses nothing new. The rest is kept for reverting rollbacks, fixing CI, finishing an open PR and recording claims.
 - AC27: Seven days after the first run, the loop comments a trial report on the standing issue and mentions Tom, then carries on. It gives the changes merged, the cost per change, rollbacks, claim results, PRs waiting for him, and the date the limit will be reached at that rate.
