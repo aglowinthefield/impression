@@ -237,3 +237,52 @@ test("without a session, or with a malformed one, still serves and logs", async 
   expect(rows.length).toBe(before + plain.items.length * 2);
   expect(rows.slice(before).every((s) => s.sessionKey === null)).toBe(true);
 });
+
+test("a dashboard preview shows the same set without logging a serve or exposing other owners", async () => {
+  const key = { key: "github.com/acme/lantern" };
+  const mine = await add("Two short pulses.", { project: key });
+  const other = await createToken(t.db, "preview-neighbour");
+  const shared = await add("Amber on the porch.", { project: key });
+  await t.db
+    .update(memories)
+    .set({ owner: "preview-neighbour", scope: "team" })
+    .where(eq(memories.id, shared));
+  const session = "dashboard-preview";
+  const selection = `/core?project=${key.key}&budget=150&session=${session}`;
+  const preview = await (await call("GET", `${selection}&source=web`)).json();
+  const logged = () =>
+    t.db
+      .select()
+      .from(memoryServes)
+      .where(eq(memoryServes.sessionKey, session));
+  expect(await logged()).toHaveLength(0);
+  expect(preview.items).toContainEqual(
+    expect.objectContaining({ id: mine, editable: true, scope: "project" }),
+  );
+  expect(preview.items).toContainEqual(
+    expect.objectContaining({ id: shared, editable: false, scope: "team" }),
+  );
+  expect(JSON.stringify(preview)).not.toContain("preview-neighbour");
+  const agent = await (await call("GET", selection)).json();
+  expect(agent.items).toEqual(
+    preview.items.map(
+      ({
+        id,
+        tags,
+        content,
+      }: {
+        id: string;
+        tags: string[];
+        content: string;
+      }) => ({ id, tags, content }),
+    ),
+  );
+  expect(agent.tokens).toEqual(preview.tokens);
+  expect(await logged()).toHaveLength(preview.items.length);
+  const theirs = await (
+    await call("GET", `${selection}&source=web`, undefined, other)
+  ).json();
+  expect(theirs.items).toEqual([
+    expect.objectContaining({ id: shared, editable: true }),
+  ]);
+});
