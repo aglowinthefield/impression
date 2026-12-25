@@ -4,6 +4,7 @@ import { createToken } from "./auth.js";
 import { isEmptyAfterScrub, scrub } from "./scrub.js";
 import { createTestDb } from "./test-db.js";
 import { fakeProviders } from "./test-providers.js";
+import { newSecret } from "./webhook-sender.js";
 
 // Fake but correctly shaped samples. Built by concatenation so scanners don't flag this file.
 const fake = {
@@ -34,6 +35,29 @@ test.each(Object.entries(fake))(
     expect(r.redactions).toHaveLength(1);
   },
 );
+
+test("redacts a webhook signing secret whatever its base64 holds", () => {
+  const secrets = [
+    ...Array.from({ length: 200 }, () => newSecret()),
+    // Every character of the alphabet, and the start and end each kind can take.
+    "whsec_" +
+      "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/",
+    "whsec_" + "+/+/+/+/+/+/+/+/+/+/+/+/+/+/+/+/+/+/+/+/+/8=",
+    "whsec_" + "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "whsec_" + "-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_",
+  ];
+  for (const secret of secrets)
+    for (const [before, after] of [
+      ["Sign with ", " from now on"],
+      ['{"secret":"', '"}'],
+      ["whsec=", ""],
+    ])
+      expect(scrub(`${before}${secret}${after}`)).toEqual({
+        text: `${before}[REDACTED:webhook-secret]${after}`,
+        redactions: [{ type: "webhook-secret", count: 1 }],
+      });
+  expect(scrub("the whsec_ prefix marks one").redactions).toEqual([]);
+});
 
 test("redacts a private key block", () => {
   const r = scrub(

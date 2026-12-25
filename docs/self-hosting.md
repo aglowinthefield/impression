@@ -64,7 +64,7 @@ Run `docker compose up -d --build api`. This changes search only. To use Ollama 
 
 If the embedding provider was unavailable, keyword search still finds memories saved without a vector. Once the provider works, run `pnpm --filter @impression/api db:reembed` in the API environment. It only fills missing vectors.
 
-Don't mix embedding models in one database. To move from local Ollama to OpenAI, restore a data-only `pg_dump` into a migrated database, excluding `api_tokens` and the `drizzle` schema. In the destination, set `embedding` to null on `memories` and `proposals`, then run `db:reembed` with `EMBEDDING_PROVIDER=openai`.
+Don't mix embedding models in one database. To move from local Ollama to OpenAI, restore a data-only `pg_dump` into a migrated database, excluding the `drizzle` schema. Keep `api_tokens`: sign-in uses it to refuse a name someone else has used. In the destination, set `embedding` to null on `memories` and `proposals`, then run `db:reembed` with `EMBEDDING_PROVIDER=openai`.
 
 </details>
 
@@ -190,7 +190,16 @@ Tokens from `token:create` can reach every project but can't read other people's
 <details>
 <summary>Transfer ownership or process an old review queue</summary>
 
-To move memories from a token name to a GitHub login or handle a rename, run `pnpm --filter @impression/api owner:rename <old-name> <new-login>`. Sign-in fails if an active manual token uses the GitHub login. Rename or revoke that token first.
+To move memories from a token name to a GitHub login or handle a rename, run `pnpm --filter @impression/api owner:rename <old-name> <new-login>`.
+
+Memories belong to a name, so sign-in refuses a GitHub login that an API token or another GitHub account has already used on the server, even if that token is revoked or that account now has another login. Someone who signed in under the login before keeps it, unless an active API token has it or another account has used it too.
+
+To let someone have a used name, first move its memories away with `owner:rename`, or make sure they are that person's: whoever signs in next sees everything still saved under the name. Then rename its old tokens and account in the database, which also stops those tokens from reaching it:
+
+```sql
+UPDATE api_tokens SET name = name || ' (old)' WHERE lower(name) = lower('<login>');
+UPDATE users SET login = login || ' (old)' WHERE lower(login) = lower('<login>');
+```
 
 If your server used the old review queue, preview pending proposals with `pnpm --filter @impression/api db:accept-backlog --dry-run`. Omit `--dry-run` to accept proposals at or above their owner's confidence threshold and drop those below.
 

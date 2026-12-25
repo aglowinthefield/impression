@@ -23,13 +23,13 @@ jobs:
       pending: ${{ steps.changesets.outputs.has-changesets }}
       version: ${{ steps.untagged.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with: { node-version: 24 }
       - run: pnpm install --frozen-lockfile
       - id: changesets
-        uses: changesets/action@v2
+        uses: changesets/action@8e7ff653316c02f4d48119ea3c54515d9625d65a # v2.2.0
         with:
           version-script: pnpm changeset version
           pr-title: Release
@@ -56,9 +56,9 @@ jobs:
         options: >-
           --health-cmd "pg_isready -U impression" --health-interval 2s --health-retries 30
     steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with: { node-version: 24, cache: pnpm }
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
@@ -73,16 +73,16 @@ jobs:
     env:
       VERSION: ${{ needs.version.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with: { node-version: 24 }
       - run: pnpm install --frozen-lockfile
       - name: Changelog has this version
         run: grep -q "^## \[\?$VERSION\b" packages/impression/CHANGELOG.md
       # Trusted publishing (OIDC) needs npm 11.5.1 or later. No token: npm
       # exchanges the workflow's id-token, and adds provenance on its own.
-      - run: npm install -g npm@latest
+      - run: npm install -g npm@11.21.3
       # This builds the package itself, with esbuild, which bundles the source without running it.
       # Building the web app would run it: its CSS can load a plugin.
       - run: npm publish --access public

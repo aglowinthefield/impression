@@ -116,7 +116,21 @@ function matching(
 ): SQL {
   return sql`w.owner = ${owner} AND w.state = 'active'
       AND ${event} = ANY(w.events)
-      AND (w.project_id IS NULL OR (w.project_id = ${projectId} AND NOT ${isPractice}))`;
+      AND ${webhookTakes(sql`w.project_id`, projectId, isPractice)}`;
+}
+
+/**
+ * Whether a webhook for project `hookProject`, or for all when null, may get a
+ * memory: a webhook with a project takes only that project's, never practices.
+ * Asked when a change is queued and again when it is sent, since the memory may
+ * have moved in between.
+ */
+export function webhookTakes(
+  hookProject: SQL,
+  projectId: SQL,
+  isPractice: SQL,
+): SQL {
+  return sql`(${hookProject} IS NULL OR (${hookProject} = ${projectId} AND NOT ${isPractice}))`;
 }
 
 /**

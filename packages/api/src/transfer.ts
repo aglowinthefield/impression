@@ -1,4 +1,4 @@
-import { and, eq, gt, inArray, type SQL, sql } from "drizzle-orm";
+import { and, eq, gt, inArray, isNull, type SQL, sql } from "drizzle-orm";
 import { Hono } from "hono";
 import { z } from "zod";
 import {
@@ -17,7 +17,14 @@ import {
   memoryColumns,
   projects,
 } from "./db/schema.js";
-import { anchorInput, tagSchema, withAnchors } from "./memories.js";
+import {
+  anchorInput,
+  MAX_FIELD_CHARS,
+  tagSchema,
+  TEAM_REFUSED,
+  touchesTeam,
+  withAnchors,
+} from "./memories.js";
 import type { Providers } from "./providers/index.js";
 import { scrub } from "./scrub.js";
 
@@ -30,6 +37,11 @@ export const EXPORT_FORMAT = "impression-memories";
 export const EXPORT_VERSION = 1;
 const PAGE_MAX = 500;
 const IMPORT_MAX = 200;
+/**
+ * A save takes 10,000 characters and is scrubbed after, and a placeholder can
+ * be more than twice as long as what it replaces, so an export can hold more.
+ */
+const IMPORT_CONTENT_MAX = 30_000;
 
 const bad = (message: string) => ({ error: message });
 
@@ -41,23 +53,27 @@ const exportQuery = z.object({
 
 const time = z.iso.datetime({ offset: true }).transform((s) => new Date(s));
 
+const field = z.string().min(1).max(MAX_FIELD_CHARS);
+
 const importedMemory = z
   .object({
     id: z.uuid(),
     scope: z.enum(["user", "project", "team"]),
-    project: z.string().min(1).nullable(),
-    owner: z.string().min(1),
-    content: z.string().trim().min(1).max(10_000),
-    pathPrefix: z.string().min(1).nullable(),
+    project: field.nullable(),
+    owner: field,
+    content: z.string().trim().min(1).max(IMPORT_CONTENT_MAX),
+    pathPrefix: field.nullable(),
     tags: z.array(tagSchema).max(10),
     confidence: z.number().min(0).max(1).nullable(),
     status: z.enum(["active", "possibly_stale", "superseded", "retired"]),
-    staleReason: z.string().nullable(),
+    staleReason: z.string().max(MAX_FIELD_CHARS).nullable(),
     supersededBy: z.uuid().nullable(),
-    agent: z.string().min(1).nullable(),
+    agent: field.nullable(),
     anchors: z
       .array(
-        anchorInput.extend({ symbol: z.string().trim().min(1).nullable() }),
+        anchorInput.extend({
+          symbol: z.string().trim().min(1).max(MAX_FIELD_CHARS).nullable(),
+        }),
       )
       .max(20),
     createdAt: time,
@@ -69,7 +85,7 @@ const importedMemory = z
   });
 
 const importBody = z.object({
-  principal: z.string().min(1),
+  principal: field,
   memories: z.array(importedMemory).max(IMPORT_MAX),
 });
 
@@ -193,6 +209,9 @@ export function transferRoutes(db: Db, providers: Providers) {
     const parsed = importBody.safeParse(raw);
     if (!parsed.success) return c.json(bad(z.prettifyError(parsed.error)), 400);
     const { principal: exporter, memories: batch } = parsed.data;
+    // Before anything is written, so none of the batch lands.
+    if (touchesTeam(c, ...batch.map((m) => m.scope)))
+      return c.json(TEAM_REFUSED, 403);
     const me = c.get("principal");
     const access = c.get("access");
 
@@ -268,13 +287,30 @@ export function transferRoutes(db: Db, providers: Providers) {
             .limit(1);
           if (twin?.id === m.id) throw new AlreadyThere();
           if (twin) return null;
-          // History lands as it was; a successor that isn't here leaves no link.
+          // History lands as it was. It links only to a successor that is here,
+          // is the importer's, and is where a newer version of this memory could
+          // be: another of their own memories in no project, or one in the same
+          // project, shared or not. Otherwise there is no link.
           const successor = m.supersededBy
             ? ((
                 await tx
                   .select({ id: memories.id })
                   .from(memories)
-                  .where(eq(memories.id, m.supersededBy))
+                  .where(
+                    and(
+                      eq(memories.id, m.supersededBy),
+                      eq(memories.owner, me),
+                      projectId
+                        ? and(
+                            eq(memories.projectId, projectId),
+                            inArray(memories.scope, ["project", "team"]),
+                          )
+                        : and(
+                            isNull(memories.projectId),
+                            eq(memories.scope, "user"),
+                          ),
+                    ),
+                  )
               )[0]?.id ?? null)
             : null;
           const [row] = await tx

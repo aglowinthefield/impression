@@ -1,6 +1,7 @@
 import { relative } from "node:path";
 import { serveStatic } from "@hono/node-server/serve-static";
 import { Hono } from "hono";
+import { bodyLimit } from "hono/body-limit";
 import { activityRoutes } from "./activity.js";
 import { type AuthEnv, requireAuth, wantsFreshAccess } from "./auth.js";
 import { EXTRACT_DEADLINE_MS, backfillRoutes } from "./backfill.js";
@@ -27,6 +28,14 @@ import { transferRoutes } from "./transfer.js";
 import { usageContext } from "./usage.js";
 import { webhookRoutes } from "./webhook-routes.js";
 import { Webhooks } from "./webhook-sender.js";
+
+/**
+ * The most a request body may hold, checked before it is parsed. The largest
+ * the CLI sends fit well inside: a 2,000,000-character transcript is 6 MB in
+ * three-byte characters, and so is an import batch of 200 memories of 10,000
+ * characters.
+ */
+export const MAX_BODY_BYTES = 16 * 1024 * 1024;
 
 export function createApp(
   db: Db,
@@ -89,6 +98,19 @@ export function createApp(
   // Before auth, so rejected tokens show up in the log too.
   api.use(log.middleware());
   api.use(requireAuth(db, repoAccess));
+  // After auth, so a stranger's body is never read.
+  api.use(
+    bodyLimit({
+      maxSize: MAX_BODY_BYTES,
+      onError: (c) =>
+        c.json(
+          {
+            error: `a request body can hold at most ${MAX_BODY_BYTES / 1024 / 1024} MB`,
+          },
+          413,
+        ),
+    }),
+  );
   // After auth, so a stranger's request can't wake the sweeps.
   api.use(async (_c, next) => {
     await next();
