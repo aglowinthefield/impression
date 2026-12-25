@@ -160,9 +160,142 @@ describe("recheckProject", () => {
             { path: "src/c.ts", content: null },
           ],
           checked: [{ id: A1, symbolGone: true }, { id: A2 }],
+          change: { message: "two", diff: expect.any(String) },
         },
       },
     ]);
+  });
+
+  describe("the commits behind a change", () => {
+    const write = (dir: string, text: string, message: string) => {
+      writeFileSync(join(dir, "src/a.ts"), text);
+      git(dir, "commit", "-qam", message);
+    };
+    /** What a recheck sends as `change` for a memory anchored at these commits. */
+    const sent = async (dir: string, ...anchors: [string, string][]) => {
+      const client = fakeClient([
+        {
+          id: "m1",
+          anchors: anchors.map(([path, commitSha], i) => ({
+            id: [A1, A2][i],
+            path,
+            commitSha,
+          })),
+        },
+      ]);
+      expect(await recheckProject(client, dir)).toBe(1);
+      return client.posts[0]?.body.change as
+        | { message: string; diff: string }
+        | undefined;
+    };
+
+    test("AC1: sends the messages, newest first, and the diff of the anchored files only", async () => {
+      const { dir, sha } = repo();
+      write(dir, "export const foo = 2\n", "Raise foo\n\nThe map lags.");
+      writeFileSync(join(dir, "src/b.ts"), "secret\n");
+      git(dir, "commit", "-qam", "Touch b");
+      write(dir, "export const foo = 3\n", "Raise it again");
+      const change = await sent(dir, ["src/a.ts", sha]);
+      expect(change?.message.split(/\n+/)).toEqual([
+        "Raise it again",
+        "Raise foo",
+        "The map lags.",
+      ]);
+      expect(change?.diff).toContain("-export const foo = 1");
+      expect(change?.diff).toContain("+export const foo = 3");
+      expect(change?.diff).not.toContain("secret");
+    });
+
+    test("AC1: after a squash merge it starts from the merged version of the files", async () => {
+      const { dir } = repo();
+      const main = git(dir, "branch", "--show-current");
+      git(dir, "checkout", "-qb", "work");
+      write(dir, "export const foo = 12\n", "wip");
+      const recorded = git(dir, "rev-parse", "HEAD");
+      git(dir, "checkout", "-q", main);
+      write(dir, "export const foo = 12\n", "Limit foo to 12 (#7)");
+      write(dir, "export const foo = 40\n", "Speed up the map (#8)");
+      const change = await sent(dir, ["src/a.ts", recorded]);
+      expect(change?.message).toBe("Speed up the map (#8)");
+      expect(change?.diff).toContain("-export const foo = 12");
+    });
+
+    test("AC1: includes the message of the merge that brought the change in", async () => {
+      const { dir, sha } = repo();
+      const main = git(dir, "branch", "--show-current");
+      git(dir, "checkout", "-qb", "work");
+      write(dir, "export const foo = 40\n", "wip");
+      git(dir, "checkout", "-q", main);
+      git(dir, "merge", "-q", "--no-ff", "work", "-m", "Our quota was raised");
+      const change = await sent(dir, ["src/a.ts", sha]);
+      expect(change?.message).toContain("Our quota was raised");
+      expect(change?.message).toContain("wip");
+    });
+
+    test("AC1: a commit on another branch that left the files alone starts from the fork", async () => {
+      const { dir } = repo();
+      const main = git(dir, "branch", "--show-current");
+      git(dir, "checkout", "-qb", "unmerged");
+      writeFileSync(join(dir, "src/b.ts"), "b\n");
+      git(dir, "commit", "-qam", "Only b");
+      const elsewhere = git(dir, "rev-parse", "HEAD");
+      git(dir, "checkout", "-q", main);
+      write(dir, "export const foo = 5\n", "On main");
+      const change = await sent(dir, ["src/a.ts", elsewhere]);
+      expect(change?.message).toBe("On main");
+    });
+
+    test("AC3: a file already gone at the last check waits until it is back", async () => {
+      const { dir, sha } = repo();
+      rmSync(join(dir, "src/a.ts"));
+      git(dir, "commit", "-qam", "Drop a");
+      const gone = git(dir, "rev-parse", "HEAD");
+      const at = (commitSha: string) =>
+        fakeClient([
+          { id: "m1", anchors: [{ id: A1, path: "src/a.ts", commitSha }] },
+        ]);
+      expect(await recheckProject(at(sha), dir)).toBe(1);
+      expect(await recheckProject(at(gone), dir)).toBe(0);
+      git(dir, "revert", "--no-edit", gone);
+      const back = at(gone);
+      expect(await recheckProject(back, dir)).toBe(1);
+      expect(back.posts[0]?.body.files).toMatchObject([
+        { path: "src/a.ts", content: "export const foo = 1\n" },
+      ]);
+      // Added and removed again since the last check is still a change.
+      rmSync(join(dir, "src/a.ts"));
+      git(dir, "commit", "-qam", "Drop it again");
+      expect(await recheckProject(at(gone), dir)).toBe(1);
+    });
+
+    test("AC2: sends none when git can't say which commits they were", async () => {
+      const { dir, sha } = repo();
+      const main = git(dir, "branch", "--show-current");
+      git(dir, "checkout", "-qb", "unmerged");
+      write(dir, "export const foo = 12\n", "Only on this branch");
+      const elsewhere = git(dir, "rev-parse", "HEAD");
+      git(dir, "checkout", "-q", main);
+      write(dir, "export const foo = 5\n", "On main");
+      expect(await sent(dir, ["src/a.ts", elsewhere])).toBeUndefined();
+
+      const second = git(dir, "rev-parse", "HEAD");
+      write(dir, "export const foo = 6\n", "Later");
+      writeFileSync(join(dir, "src/b.ts"), "b\n");
+      git(dir, "commit", "-qam", "And b");
+      expect(
+        await sent(dir, ["src/a.ts", second], ["src/b.ts", sha]),
+      ).toBeUndefined();
+    });
+
+    test("AC2: sends none when the messages don't all fit, and cuts a long diff", async () => {
+      const { dir, sha } = repo();
+      write(dir, `${"long line\n".repeat(5000)}`, "Grow a");
+      const change = await sent(dir, ["src/a.ts", sha]);
+      expect(change?.message).toBe("Grow a");
+      expect(change?.diff).toHaveLength(20_000);
+      write(dir, "x\n", `Explain\n\n${"why ".repeat(3000)}`);
+      expect(await sent(dir, ["src/a.ts", sha])).toBeUndefined();
+    });
   });
 
   test("waits on a memory whose anchored file has uncommitted changes", async () => {

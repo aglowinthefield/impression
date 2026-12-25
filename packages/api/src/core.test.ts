@@ -308,3 +308,20 @@ test("an edit made from old text or on a retired memory is refused, and one made
   const [m] = await t.db.select().from(memories).where(eq(memories.id, id));
   expect(m?.content).toBe("Tide tables are in local time.");
 });
+
+test("a preview gives an objecting memory's own words to edit, and the agent gets the warning", async () => {
+  const id = await add("Wait for slack tide before docking.");
+  await t.db
+    .update(memories)
+    .set({ objection: "docks at any tide" })
+    .where(eq(memories.id, id));
+  const find = async (qs: string) =>
+    (await core(qs)).items.find((m) => m.id === id);
+  expect(await find("&source=web")).toMatchObject({
+    content: "Wait for slack tide before docking.",
+    objecting: true,
+  });
+  const served = await find("");
+  expect(served?.content).toContain("The code no longer follows this");
+  expect(served).not.toHaveProperty("objecting");
+});

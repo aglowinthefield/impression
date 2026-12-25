@@ -78,7 +78,7 @@ export function webhookEventOf(
           return null;
       }
     default:
-      // kept, flagged, cleared
+      // kept, flagged, cleared, objected
       return null;
   }
 }

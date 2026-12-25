@@ -228,6 +228,7 @@ export function toDto(m: MemoryRow, projectKey: string | null) {
     pathPrefix: m.pathPrefix,
     status: m.status,
     staleReason: m.staleReason,
+    objection: m.objection,
     confidence: m.confidence,
     tags: m.tags,
     author: m.author,
@@ -817,7 +818,12 @@ export function memoryRoutes(db: Db, providers: Providers) {
       .from(memories)
       .leftJoin(projects, eq(memories.projectId, projects.id))
       .where(and(...where))
-      .orderBy(desc(memories.createdAt), desc(memories.id))
+      .orderBy(
+        // What a person can settle comes first; in history it is settled already.
+        ...(q.status ? [] : [sql`${memories.objection} is null`]),
+        desc(memories.createdAt),
+        desc(memories.id),
+      )
       .limit(q.limit)
       .offset(q.offset);
     return c.json({
@@ -825,7 +831,10 @@ export function memoryRoutes(db: Db, providers: Providers) {
         db,
         await withAnchors(
           db,
-          rows.map((r) => toDto(r.m, r.projectKey)),
+          rows.map((r) => ({
+            ...toDto(r.m, r.projectKey),
+            mine: r.m.owner === principal,
+          })),
         ),
         principal,
       ),
@@ -931,6 +940,10 @@ export function memoryRoutes(db: Db, providers: Providers) {
             ...fields,
             // A path prefix is a place in one repo, meaningless once a memory applies everywhere.
             ...(move?.scope === "user" ? { pathPrefix: null } : {}),
+            // New text answers what the old text objected to, and a practice is never rechecked.
+            ...(contentChanged || move?.scope === "user"
+              ? { objection: null }
+              : {}),
             ...move,
             ...(b.tags ? { tags: [...new Set(b.tags)] } : {}),
             updatedAt: new Date(),
@@ -1005,7 +1018,8 @@ export function memoryRoutes(db: Db, providers: Providers) {
   /**
    * Records the result of an anchor check done against a checkout. The server
    * has no repo, so the client verifies (see `verifyAnchors` in shared) and
-   * reports here. `stale: false` clears a possibly_stale flag, e.g. after review.
+   * reports here. `stale: false` says the memory is right: it clears a
+   * possibly_stale flag and an objection to the code, which only the author can.
    */
   app.put("/:id/staleness", async (c) => {
     const id = c.req.param("id");
@@ -1033,16 +1047,26 @@ export function memoryRoutes(db: Db, providers: Providers) {
         .where(eq(memories.id, id))
         .for("update");
       if (!existing || !LIVE.includes(existing.status)) return existing ?? null;
+      if (
+        reason === null &&
+        existing.objection !== null &&
+        existing.owner !== c.get("principal")
+      )
+        return "not the author";
       const [m] = await tx
         .update(memories)
         .set({
           status: reason === null ? "active" : "possibly_stale",
           staleReason: reason,
+          ...(reason === null ? { objection: null } : {}),
           updatedAt: new Date(),
         })
         .where(eq(memories.id, id))
         .returning(memoryColumns);
-      if (m && m.status !== existing.status)
+      if (
+        m &&
+        (m.status !== existing.status || m.objection !== existing.objection)
+      )
         await logEvent(
           tx,
           id,
@@ -1057,10 +1081,15 @@ export function memoryRoutes(db: Db, providers: Providers) {
               status: existing.status,
               staleReason: existing.staleReason,
             },
+            ...(reason === null && existing.objection !== null
+              ? { settled: true }
+              : {}),
           },
         );
       return m ?? null;
     });
+    if (m === "not the author")
+      return c.json(bad("only the author can settle an objection"), 403);
     if (!m) return c.json(bad("not found"), 404);
     if (!LIVE.includes(m.status))
       return c.json(bad(`a ${m.status} memory can't change staleness`), 409);
