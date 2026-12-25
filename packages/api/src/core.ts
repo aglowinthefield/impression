@@ -77,9 +77,11 @@ export async function coreSet(
       })
       .from(memories)
       .where(and(...where, group))
-      // A few that object, then the usual rows, however many object.
+      // A few that object, then those that don't, then the rest, so neither kind crowds out the other.
       .orderBy(
-        sql`(${memories.objection} is not null and row_number() over (partition by ${memories.objection} is null order by ${best}) <= ${MAX_OBJECTING}) desc`,
+        sql`case when ${memories.objection} is null then 1
+          when row_number() over (partition by ${memories.objection} is null order by ${best}) <= ${MAX_OBJECTING} then 0
+          else 2 end`,
         sql`${best}`,
       )
       .limit(200 + MAX_OBJECTING);

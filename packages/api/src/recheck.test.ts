@@ -721,6 +721,38 @@ describe("recheck", () => {
       expect(items.length).toBeGreaterThan(at + 1);
     });
 
+    test("AC9: hundreds of better-rated objections don't hide a memory that fits", async () => {
+      const key = "github.com/acme/flood-high";
+      const plain = await anchored("Deploys run from main", {
+        project: { key },
+        confidence: 0.1,
+      });
+      const loud = await objecting({ project: { key }, confidence: 0.9 });
+      const { id: _id, ...copy } = (await row(loud)) as NonNullable<
+        Awaited<ReturnType<typeof row>>
+      >;
+      await t.db
+        .insert(memories)
+        .values(Array(250).fill({ ...copy, content: "x".repeat(2000) }));
+      const { items } = (await get(`/core?project=${key}&budget=300`)) as {
+        items: { id: string }[];
+      };
+      expect(items.map((i) => i.id)).toContain(plain);
+    });
+
+    test("AC10: once the author keeps a memory, an older CLI reporting the same deletion can't retire it", async () => {
+      const id = await anchored(RULE);
+      reply = () => objects();
+      const files = [{ path: "src/a.ts", content: null }];
+      await check(id, { change, files });
+      await call(alice, "PUT", `/${id}/staleness`, { stale: false });
+      const asked = prompts.length;
+      reply = () => '{"action":"retire","why":"the file is gone"}';
+      expect((await (await check(id, { files })).json()).outcome).toBe("kept");
+      expect(prompts).toHaveLength(asked);
+      expect(await anchorsOf(id)).not.toHaveProperty("src/a.ts");
+    });
+
     test("AC10: only the author settles a shared memory's objection", async () => {
       const key = "github.com/acme/shared";
       const id = await objecting({ project: { key } });

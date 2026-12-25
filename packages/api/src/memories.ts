@@ -1081,6 +1081,9 @@ export function memoryRoutes(db: Db, providers: Providers) {
               status: existing.status,
               staleReason: existing.staleReason,
             },
+            ...(reason === null && existing.objection !== null
+              ? { settled: true }
+              : {}),
           },
         );
       return m ?? null;

@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { and, eq, exists, inArray, sql } from "drizzle-orm";
+import { and, desc, eq, exists, inArray, sql } from "drizzle-orm";
 import { Hono } from "hono";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
 import { z } from "zod";
@@ -11,6 +11,7 @@ import {
   type MemoryRow,
   memories,
   memoryColumns,
+  memoryEvents,
   projects,
 } from "./db/schema.js";
 import { logEvent } from "./events.js";
@@ -290,6 +291,20 @@ class Conflict extends Error {}
 /** Changes on every edit and every check, so a write can tell whether the row moved. */
 const version = sql<string>`${memories.updatedAt}::text || '|' || coalesce(${memories.checkedAt}::text, '')`;
 
+/** Whether the last thing that happened to a memory is its author ending its objection. */
+async function justSettled(db: Db, memoryId: string): Promise<boolean> {
+  const [last] = await db
+    .select({ kind: memoryEvents.kind, detail: memoryEvents.detail })
+    .from(memoryEvents)
+    .where(eq(memoryEvents.memoryId, memoryId))
+    .orderBy(desc(memoryEvents.createdAt))
+    .limit(1);
+  return (
+    last?.kind === "cleared" &&
+    (last.detail as { settled?: boolean } | null)?.settled === true
+  );
+}
+
 /**
  * The automatic staleness check. The client runs `verifyAnchors` against its
  * checkout, since the server has no repo, and sends the changed files here.
@@ -385,6 +400,14 @@ export function recheckRoutes(db: Db, providers: Providers) {
       diff: scrub(b.change.diff).text,
     };
     const judge = async (): Promise<RecheckVerdict> => {
+      // The author has just said the memory is right about a file that is gone. An
+      // older CLI reports the deletion again, which is no news: keeping drops its anchor.
+      if (
+        !change &&
+        b.files.some((f) => f.content === null) &&
+        (await justSettled(db, id))
+      )
+        return { action: "keep" };
       if (objection === null)
         return askRecheck(providers.llm, m.content, b.reason, b.files, change);
       const follows =
