@@ -13,7 +13,8 @@ export function gitPath(
   for (const entry of path.split(windows ? ";" : ":")) {
     const dir = windows ? entry.replaceAll('"', "") : entry;
     // npm and pnpm put a repo's own programs first on PATH for its scripts.
-    if (!isAbsolute(dir) || /[\\/]node_modules[\\/]\.bin[\\/]*$/.test(dir)) continue;
+    if (!isAbsolute(dir) || /[\\/]node_modules[\\/]\.bin[\\/]*$/.test(dir))
+      continue;
     const file = join(dir, windows ? "git.exe" : "git");
     try {
       accessSync(file, constants.X_OK);
