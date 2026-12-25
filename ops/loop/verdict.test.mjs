@@ -12,13 +12,19 @@ const yes = (id) => ({ id, verdict: "yes", evidence: "time.ts:4 does it" });
 const reply = (verdicts) => JSON.stringify({ verdicts });
 
 describe("readDescription", () => {
-  it("doesn't lose a criterion after a `<!--` or a lone carriage return", () => {
-    const comment = DESCRIPTION.replace("the total.", "`<!--` as text.");
-    // The claim is lost with the comment, which refuses the PR.
-    expect(readDescription(comment).criteria).toBeUndefined();
-    const claimFirst = `## Claim\n\nFaster.\n\n${comment.split("## Claim")[0]}`;
-    for (const body of [claimFirst, claimFirst.replace(/\n/g, "\r")])
-      expect(readDescription(body)).toEqual({ criteria: ["AC1", "AC2"] });
+  it("refuses a description with an HTML comment, which can hide criteria or a claim", () => {
+    for (const body of [
+      `<!--\n${DESCRIPTION}\n-->`,
+      `<!--\n${DESCRIPTION.split("## Claim")[0]}## Notes\n-->\n\n## Claim\n\nFaster.`,
+      DESCRIPTION.replace("the total.", "`<!--` as text."),
+    ])
+      expect(readDescription(body).refusal).toContain("HTML comment");
+  });
+
+  it("doesn't lose a criterion after a lone carriage return", () => {
+    expect(
+      readDescription(DESCRIPTION.replace("- AC2:", "\r- AC2:")).criteria,
+    ).toEqual(["AC1", "AC2"]);
   });
 
   it("reads the criteria's ids, with GitHub's line endings", () => {
@@ -32,7 +38,7 @@ describe("readDescription", () => {
     ["no claim", DESCRIPTION.split("## Claim")[0], "claim"],
     [
       "an empty claim",
-      `${DESCRIPTION.split("## Claim")[0]}## Claim\n\n<!-- say what changes -->`,
+      `${DESCRIPTION.split("## Claim")[0]}## Claim\n`,
       "claim",
     ],
     ["no criteria", "## Claim\n\nFaster.", "criteria"],

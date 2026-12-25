@@ -21,8 +21,10 @@ function section(markdown, heading) {
  */
 export function readDescription(body) {
   const text = body ?? "";
-  // An HTML comment left from a template isn't a claim.
-  const claim = section(text.replace(/<!--[\s\S]*?(-->|$)/g, ""), "claim");
+  // What it hides doesn't show on GitHub, so nobody reading the PR would see it.
+  if (text.includes("<!--"))
+    return { refusal: "The description has an HTML comment." };
+  const claim = section(text, "claim");
   if (!claim) return { refusal: "The PR states no claim." };
   const items = section(text, "acceptance criteria")
     .split("\n")
