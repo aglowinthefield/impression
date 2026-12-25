@@ -1,5 +1,6 @@
 import { type ReactNode, useCallback, useEffect, useState } from "react";
 import { api, type Project } from "./api";
+import { NextSession } from "./NextSession";
 import { Memories } from "./Memories";
 import { ago } from "./time";
 
@@ -49,7 +50,7 @@ export function MemoriesPage({
   }, [project]);
 
   useEffect(() => {
-    setSelected("");
+    setSelected((old) => (old === "next" ? old : ""));
     setConcepts(null);
     setLastRun(null);
     setError(null);
@@ -100,6 +101,7 @@ export function MemoriesPage({
       <nav aria-label="Concepts">
         <ul className="menu menu-sm w-full p-0">
           {item("", "All")}
+          {item("next", "Next session")}
           {areas.flatMap((a) => [
             item(a.id, a.name, total(a)),
             ...children(a.id).map((c) => item(c.id, c.name, c.count, true)),
@@ -161,12 +163,16 @@ export function MemoriesPage({
             )}
           </header>
         )}
-        <Memories
-          project={project}
-          projects={projects}
-          concept={selected}
-          filter={filter}
-        />
+        {selected === "next" ? (
+          <NextSession key={project} project={project} filter={filter} />
+        ) : (
+          <Memories
+            project={project}
+            projects={projects}
+            concept={selected}
+            filter={filter}
+          />
+        )}
       </div>
     </div>
   );

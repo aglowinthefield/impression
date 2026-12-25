@@ -237,3 +237,91 @@ test("without a session, or with a malformed one, still serves and logs", async 
   expect(rows.length).toBe(before + plain.items.length * 2);
   expect(rows.slice(before).every((s) => s.sessionKey === null)).toBe(true);
 });
+
+test("a dashboard preview shows the same set without logging a serve or exposing other owners", async () => {
+  const key = { key: "github.com/acme/lantern" };
+  const mine = await add("Two short pulses.", { project: key });
+  const other = await createToken(t.db, "preview-neighbour");
+  const shared = await add("Amber on the porch.", { project: key });
+  await t.db
+    .update(memories)
+    .set({ owner: "preview-neighbour", scope: "team" })
+    .where(eq(memories.id, shared));
+  const session = "dashboard-preview";
+  const selection = `/core?project=${key.key}&budget=150&session=${session}`;
+  const preview = await (await call("GET", `${selection}&source=web`)).json();
+  const logged = () =>
+    t.db
+      .select()
+      .from(memoryServes)
+      .where(eq(memoryServes.sessionKey, session));
+  expect(await logged()).toHaveLength(0);
+  expect(preview.items).toContainEqual(
+    expect.objectContaining({ id: mine, editable: true, scope: "project" }),
+  );
+  expect(preview.items).toContainEqual(
+    expect.objectContaining({ id: shared, editable: false, scope: "team" }),
+  );
+  expect(JSON.stringify(preview)).not.toContain("preview-neighbour");
+  const agent = await (await call("GET", selection)).json();
+  expect(agent.items).toEqual(
+    preview.items.map(
+      ({
+        id,
+        tags,
+        content,
+      }: {
+        id: string;
+        tags: string[];
+        content: string;
+      }) => ({ id, tags, content }),
+    ),
+  );
+  expect(agent.tokens).toEqual(preview.tokens);
+  expect(await logged()).toHaveLength(preview.items.length);
+  const theirs = await (
+    await call("GET", `${selection}&source=web`, undefined, other)
+  ).json();
+  expect(theirs.items).toEqual([
+    expect.objectContaining({ id: shared, editable: true }),
+  ]);
+});
+
+test("an edit made from old text or on a retired memory is refused, and one made from the current text lands", async () => {
+  const id = await add("Tide tables are in UTC.");
+  const edit = (content: string, expectedContent: string) =>
+    call("PATCH", `/memories/${id}`, { content, expectedContent });
+  expect((await edit("In local time.", "Tide tables are in GMT.")).status).toBe(
+    409,
+  );
+  expect(
+    (await edit("Tide tables are in local time.", "Tide tables are in UTC."))
+      .status,
+  ).toBe(200);
+  await t.db
+    .update(memories)
+    .set({ status: "retired" })
+    .where(eq(memories.id, id));
+  expect(
+    (await edit("Back again.", "Tide tables are in local time.")).status,
+  ).toBe(409);
+  const [m] = await t.db.select().from(memories).where(eq(memories.id, id));
+  expect(m?.content).toBe("Tide tables are in local time.");
+});
+
+test("a preview gives an objecting memory's own words to edit, and the agent gets the warning", async () => {
+  const id = await add("Wait for slack tide before docking.");
+  await t.db
+    .update(memories)
+    .set({ objection: "docks at any tide" })
+    .where(eq(memories.id, id));
+  const find = async (qs: string) =>
+    (await core(qs)).items.find((m) => m.id === id);
+  expect(await find("&source=web")).toMatchObject({
+    content: "Wait for slack tide before docking.",
+    objecting: true,
+  });
+  const served = await find("");
+  expect(served?.content).toContain("The code no longer follows this");
+  expect(served).not.toHaveProperty("objecting");
+});

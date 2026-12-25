@@ -12,6 +12,8 @@ import { logServes } from "./serves.js";
 
 const query = z.object({
   project: z.string().min(1).optional(),
+  /** A dashboard preview must not count as a delivery to an agent. */
+  source: z.literal("web").optional().catch(undefined),
   /** Working path relative to the repo root. */
   path: z.string().min(1).optional(),
   /** Rough token budget for the whole set. */
@@ -52,6 +54,7 @@ export async function coreSet(
   db: Db,
   where: SQL[],
   budget: number,
+  previewFor?: string,
 ): Promise<{ items: CoreItem[]; tokens: number }> {
   const best = sql`coalesce(${memories.confidence}, 0.5) desc, ${memories.createdAt} desc, ${memories.id} desc`;
   // Each group gets its own row limit, so many practices can't push every other memory past it.
@@ -64,6 +67,13 @@ export async function coreSet(
         status: memories.status,
         objection: memories.objection,
         place: sql<number>`(row_number() over (order by ${best}))::int`,
+        // Only the dashboard needs scope. Never send owner names to agents.
+        ...(previewFor
+          ? {
+              scope: memories.scope,
+              editable: sql<boolean>`${memories.owner} = ${previewFor}`,
+            }
+          : {}),
       })
       .from(memories)
       .where(and(...where, group))
@@ -106,7 +116,19 @@ export async function coreSet(
   const items = [
     ...first,
     ...rest.filter((m) => chosen.has(m) && !first.has(m)),
-  ].map((m) => ({ id: m.id, content: spoken(m), tags: m.tags }));
+  ].map((m) => ({
+    id: m.id,
+    // The dashboard edits the memory's own words, so it gets them without the warning.
+    content: previewFor ? m.content : spoken(m),
+    tags: m.tags,
+    ...(previewFor
+      ? {
+          scope: m.scope,
+          editable: m.editable,
+          objecting: spoken(m) !== m.content,
+        }
+      : {}),
+  }));
   return { items, tokens: used };
 }
 
@@ -167,7 +189,7 @@ export function coreRoutes(db: Db) {
     }
 
     const [{ items, tokens: used }, changes] = await Promise.all([
-      coreSet(db, where, q.budget),
+      coreSet(db, where, q.budget, q.source === "web" ? principal : undefined),
       changesField(
         db,
         c.get("access"),
@@ -176,18 +198,19 @@ export function coreRoutes(db: Db) {
         q.changesSince,
       ),
     ]);
-    await logServes(
-      db,
-      items.map((i) => i.id),
-      {
-        source: "core",
-        principal,
-        access: c.get("access"),
-        projectId: changesProject?.id ?? null,
-        sessionKey: q.session,
-        agent: q.agent,
-      },
-    );
+    if (q.source !== "web")
+      await logServes(
+        db,
+        items.map((i) => i.id),
+        {
+          source: "core",
+          principal,
+          access: c.get("access"),
+          projectId: changesProject?.id ?? null,
+          sessionKey: q.session,
+          agent: q.agent,
+        },
+      );
     return c.json({
       items,
       tokens: used,
