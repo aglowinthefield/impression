@@ -46,12 +46,13 @@ No product schema or API change.
 - in `packages/api/src/`, not:
   - sign-in, access, tokens and scrubbing: `access.ts`, `auth.ts`, `end-user.ts`, `github-auth.ts`, `github.ts`, `repo-access.ts`, `scrub.ts`, `token-cipher.ts`, `token-cli.ts`, `tokens.ts`, `waitlist-cli.ts`, `waitlist.ts`, `webhook-address.ts`
   - configuration and route setup: `app.ts`, `config.ts`, `index.ts`
-  - memory, session and eval routes: `activity.ts`, `backfill.ts`, `evals.ts`, `memories.ts`, `sessions.ts`, `transfer.ts`
+  - memory, session and eval routes: `activity.ts`, `backfill.ts`, `evals.ts`, `memories.ts`, `projects.ts`, `sessions.ts`, `transfer.ts`
   - schema: `db/`
   - extraction, dreaming, recheck, dedupe, search and session start: `accept-backlog-cli.ts`, `accept-backlog.ts`, `changes.ts`, `core.ts`, `dream-cli.ts`, `dream-schedule.ts`, `dream.ts`, `extract.ts`, `recheck.ts`, `reconcile.ts`, `search.ts`, `session-start.ts`, `settings.ts`
   - model providers and evals: `eval/`, `providers/`
   - shared test setup: `test-db.ts`, `test-global-setup.ts`, `test-providers.ts`, `test-receiver.ts`
 - sign-in and token code elsewhere, not: `bin.ts`, `config.ts`, `github-login.ts`, `login.ts` and `setup-cli.ts` in `packages/cli/src/`; `client.ts`, `config.ts` and `saved-client.ts` in `packages/shared/src/`; `App.tsx`, `Tokens.tsx` and `api.ts` in `packages/web/src/`
+- each of those files under both `.ts` and `.tsx`, because a new `App.ts` would load instead of `App.tsx`
 
 **`.github/workflows/loop-merge.yml`** on `workflow_run` of `ci` completed. GitHub always runs `main`'s version of it. One concurrency group, `queue: max`. For a fork, the event lists no PR, so the gate finds it by head SHA and head repo, and refuses unless exactly one open PR matches.
 

@@ -4,12 +4,9 @@ export const NOTHING_REMOVED = "nothing-removed";
 const MAX_CRITERIA = 50;
 const MAX_EVIDENCE = 300;
 
-/** The text under `## <heading>`, up to the next `##`. HTML comments don't count as text. */
+/** The text under `## <heading>`, up to the next `##`. */
 function section(markdown, heading) {
-  const parts = markdown
-    .replace(/\r\n/g, "\n")
-    .replace(/<!--[\s\S]*?(-->|$)/g, "")
-    .split(/^## +/m);
+  const parts = markdown.replace(/\r\n?/g, "\n").split(/^## +/m);
   const found = parts
     .slice(1)
     .filter((p) => p.split("\n", 1)[0].trim().toLowerCase() === heading);
@@ -18,15 +15,18 @@ function section(markdown, heading) {
 }
 
 /**
- * Reads a PR's description, which must hold a `## Acceptance criteria` list, each item written
- * `- AC1: <text>`, and a `## Claim`. Returns the criteria's ids, or `refusal` with what is missing.
+ * Reads a PR's description, which must hold a `## Claim` and a `## Acceptance criteria` with one
+ * line per criterion, `- AC1: <text>`, and nothing else, so none can be there and go unjudged.
+ * Returns the criteria's ids, or `refusal` with what is missing.
  */
 export function readDescription(body) {
   const text = body ?? "";
-  if (!section(text, "claim")) return { refusal: "The PR states no claim." };
+  // An HTML comment left from a template isn't a claim.
+  const claim = section(text.replace(/<!--[\s\S]*?(-->|$)/g, ""), "claim");
+  if (!claim) return { refusal: "The PR states no claim." };
   const items = section(text, "acceptance criteria")
     .split("\n")
-    .filter((line) => /^([-*+]|\d+[.)])\s/.test(line));
+    .filter((line) => line.trim());
   if (!items.length)
     return { refusal: "The PR states no acceptance criteria." };
   if (items.length > MAX_CRITERIA)
@@ -35,7 +35,9 @@ export function readDescription(body) {
     (line) => line.match(/^[-*+]\s+\**(AC\d+)\**:\**\s*\S/)?.[1],
   );
   if (criteria.includes(undefined))
-    return { refusal: "A criterion isn't written as `- AC1: <text>`." };
+    return {
+      refusal: "Under Acceptance criteria, a line isn't `- AC1: <text>`.",
+    };
   if (new Set(criteria).size !== criteria.length)
     return { refusal: "Two criteria have the same id." };
   return { criteria };
@@ -53,11 +55,10 @@ export function invariantIds(domain, persona) {
 /** Checks the reviewer's reply against the ids it was asked to judge. Only `yes` to all approves. */
 export function readReply(text, asked) {
   const refuse = (why) => ({ approved: false, why, verdicts: [] });
+  const json = text.trim().replace(/^```(?:json)?\n([\s\S]*)\n```$/, "$1");
   let reply;
   try {
-    reply = JSON.parse(
-      text.trim().replace(/^```(?:json)?\n([\s\S]*)\n```$/, "$1"),
-    );
+    reply = JSON.parse(json);
   } catch {
     return refuse("The reviewer's reply isn't valid JSON.");
   }
@@ -73,6 +74,12 @@ export function readReply(text, asked) {
     )
   )
     return refuse("The reviewer's reply doesn't have the expected shape.");
+  // JSON.parse keeps the last of two equal keys, which would hide a "no" before a "yes".
+  const keys = [...json.matchAll(/"(?:[^"\\]|\\.)*"(\s*:)?/g)].filter(
+    (m) => m[1],
+  );
+  if (keys.length !== 1 + 3 * verdicts.length)
+    return refuse("The reviewer's reply has a key too many.");
   const ids = verdicts.map((v) => v.id);
   const missing = asked.filter((id) => !ids.includes(id));
   if (missing.length)

@@ -72,7 +72,7 @@ describe("finish", () => {
   );
 
   const pushed = "d".repeat(40);
-  it.each([
+  const changes = [
     [
       "a push",
       (state) => {
@@ -117,14 +117,35 @@ describe("finish", () => {
         state.open = [];
       },
     ],
-  ])("doesn't merge after %s during the review", async (_, meanwhile) => {
-    const writes = await through({ meanwhile });
-    expect(calls(writes)).toEqual([
-      "POST /issues/12/comments",
-      "POST /issues/12/comments",
-    ]);
-    expect(writes[1].body.body).toContain("Approved but not merged");
-  });
+  ];
+  const NOT_MERGED = ["POST /issues/12/comments", "POST /issues/12/comments"];
+
+  it.each(changes)(
+    "doesn't merge after %s during the review",
+    async (_, meanwhile) => {
+      const writes = await through({ meanwhile });
+      expect(calls(writes)).toEqual(NOT_MERGED);
+      expect(writes[1].body.body).toContain("Approved but not merged");
+    },
+  );
+
+  it.each(changes)(
+    "doesn't merge after %s during the last check",
+    async (_, change) => {
+      const closing = [{ number: 41, repository: { nameWithOwner: REPO } }];
+      const start = {
+        closes: closing,
+        issues: { "loop:pause": [], "loop:rollback": [{ number: 41 }] },
+      };
+      // Closing issues are the slowest to read, so what changes meanwhile must be read after.
+      const meanwhile = (state) => {
+        state.onCall = (route) => {
+          if (route === "/graphql") change(state);
+        };
+      };
+      expect(calls(await through({ start, meanwhile }))).toEqual(NOT_MERGED);
+    },
+  );
 
   it("fails without starting anything when GitHub refuses the merge", async () => {
     const { gh, state } = fakeGithub({

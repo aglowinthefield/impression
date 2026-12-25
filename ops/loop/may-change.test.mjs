@@ -15,17 +15,29 @@ const added = (filename) => ({ filename, status: "added" });
 
 describe("the loop's list", () => {
   it("names only files that exist", () => {
-    const patterns = readFileSync(
+    // Only what it takes off. A release uses up every changeset, so what it allows can be absent.
+    const takenOff = readFileSync(
       new URL("may-change.txt", import.meta.url),
       "utf8",
     )
       .split("\n")
-      .filter((line) => line && !line.startsWith("#"))
-      .map((line) => line.replace(/^!/, ""));
-    const unmatched = patterns.filter(
-      (p) => !repoFiles.some(parseMayChange(p)),
+      .filter((line) => line.startsWith("!"))
+      .map((line) => line.slice(1));
+    expect(takenOff).not.toEqual([]);
+    expect(takenOff.filter((p) => !repoFiles.some(parseMayChange(p)))).toEqual(
+      [],
     );
-    expect(unmatched).toEqual([]);
+  });
+
+  it("leaves off a file that would load instead of a protected one", () => {
+    // `./App` finds App.ts before App.tsx.
+    const twins = repoFiles
+      .filter(
+        (f) => /^packages\/[^/]+\/src\/.*\.tsx?$/.test(f) && !mayChange(f),
+      )
+      .map((f) => f.replace(/\.tsx?$/, (e) => (e === ".ts" ? ".tsx" : ".ts")));
+    expect(twins).toContain("packages/web/src/App.ts");
+    expect(twins.filter(mayChange)).toEqual([]);
   });
 
   it.each([
@@ -33,6 +45,7 @@ describe("the loop's list", () => {
     "packages/web/src/Activity.tsx",
     "packages/web/src/styles.css",
     "packages/cli/src/deep/new-file.ts",
+    "packages/web/src/App.test.tsx",
     "docs/using-impression.md",
     "README.md",
     ".changeset/new-thing.md",
@@ -54,6 +67,7 @@ describe("the loop's list", () => {
     "packages/api/src/config.ts",
     "packages/api/src/app.ts",
     "packages/api/src/memories.ts",
+    "packages/api/src/projects.ts",
     "packages/api/src/transfer.ts",
     "packages/api/src/sessions.ts",
     "packages/api/src/evals.ts",
@@ -99,11 +113,14 @@ describe("the loop's list", () => {
 describe("needsTom", () => {
   it("lets listed files, new tests and new changesets through", () => {
     expect(
-      needsTom([
-        edited("packages/api/src/usage.ts"),
-        added("packages/api/src/usage-totals.test.ts"),
-        added(".changeset/faster.md"),
-      ]),
+      needsTom(
+        [
+          edited("packages/api/src/usage.ts"),
+          added("packages/api/src/usage-totals.test.ts"),
+          added(".changeset/faster.md"),
+        ],
+        3,
+      ),
     ).toEqual([]);
   });
 
@@ -133,20 +150,35 @@ describe("needsTom", () => {
     ],
     ["an edited snapshot", edited("packages/web/src/__snapshots__/a.test.ts")],
   ])("sends Tom %s, naming the file", (_, file) => {
-    const [reason] = needsTom([file]);
+    const [reason] = needsTom([file], 1);
     expect(reason).toContain(file.previous_filename ?? file.filename);
+  });
+
+  it.each([
+    ["no files", []],
+    [
+      "a rename without its old name",
+      [{ filename: "README.md", status: "renamed" }],
+    ],
+    ["a file without a status", [{ filename: "README.md" }]],
+    ["a file without a name", [{ status: "added" }]],
+    ["no list", undefined],
+  ])("sends Tom a list with %s", (_, files) => {
+    expect(needsTom(files, files?.length ?? 0)).toEqual([
+      "GitHub's list of its files is incomplete.",
+    ]);
   });
 
   it("sends Tom 101 files but not 100", () => {
     const files = Array.from({ length: 101 }, (_, i) =>
       added(`packages/web/src/part-${i}.ts`),
     );
-    expect(needsTom(files)).toEqual(["It changes more than 100 files."]);
-    expect(needsTom(files.slice(1))).toEqual([]);
+    expect(needsTom(files, 101)).toEqual(["It changes more than 100 files."]);
+    expect(needsTom(files.slice(1), 100)).toEqual([]);
   });
 
   it("keeps a file name from adding text to the comment", () => {
-    const [reason] = needsTom([added("a`\n\n@someone `")]);
+    const [reason] = needsTom([added("a`\n\n@someone `")], 1);
     expect(reason).toBe("`a???@someone ?` isn't on the loop's list.");
   });
 });

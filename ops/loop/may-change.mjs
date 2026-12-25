@@ -36,18 +36,26 @@ export const mayChange = parseMayChange(
 /** A path from a PR as inline code, with nothing in it that could end the code span. */
 const code = (path) => `\`${path.replace(/[`\p{Cc}]/gu, "?")}\``;
 
+/** Whether an entry of GitHub's list names every path it changes. */
+const isComplete = (file) =>
+  Boolean(file.filename) &&
+  (["added", "removed", "modified", "changed"].includes(file.status) ||
+    (file.status === "renamed" && Boolean(file.previous_filename)));
+
 /**
  * Why Tom has to merge a PR that changes `files`, as GitHub's compare API lists them. Empty when
- * the loop may change every one. A rename counts as a change to both names.
+ * the loop may change every one. A rename counts as a change to both names. `count` is how many
+ * files GitHub says the PR changes, in case the list is cut short.
  */
-export function needsTom(files, onList = mayChange) {
-  if (files.length > MAX_FILES)
-    return [`It changes more than ${MAX_FILES} files.`];
+export function needsTom(files, count) {
+  if (count > MAX_FILES) return [`It changes more than ${MAX_FILES} files.`];
+  if (!files?.length || files.length !== count || !files.every(isComplete))
+    return ["GitHub's list of its files is incomplete."];
   return files.flatMap((file) => {
     const names = [file.filename, file.previous_filename].filter(Boolean);
     const isNew = file.status === "added";
     return names.flatMap((name) => {
-      if (!onList(name)) return [`${code(name)} isn't on the loop's list.`];
+      if (!mayChange(name)) return [`${code(name)} isn't on the loop's list.`];
       if (isNew) return [];
       if (name.startsWith(".changeset/"))
         return [`${code(name)} is an existing changeset.`];

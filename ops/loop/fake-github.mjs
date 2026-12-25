@@ -18,6 +18,7 @@ p95 of GET /api/usage falls from 90 ms to 40 ms. Read it with the latency query 
 export function loopPr(changes = {}) {
   return {
     number: 12,
+    state: "open",
     title: "Show the total",
     body: DESCRIPTION,
     user: { id: LOOP },
@@ -30,24 +31,31 @@ export function loopPr(changes = {}) {
   };
 }
 
+/** The run of ci.yml for `loopPr()`. */
+export const ciRun = (changes = {}) => ({
+  workflow_id: 1,
+  event: "pull_request",
+  conclusion: "success",
+  display_title: "PR #12 into main: Show the total",
+  head_sha: HEAD,
+  head_repository: { id: 900 },
+  ...changes,
+});
+
 /**
  * A stand-in for the client in github.mjs, answering from `state`, which a test changes to act
- * out what happens on GitHub. Writes are recorded in `state.writes`.
+ * out what happens on GitHub. `state.onCall` sees each request before it is answered. Writes are
+ * recorded in `state.writes`.
  */
 export function fakeGithub(changes = {}) {
   const state = {
-    run: {
-      workflow_id: 1,
-      event: "pull_request",
-      conclusion: "success",
-      head_sha: HEAD,
-      head_repository: { id: 900 },
-    },
+    run: ciRun(),
     open: [loopPr()],
     main: MAIN,
     mergeBase: undefined,
     files: [{ filename: "packages/web/src/time.ts", status: "modified" }],
-    events: [],
+    changedFiles: undefined,
+    onCall: () => {},
     issues: { "loop:pause": [], "loop:rollback": [] },
     closes: [],
     refuses: () => false,
@@ -61,6 +69,7 @@ export function fakeGithub(changes = {}) {
   const gh = async (method, path, { body, accept } = {}) => {
     const url = new URL(path, "https://github.test");
     const route = url.pathname.replace(`/repos/${REPO}`, "");
+    state.onCall(route);
     if (route === "/graphql")
       return {
         data: {
@@ -77,7 +86,11 @@ export function fakeGithub(changes = {}) {
     if (route.startsWith("/actions/runs/")) return state.run;
     if (route === "/actions/workflows/ci.yml") return { id: 1 };
     if (route === "/pulls") return paged(state.open, url);
-    if (route.startsWith("/pulls/")) return state.open[0];
+    if (route.startsWith("/pulls/"))
+      return {
+        ...state.open.find((pr) => route === `/pulls/${pr.number}`),
+        changed_files: state.changedFiles ?? state.files.length,
+      };
     if (route === "/git/ref/heads/main") return { object: { sha: state.main } };
     if (route.startsWith("/compare/"))
       return accept
@@ -86,7 +99,6 @@ export function fakeGithub(changes = {}) {
             merge_base_commit: { sha: state.mergeBase ?? state.main },
             files: state.files,
           };
-    if (route.endsWith("/events")) return paged(state.events, url);
     if (route === "/issues")
       return paged(state.issues[url.searchParams.get("labels")], url);
     throw new Error(`Unexpected call: ${method} ${path}`);

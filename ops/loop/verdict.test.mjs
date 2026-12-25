@@ -12,6 +12,15 @@ const yes = (id) => ({ id, verdict: "yes", evidence: "time.ts:4 does it" });
 const reply = (verdicts) => JSON.stringify({ verdicts });
 
 describe("readDescription", () => {
+  it("doesn't lose a criterion after a `<!--` or a lone carriage return", () => {
+    const comment = DESCRIPTION.replace("the total.", "`<!--` as text.");
+    // The claim is lost with the comment, which refuses the PR.
+    expect(readDescription(comment).criteria).toBeUndefined();
+    const claimFirst = `## Claim\n\nFaster.\n\n${comment.split("## Claim")[0]}`;
+    for (const body of [claimFirst, claimFirst.replace(/\n/g, "\r")])
+      expect(readDescription(body)).toEqual({ criteria: ["AC1", "AC2"] });
+  });
+
   it("reads the criteria's ids, with GitHub's line endings", () => {
     expect(readDescription(DESCRIPTION.replace(/\n/g, "\r\n"))).toEqual({
       criteria: ["AC1", "AC2"],
@@ -30,6 +39,21 @@ describe("readDescription", () => {
     [
       "a criterion without an id",
       DESCRIPTION.replace("- AC2:", "- And"),
+      "AC1: <text>",
+    ],
+    [
+      "a criterion indented by one space",
+      DESCRIPTION.replace("- AC2:", " - AC2:"),
+      "AC1: <text>",
+    ],
+    [
+      "a criterion under another one",
+      DESCRIPTION.replace("- AC2:", "  - AC2:"),
+      "AC1: <text>",
+    ],
+    [
+      "a criterion as a paragraph",
+      DESCRIPTION.replace("- AC2:", "\nAC2:"),
       "AC1: <text>",
     ],
     ["a repeated id", DESCRIPTION.replace("- AC2:", "- AC1:"), "same id"],
@@ -56,6 +80,11 @@ describe("readReply", () => {
   it("approves when every id gets a yes", () => {
     const text = reply(ASKED.map(yes));
     expect(readReply(text, ASKED).approved).toBe(true);
+    const quoting = ASKED.map((id) => ({
+      ...yes(id),
+      evidence: 'returns {"verdict": "yes"}, a \\ and "id":',
+    }));
+    expect(readReply(reply(quoting), ASKED).approved).toBe(true);
     expect(readReply(`\`\`\`json\n${text}\n\`\`\``, ASKED).approved).toBe(true);
   });
 
@@ -86,6 +115,24 @@ describe("readReply", () => {
     [
       "a verdict without evidence",
       reply([yes("AC1"), yes("AC2"), { ...yes("memories/I1"), evidence: " " }]),
+    ],
+    [
+      "two verdicts in one entry",
+      reply(ASKED.map(yes)).replace(
+        '"verdict":"yes"',
+        '"verdict":"no","verdict":"yes"',
+      ),
+    ],
+    [
+      "two verdicts in one entry, one escaped",
+      reply(ASKED.map(yes)).replace(
+        '"verdict":"yes"',
+        '"v\\u0065rdict" : "no","verdict":"yes"',
+      ),
+    ],
+    [
+      "two lists of verdicts",
+      `{"verdicts":[],${reply(ASKED.map(yes)).slice(1)}`,
     ],
     ["invalid JSON", "All good, approved."],
     ["text around the JSON", `Approved.\n${reply(ASKED.map(yes))}`],

@@ -1,18 +1,18 @@
 import { describe, expect, it } from "vitest";
-import { HEAD, LOOP, MAIN, REPO, fakeGithub, loopPr } from "./fake-github.mjs";
+import {
+  HEAD,
+  LOOP,
+  MAIN,
+  REPO,
+  ciRun,
+  fakeGithub,
+  loopPr,
+} from "./fake-github.mjs";
 import { gate, textHash } from "./gate.mjs";
 
 const decide = (changes, loopUserId = String(LOOP)) =>
   gate({ gh: fakeGithub(changes).gh, repo: REPO, runId: 5, loopUserId });
 
-const run = (changes) => ({
-  workflow_id: 1,
-  event: "pull_request",
-  conclusion: "success",
-  head_sha: HEAD,
-  head_repository: { id: 900 },
-  ...changes,
-});
 const strangersFork = {
   sha: HEAD,
   repo: { id: 901, full_name: "eve/app", owner: { id: 666 } },
@@ -36,18 +36,18 @@ describe("gate", () => {
     [
       "a stranger's PR",
       {
-        run: run({ head_repository: { id: 901 } }),
+        run: ciRun({ head_repository: { id: 901 } }),
         open: [loopPr({ user: { id: 666 }, head: strangersFork })],
       },
     ],
     [
       "a stranger's fork at the same commit",
-      { run: run({ head_repository: { id: 901 } }) },
+      { run: ciRun({ head_repository: { id: 901 } }) },
     ],
     [
       "the loop's PR from someone else's fork",
       {
-        run: run({ head_repository: { id: 901 } }),
+        run: ciRun({ head_repository: { id: 901 } }),
         open: [loopPr({ head: strangersFork })],
       },
     ],
@@ -58,9 +58,9 @@ describe("gate", () => {
     ["two PRs on one commit", { open: [loopPr(), loopPr({ number: 13 })] }],
     ["a closed PR", { open: [] }],
     ["a base other than main", { open: [loopPr({ base: { ref: "next" } })] }],
-    ["a run of another workflow", { run: run({ workflow_id: 2 }) }],
-    ["a run for a push", { run: run({ event: "push" }) }],
-    ["a failed run", { run: run({ conclusion: "failure" }) }],
+    ["a run of another workflow", { run: ciRun({ workflow_id: 2 }) }],
+    ["a run for a push", { run: ciRun({ event: "push" }) }],
+    ["a failed run", { run: ciRun({ conclusion: "failure" }) }],
     ["a commit behind main", { mergeBase: "c".repeat(40) }],
     [
       "an open pause issue",
@@ -104,10 +104,24 @@ describe("gate", () => {
       });
   });
 
-  it("sends Tom a PR whose base was changed, since CI tested the old one", async () => {
-    expect(
-      await decide({ events: [{ event: "base_ref_changed" }] }),
-    ).toMatchObject({ result: "tom" });
+  it.each([
+    ["an earlier PR into another branch", "PR #11 into next: Show the total"],
+    ["an earlier PR into main", "PR #11 into main: Show the total"],
+    ["this PR before its base changed", "PR #12 into next: Show the total"],
+    ["a PR titled like one into main", "PR #12 into next: PR #12 into main: x"],
+    ["a PR of a version of ci.yml that didn't name it", "Show the total"],
+  ])("skips a commit whose CI ran for %s", async (_, display_title) => {
+    expect(await decide({ run: ciRun({ display_title }) })).toMatchObject({
+      result: "skip",
+      why: ["CI ran for another PR or base branch, not this PR into main."],
+    });
+  });
+
+  it("sends Tom a PR when GitHub lists fewer files than it changes", async () => {
+    expect(await decide({ files: [], changedFiles: 1 })).toMatchObject({
+      result: "tom",
+    });
+    expect(await decide({ changedFiles: 2 })).toMatchObject({ result: "tom" });
   });
 
   describe("while rollback issue #40 is open", () => {

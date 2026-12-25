@@ -61,44 +61,49 @@ export async function gate({ gh, repo, runId, loopUserId }) {
   )
     return skip("The loop's account didn't open this PR from its own fork.");
   if (pr.base.ref !== "main") return skip("The PR doesn't target main.");
+  // ci.yml puts the PR and its base in the run's name. Another PR can have had this commit, and
+  // changing a PR's base starts no new run, so CI may have tested it merged into something else.
+  if (!run.display_title.startsWith(`PR #${pr.number} into main: `))
+    return skip("CI ran for another PR or base branch, not this PR into main.");
 
   // Compared by commit id, so a push while this runs can't swap the file list.
   const head = pr.head.sha;
-  const tip = await gh("GET", `${api}/git/ref/heads/main`);
-  const main = tip.object.sha;
+  const readTip = () => gh("GET", `${api}/git/ref/heads/main`);
+  const main = (await readTip()).object.sha;
   const diff = await gh("GET", `${api}/compare/${main}...${head}`);
+  const closes = await closedBy(gh, repo, pr.number);
+
+  // What can change without a new commit is read last and together, since a merge follows.
+  const labelled = (label) =>
+    allPages(gh, `${api}/issues?state=open&labels=${label}`);
+  const [now, tip, pauses, rollbacks] = await Promise.all([
+    gh("GET", `${api}/pulls/${pr.number}`),
+    readTip(),
+    labelled("loop:pause"),
+    labelled("loop:rollback"),
+  ]);
+  if (now.state !== "open" || now.head.sha !== head || now.base.ref !== "main")
+    return skip("The PR changed while it was being checked.");
+
   const found = {
     number: pr.number,
-    title: pr.title,
+    title: now.title,
     head,
     headRepo: pr.head.repo.full_name,
     main,
-    textHash: textHash(pr),
+    textHash: textHash(now),
   };
 
-  const reasons = needsTom(diff.files);
-  // CI tested the PR against the base it had then, and changing the base starts no new run.
-  const events = await allPages(gh, `${api}/issues/${pr.number}/events?`);
-  if (events.some((e) => e.event === "base_ref_changed"))
-    reasons.push("Its base branch was changed after it was opened.");
+  const reasons = needsTom(diff.files, now.changed_files);
   if (reasons.length) return { ...found, result: "tom", why: reasons };
 
   const blocked = [];
-  if (diff.merge_base_commit.sha !== main)
+  if (diff.merge_base_commit.sha !== main || tip.object.sha !== main)
     blocked.push("The commit doesn't contain the tip of main.");
-  const labelled = (label) =>
-    allPages(gh, `${api}/issues?state=open&labels=${label}`);
-  if ((await labelled("loop:pause")).length)
-    blocked.push("A `loop:pause` issue is open.");
-  const rollbacks = (await labelled("loop:rollback")).filter(
-    (issue) => !issue.pull_request,
-  );
-  if (rollbacks.length) {
-    const closes = await closedBy(gh, repo, pr.number);
-    for (const { number } of rollbacks)
-      if (!closes.includes(number))
-        blocked.push(`Rollback issue #${number} is open and stays open.`);
-  }
+  if (pauses.length) blocked.push("A `loop:pause` issue is open.");
+  for (const issue of rollbacks)
+    if (!issue.pull_request && !closes.includes(issue.number))
+      blocked.push(`Rollback issue #${issue.number} is open and stays open.`);
   if (blocked.length) return { ...found, result: "skip", why: blocked };
   return { ...found, result: "merge", why: [] };
 }

@@ -6,6 +6,9 @@
 #
 # Two rules are in may-change.mjs instead, because they depend on how a file changed: a changeset
 # must be new, and so must a test file or snapshot.
+#
+# Files taken off end in `.ts*`, for both .ts and .tsx: `./App` loads App.ts before App.tsx, so a new
+# App.ts would replace the protected file.
 
 packages/*/src/**/*.ts
 packages/*/src/**/*.tsx
@@ -15,68 +18,69 @@ README.md
 .changeset/*.md
 
 # Sign-in, access, tokens, secret scrubbing
-!packages/api/src/access.ts
-!packages/api/src/auth.ts
-!packages/api/src/end-user.ts
-!packages/api/src/github-auth.ts
-!packages/api/src/github.ts
-!packages/api/src/repo-access.ts
-!packages/api/src/scrub.ts
-!packages/api/src/token-cipher.ts
-!packages/api/src/token-cli.ts
-!packages/api/src/tokens.ts
-!packages/api/src/waitlist-cli.ts
-!packages/api/src/waitlist.ts
-!packages/api/src/webhook-address.ts
-!packages/cli/src/bin.ts
-!packages/cli/src/config.ts
-!packages/cli/src/github-login.ts
-!packages/cli/src/login.ts
-!packages/cli/src/setup-cli.ts
-!packages/shared/src/client.ts
-!packages/shared/src/config.ts
-!packages/shared/src/saved-client.ts
-!packages/web/src/App.tsx
-!packages/web/src/Tokens.tsx
-!packages/web/src/api.ts
+!packages/api/src/access.ts*
+!packages/api/src/auth.ts*
+!packages/api/src/end-user.ts*
+!packages/api/src/github-auth.ts*
+!packages/api/src/github.ts*
+!packages/api/src/repo-access.ts*
+!packages/api/src/scrub.ts*
+!packages/api/src/token-cipher.ts*
+!packages/api/src/token-cli.ts*
+!packages/api/src/tokens.ts*
+!packages/api/src/waitlist-cli.ts*
+!packages/api/src/waitlist.ts*
+!packages/api/src/webhook-address.ts*
+!packages/cli/src/bin.ts*
+!packages/cli/src/config.ts*
+!packages/cli/src/github-login.ts*
+!packages/cli/src/login.ts*
+!packages/cli/src/setup-cli.ts*
+!packages/shared/src/client.ts*
+!packages/shared/src/config.ts*
+!packages/shared/src/saved-client.ts*
+!packages/web/src/App.ts*
+!packages/web/src/Tokens.ts*
+!packages/web/src/api.ts*
 
 # The server's configuration and route setup
-!packages/api/src/app.ts
-!packages/api/src/config.ts
-!packages/api/src/index.ts
+!packages/api/src/app.ts*
+!packages/api/src/config.ts*
+!packages/api/src/index.ts*
 
 # Memory, session and eval routes
-!packages/api/src/activity.ts
-!packages/api/src/backfill.ts
-!packages/api/src/evals.ts
-!packages/api/src/memories.ts
-!packages/api/src/sessions.ts
-!packages/api/src/transfer.ts
+!packages/api/src/activity.ts*
+!packages/api/src/backfill.ts*
+!packages/api/src/evals.ts*
+!packages/api/src/memories.ts*
+!packages/api/src/projects.ts*
+!packages/api/src/sessions.ts*
+!packages/api/src/transfer.ts*
 
 # Database schema
 !packages/api/src/db/**
 
 # Extraction, dreaming, recheck, dedupe, search and session start
-!packages/api/src/accept-backlog-cli.ts
-!packages/api/src/accept-backlog.ts
-!packages/api/src/changes.ts
-!packages/api/src/core.ts
-!packages/api/src/dream-cli.ts
-!packages/api/src/dream-schedule.ts
-!packages/api/src/dream.ts
-!packages/api/src/extract.ts
-!packages/api/src/recheck.ts
-!packages/api/src/reconcile.ts
-!packages/api/src/search.ts
-!packages/api/src/session-start.ts
-!packages/api/src/settings.ts
+!packages/api/src/accept-backlog-cli.ts*
+!packages/api/src/accept-backlog.ts*
+!packages/api/src/changes.ts*
+!packages/api/src/core.ts*
+!packages/api/src/dream-cli.ts*
+!packages/api/src/dream-schedule.ts*
+!packages/api/src/dream.ts*
+!packages/api/src/extract.ts*
+!packages/api/src/recheck.ts*
+!packages/api/src/reconcile.ts*
+!packages/api/src/search.ts*
+!packages/api/src/session-start.ts*
+!packages/api/src/settings.ts*
 
 # Model providers and evals
 !packages/api/src/eval/**
 !packages/api/src/providers/**
 
 # Shared test setup
-!packages/api/src/test-db.ts
-!packages/api/src/test-global-setup.ts
-!packages/api/src/test-providers.ts
-!packages/api/src/test-receiver.ts
+!packages/api/src/test-db.ts*
+!packages/api/src/test-global-setup.ts*
+!packages/api/src/test-providers.ts*
+!packages/api/src/test-receiver.ts*
