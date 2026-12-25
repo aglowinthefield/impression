@@ -1020,6 +1020,8 @@ export function memoryRoutes(db: Db, providers: Providers) {
    * has no repo, so the client verifies (see `verifyAnchors` in shared) and
    * reports here. `stale: false` says the memory is right: it clears a
    * possibly_stale flag and an objection to the code, which only the author can.
+   * With `objection`, what the person saw (null for none), it changes nothing if
+   * the memory now says something else.
    */
   app.put("/:id/staleness", async (c) => {
     const id = c.req.param("id");
@@ -1030,7 +1032,10 @@ export function memoryRoutes(db: Db, providers: Providers) {
           stale: z.literal(true),
           reason: z.string().trim().min(1).max(1000),
         }),
-        z.object({ stale: z.literal(false) }),
+        z.object({
+          stale: z.literal(false),
+          objection: z.string().nullish(),
+        }),
       ])
       .safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) return c.json(bad(z.prettifyError(parsed.error)), 400);
@@ -1053,6 +1058,12 @@ export function memoryRoutes(db: Db, providers: Providers) {
         existing.owner !== c.get("principal")
       )
         return "not the author";
+      if (
+        !parsed.data.stale &&
+        parsed.data.objection !== undefined &&
+        parsed.data.objection !== existing.objection
+      )
+        return "unseen objection";
       const [m] = await tx
         .update(memories)
         .set({
@@ -1090,6 +1101,11 @@ export function memoryRoutes(db: Db, providers: Providers) {
     });
     if (m === "not the author")
       return c.json(bad("only the author can settle an objection"), 403);
+    if (m === "unseen objection")
+      return c.json(
+        bad("the memory's objection changed since you read it"),
+        409,
+      );
     if (!m) return c.json(bad("not found"), 404);
     if (!LIVE.includes(m.status))
       return c.json(bad(`a ${m.status} memory can't change staleness`), 409);

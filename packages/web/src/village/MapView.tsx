@@ -1,0 +1,762 @@
+import {
+  type Ref,
+  useCallback,
+  useEffect,
+  useImperativeHandle,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import { type House, MINUTE, short, type VillageData } from "./data";
+import {
+  type Camera,
+  drawLand,
+  drawMark,
+  drawRobin,
+  drawSmoke,
+  drawWalker,
+  heightOf,
+  type Scene,
+  shapeOf,
+} from "./draw";
+import { type Layout, type Point, route } from "./layout";
+import type { Palette } from "./palette";
+import { evening, type Standing } from "./state";
+
+export interface MapHandle {
+  /** Walks the view to some houses. One house keeps the current height if you're already low enough. */
+  visit(houses: number[]): void;
+  valley(): void;
+  zoom(by: number): void;
+  focus(): void;
+}
+
+export const still = () =>
+  matchMedia("(prefers-reduced-motion: reduce)").matches;
+/** How far out the view goes: far enough for a village of 1,500 or forty small ones. */
+const FURTHEST = 0.07;
+interface Bird {
+  at: Point;
+  from: Point;
+  to: Point;
+  since: number;
+}
+const FLIGHT = 900;
+/** Where the robin is on her way. With reduced motion she is there already. */
+export function birdAt(b: Bird, now: number, quiet: boolean) {
+  const k = quiet ? 1 : Math.min(1, (now - b.since) / FLIGHT);
+  if (k === 1) return { at: b.to, flying: false };
+  const e = k * k * (3 - 2 * k);
+  return {
+    at: {
+      x: b.from.x + (b.to.x - b.from.x) * e,
+      y: b.from.y + (b.to.y - b.from.y) * e - Math.sin(k * Math.PI) * 60,
+    },
+    flying: true,
+  };
+}
+const CAMERA_KEY = "impression.village.camera";
+
+export function MapView({
+  data,
+  layout,
+  standings,
+  palette,
+  t,
+  playing,
+  selected,
+  found,
+  robin,
+  robinSays,
+  loudVisit,
+  start,
+  arrive,
+  onSelect,
+  onLane,
+  onVillage,
+  ref,
+}: {
+  data: VillageData;
+  layout: Layout;
+  standings: Standing[];
+  palette: Palette;
+  t: number;
+  playing: "night" | "year" | null;
+  selected: number | null;
+  found: Set<number> | null;
+  /** The house the robin sits on. */
+  robin: number | null;
+  robinSays: string | null;
+  loudVisit: string | null;
+  /** The village to open on when there is no remembered view. */
+  start: string;
+  /** Open on `start` even when there is a remembered view, because the link named it. */
+  arrive: boolean;
+  onSelect: (house: number | null) => void;
+  onLane: (id: string) => void;
+  onVillage: (id: string) => void;
+  ref: Ref<MapHandle>;
+}) {
+  const box = useRef<HTMLDivElement>(null);
+  const land = useRef<HTMLCanvasElement>(null);
+  const air = useRef<HTMLCanvasElement>(null);
+  const signs = useRef<HTMLDivElement>(null);
+  const cam = useRef<Camera | null>(null);
+  const flight = useRef<{
+    from: Camera;
+    to: Camera;
+    at: number;
+    ms: number;
+  } | null>(null);
+  const bird = useRef<Bird | null>(null);
+  const stale = useRef(true);
+  /** When the view last moved. */
+  const swept = useRef(0);
+  const [hover, setHover] = useState<number | null>(null);
+  const [size, setSize] = useState({ w: 0, h: 0 });
+
+  const paths = useMemo(
+    () => new Map(data.visits.map((v) => [v.key, route(layout, v)])),
+    [data, layout],
+  );
+
+  const trails = useMemo(() => {
+    if (playing === "year") return [];
+    const from = evening(t);
+    return data.visits
+      .filter((v) => (v.at >= from && v.at <= t) || v.key === loudVisit)
+      .flatMap((v) => {
+        // Replayed walks are slowed to something the eye can follow.
+        const last = (v.stops.at(-1)?.[1] ?? 0) * MINUTE;
+        const takes = Math.max(playing ? 80 * MINUTE : 0, last, MINUTE);
+        const done = v.key === loudVisit ? 1 : Math.min(1, (t - v.at) / takes);
+        return (paths.get(v.key) ?? []).map((points) => ({
+          points,
+          walked: Math.ceil(points.length * done),
+          loud: v.key === loudVisit,
+          walking: done < 1,
+        }));
+      });
+  }, [data, t, playing, loudVisit, paths]);
+
+  const scene: Scene = {
+    layout,
+    houses: data.houses,
+    standings,
+    trails,
+    palette,
+    found,
+    rise: (i) => {
+      const born = data.houses[i]?.built[0] ?? 0;
+      return playing
+        ? Math.min(
+            1,
+            (t - born) / (playing === "night" ? 40 * MINUTE : 4000 * MINUTE),
+          )
+        : 1;
+    },
+  };
+  const live = useRef({
+    scene,
+    t,
+    selected,
+    hover,
+    robin,
+    trails,
+    data,
+    playing,
+  });
+  live.current = { scene, t, selected, hover, robin, trails, data, playing };
+  stale.current = true;
+
+  /** Where the top of a house is, in the land's own measure. */
+  const top = useCallback(
+    (i: number): Point => {
+      const p = layout.plots[i] ?? { x: 0, y: 0 };
+      const h = data.houses[i] as House;
+      return { x: p.x - 4, y: p.y - heightOf(shapeOf(h)) - 3 };
+    },
+    [layout, data],
+  );
+
+  const fit = useCallback(
+    (pts: Point[], pad: number, max: number): Camera => {
+      const { w, h } = size;
+      const xs = pts.map((p) => p.x);
+      const ys = pts.map((p) => p.y);
+      const x0 = Math.min(...xs) - pad;
+      const x1 = Math.max(...xs) + pad;
+      const y0 = Math.min(...ys) - pad;
+      const y1 = Math.max(...ys) + pad * 0.7;
+      return {
+        x: (x0 + x1) / 2,
+        y: (y0 + y1) / 2,
+        z: Math.min(
+          max,
+          Math.max(FURTHEST, Math.min(w / (x1 - x0), h / (y1 - y0))),
+        ),
+      };
+    },
+    [size],
+  );
+
+  const fly = useCallback((to: Camera) => {
+    const from = cam.current;
+    if (!from || still()) {
+      cam.current = to;
+      flight.current = null;
+    } else {
+      const far = Math.hypot(to.x - from.x, to.y - from.y) * from.z;
+      flight.current = {
+        from: { ...from },
+        to,
+        at: performance.now(),
+        ms: Math.min(720, 260 + far * 0.4),
+      };
+    }
+    stale.current = true;
+  }, []);
+
+  const everything = useCallback(
+    () =>
+      layout.plots.length > 0
+        ? fit(layout.plots.filter(Boolean), 90, 2)
+        : { x: 0, y: -30, z: 1.7 },
+    [fit, layout],
+  );
+  const villageView = useCallback(
+    (id: string) => {
+      const v = layout.hamlets.find((h) => h.id === id) ?? layout.hamlets[0];
+      return v && v.lanes.length > 0
+        ? fit(
+            v.lanes.flatMap((l) =>
+              l.houses.map((i) => layout.plots[i] as Point),
+            ),
+            60,
+            1.7,
+          )
+        : everything();
+    },
+    [layout, fit, everything],
+  );
+
+  useImperativeHandle(ref, () => ({
+    visit(houses) {
+      const pts = houses.flatMap((i) => layout.plots[i] ?? []);
+      if (pts.length === 0) return;
+      if (pts.length > 1) return fly(fit(pts, 110, 1.6));
+      const p = pts[0] as Point;
+      fly({
+        x: p.x,
+        y: p.y - 20,
+        z: Math.max(1.25, Math.min(2.4, cam.current?.z ?? 1.5)),
+      });
+    },
+    valley: () => fly(everything()),
+    zoom(by) {
+      const c = cam.current;
+      if (c) fly({ ...c, z: Math.max(FURTHEST, Math.min(4, c.z * by)) });
+    },
+    focus: () => box.current?.focus(),
+  }));
+
+  useLayoutEffect(() => {
+    const el = box.current;
+    if (!el) return;
+    const see = new ResizeObserver(() =>
+      setSize({ w: el.clientWidth, h: el.clientHeight }),
+    );
+    see.observe(el);
+    return () => see.disconnect();
+  }, []);
+
+  // Open where you left off, or in the busiest village.
+  useEffect(() => {
+    if (!size.w || cam.current) return;
+    try {
+      const kept = JSON.parse(localStorage.getItem(CAMERA_KEY) ?? "null");
+      if (!arrive && kept && Number.isFinite(kept.z + kept.x + kept.y))
+        cam.current = kept;
+    } catch {}
+    cam.current ??= villageView(start);
+    stale.current = true;
+  }, [size, start, arrive, villageView]);
+
+  // The robin flies when what she is worried about changes.
+  useEffect(() => {
+    if (robin === null) {
+      bird.current = null;
+      return;
+    }
+    const to = top(robin);
+    const was = bird.current;
+    bird.current =
+      was && !still()
+        ? { at: was.at, from: was.at, to, since: performance.now() }
+        : { at: to, from: to, to, since: 0 };
+  }, [robin, top]);
+
+  useEffect(() => {
+    const { w, h } = size;
+    const lc = land.current;
+    const ac = air.current;
+    if (!w || !lc || !ac) return;
+    const dpr = Math.min(2, devicePixelRatio || 1);
+    for (const c of [lc, ac]) {
+      c.width = Math.round(w * dpr);
+      c.height = Math.round(h * dpr);
+    }
+    stale.current = true;
+    const lctx = lc.getContext("2d", { alpha: false });
+    const actx = ac.getContext("2d");
+    if (!lctx || !actx) return;
+    const quiet = still();
+    let frame = 0;
+    let beatWas = -1;
+    // The last full drawing. A crowded map slides this along while the view moves,
+    // and is drawn properly once it rests.
+    const photo = document.createElement("canvas");
+    let taken: { c: Camera; scene: Scene } | null = null;
+
+    const tick = (now: number) => {
+      frame = requestAnimationFrame(tick);
+      const f = flight.current;
+      if (f) {
+        const k = Math.min(1, (now - f.at) / f.ms);
+        const e = 1 - (1 - k) ** 3;
+        cam.current = {
+          x: f.from.x + (f.to.x - f.from.x) * e,
+          y: f.from.y + (f.to.y - f.from.y) * e,
+          z: f.from.z * (f.to.z / f.from.z) ** e,
+        };
+        swept.current = now;
+        if (k === 1) {
+          flight.current = null;
+          swept.current = 0;
+        }
+        stale.current = true;
+      }
+      const c = cam.current;
+      if (!c) return;
+      const b = bird.current;
+      const perch = b && birdAt(b, now, quiet);
+      const flying = perch?.flying ?? false;
+      if (b && perch) b.at = perch.at;
+      const beat = quiet ? 0 : Math.floor(now / 83);
+      const drawAir = stale.current || flying || beat !== beatWas;
+      if (!drawAir) return;
+      beatWas = beat;
+      const { scene, selected, hover, trails, data } = live.current;
+      const p = scene.palette;
+      if (stale.current) {
+        const slide =
+          taken && taken.scene === scene && now - swept.current < 140;
+        if (slide && taken) {
+          const by = c.z / taken.c.z;
+          lctx.setTransform(1, 0, 0, 1, 0, 0);
+          lctx.globalAlpha = 1;
+          lctx.fillStyle = p.ground;
+          lctx.fillRect(0, 0, lc.width, lc.height);
+          lctx.drawImage(
+            photo,
+            lc.width / 2 + dpr * (taken.c.x - c.x) * c.z - (lc.width / 2) * by,
+            lc.height / 2 +
+              dpr * (taken.c.y - c.y) * c.z -
+              (lc.height / 2) * by,
+            lc.width * by,
+            lc.height * by,
+          );
+        } else {
+          stale.current = false;
+          const crowded = drawLand(lctx, scene, c, w, h) > 400;
+          taken = null;
+          if (crowded) {
+            photo.width = lc.width;
+            photo.height = lc.height;
+            photo.getContext("2d")?.drawImage(lc, 0, 0);
+            taken = { c: { ...c }, scene };
+          }
+        }
+        placeSigns(signs.current, c, w, h);
+        if (!flight.current)
+          localStorage.setItem(CAMERA_KEY, JSON.stringify(c));
+      }
+      const toScreen = (q: Point) => ({
+        x: (q.x - c.x) * c.z + w / 2,
+        y: (q.y - c.y) * c.z + h / 2,
+      });
+      actx.setTransform(1, 0, 0, 1, 0, 0);
+      actx.clearRect(0, 0, ac.width, ac.height);
+      const wide = () =>
+        actx.setTransform(
+          dpr * c.z,
+          0,
+          0,
+          dpr * c.z,
+          dpr * (w / 2 - c.x * c.z),
+          dpr * (h / 2 - c.y * c.z),
+        );
+      const flat = () => actx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      wide();
+      layout.plots.forEach((plot, i) => {
+        const s = scene.standings[i];
+        const house = data.houses[i];
+        if (s?.warm && s.built && house && (!scene.found || scene.found.has(i)))
+          drawSmoke(actx, plot, house, s, p, beat);
+      });
+      for (const tr of trails)
+        if (tr.walking && tr.walked > 0)
+          drawWalker(
+            actx,
+            tr.points[Math.min(tr.walked, tr.points.length) - 1] as Point,
+            p,
+            beat,
+          );
+      flat();
+      const mark = Math.max(0.62, Math.min(1.15, c.z));
+      const onTop = (
+        i: number,
+        kind: "doubt" | "objection" | "new",
+        dx: number,
+      ) => {
+        const at = toScreen(top(i));
+        actx.save();
+        actx.translate(at.x + dx * c.z, at.y);
+        actx.scale(mark, mark);
+        drawMark(actx, kind, 0, 0, p);
+        actx.restore();
+      };
+      scene.standings.forEach((s, i) => {
+        if (!s.built || (scene.found && !scene.found.has(i))) return;
+        if (s.isNew) onTop(i, "new", -3);
+        if (s.objects) onTop(i, "objection", s.doubted ? -3 : 16);
+        if (s.doubted) onTop(i, "doubt", 13);
+      });
+      for (const [i, strong] of [
+        [hover, false],
+        [selected, true],
+      ] as const) {
+        const plot = i === null ? undefined : layout.plots[i];
+        if (!plot || i === null || (!strong && i === selected)) continue;
+        const at = toScreen({
+          x: plot.x + 1,
+          y: plot.y - heightOf(shapeOf(data.houses[i] as House)) * 0.42,
+        });
+        ring(actx, at, 31 * c.z, strong ? p.pen : p.soft, strong ? 2.4 : 1.6);
+      }
+      if (b && !scene.found && !live.current.playing) {
+        const at = toScreen(b.at);
+        actx.save();
+        actx.translate(at.x, at.y);
+        const s = Math.max(0.85, Math.min(1.3, c.z));
+        actx.scale(s, s);
+        drawRobin(
+          actx,
+          0,
+          0,
+          p,
+          flying,
+          Math.floor(now / 90),
+          flying ? b.to.x < b.from.x : false,
+        );
+        actx.restore();
+      }
+      const bubble = signs.current?.querySelector<HTMLElement>("[data-robin]");
+      if (bubble && b) {
+        const at = toScreen(b.to);
+        bubble.hidden =
+          flying || at.x < 10 || at.x > w - 10 || at.y < 90 || at.y > h - 10;
+        // Near the right edge it slides back over the map.
+        const x = Math.min(at.x, w - bubble.offsetWidth - 20);
+        // With the slider in the way below, it goes above her.
+        const { offsetTop: top, offsetHeight: tall } = bubble;
+        const y =
+          at.y - 34 + top + tall > h - 60 ? at.y - 48 - top - tall : at.y - 34;
+        bubble.style.transform = `translate(${Math.round(Math.max(0, x))}px, ${Math.round(y)}px)`;
+      }
+    };
+    frame = requestAnimationFrame(tick);
+    // Names are wider in their own font, so they are placed again once it is here.
+    void document.fonts?.ready.then(() => {
+      stale.current = true;
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [size, layout, top]);
+
+  const at = (e: { clientX: number; clientY: number }): Point | null => {
+    const r = box.current?.getBoundingClientRect();
+    const c = cam.current;
+    return r && c
+      ? {
+          x: (e.clientX - r.left - r.width / 2) / c.z + c.x,
+          y: (e.clientY - r.top - r.height / 2) / c.z + c.y,
+        }
+      : null;
+  };
+  const houseAt = (q: Point | null, reach = 24): number | null => {
+    if (!q) return null;
+    let best: number | null = null;
+    let near = Math.max(reach, 14 / (cam.current?.z ?? 1));
+    layout.plots.forEach((p, i) => {
+      if (!standings[i]?.built) return;
+      const tall = heightOf(shapeOf(data.houses[i] as House)) * 0.45;
+      const d = Math.hypot(p.x + 1 - q.x, p.y - tall - q.y);
+      if (d < near) {
+        near = d;
+        best = i;
+      }
+    });
+    return best;
+  };
+
+  const fingers = useRef(new Map<number, { x: number; y: number }>());
+  const moved = useRef(0);
+
+  useEffect(() => {
+    const el = box.current;
+    if (!el) return;
+    // Added by hand: React's wheel listener can't stop the page from scrolling.
+    const wheel = (e: WheelEvent) => {
+      e.preventDefault();
+      const c = cam.current;
+      const r = el.getBoundingClientRect();
+      if (!c) return;
+      const z = Math.max(
+        FURTHEST,
+        Math.min(4, c.z * Math.exp(-e.deltaY * (e.ctrlKey ? 0.01 : 0.0016))),
+      );
+      const px = e.clientX - r.left - r.width / 2;
+      const py = e.clientY - r.top - r.height / 2;
+      flight.current = null;
+      cam.current = {
+        x: c.x + px / c.z - px / z,
+        y: c.y + py / c.z - py / z,
+        z,
+      };
+      swept.current = performance.now();
+      stale.current = true;
+    };
+    el.addEventListener("wheel", wheel, { passive: false });
+    return () => el.removeEventListener("wheel", wheel);
+  }, []);
+
+  /** The next house over in some direction, for the arrow keys. */
+  const step = (dx: number, dy: number) => {
+    const c = cam.current;
+    if (!c) return;
+    const from =
+      selected === null
+        ? { x: c.x, y: c.y }
+        : (layout.plots[selected] as Point);
+    let best: number | null = null;
+    let score = Number.POSITIVE_INFINITY;
+    layout.plots.forEach((p, i) => {
+      if (i === selected || !standings[i]?.built || (found && !found.has(i)))
+        return;
+      const x = p.x - from.x;
+      const y = (p.y - from.y) * 1.5;
+      const along = x * dx + y * dy;
+      const across = Math.abs(x * dy) + Math.abs(y * dx);
+      if (selected !== null && (along <= 2 || across > along * 1.6)) return;
+      const s = selected === null ? Math.hypot(x, y) : along + across * 1.8;
+      if (s < score) {
+        score = s;
+        best = i;
+      }
+    });
+    if (best !== null) onSelect(best);
+  };
+
+  const told = hover ?? null;
+  return (
+    <div
+      ref={box}
+      className="land"
+      role="application"
+      aria-label="Map of your memories"
+      aria-describedby="land-keys"
+      // biome-ignore lint: the map is one control with its own keys
+      tabIndex={0}
+      onKeyDown={(e) => {
+        if (e.target !== e.currentTarget || e.metaKey || e.ctrlKey || e.altKey)
+          return;
+        const way = {
+          ArrowLeft: [-1, 0],
+          ArrowRight: [1, 0],
+          ArrowUp: [0, -1],
+          ArrowDown: [0, 1],
+        }[e.key];
+        if (!way) return;
+        e.preventDefault();
+        step(way[0] as number, way[1] as number);
+      }}
+      onPointerDown={(e) => {
+        if ((e.target as HTMLElement).closest("button")) return;
+        e.currentTarget.setPointerCapture(e.pointerId);
+        fingers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+        moved.current = 0;
+        flight.current = null;
+      }}
+      onPointerMove={(e) => {
+        const f = fingers.current.get(e.pointerId);
+        if (!f) {
+          if (e.pointerType === "mouse") setHover(houseAt(at(e)));
+          return;
+        }
+        const c = cam.current;
+        if (!c) return;
+        const others = [...fingers.current].filter(
+          ([id]) => id !== e.pointerId,
+        );
+        const dx = e.clientX - f.x;
+        const dy = e.clientY - f.y;
+        moved.current += Math.abs(dx) + Math.abs(dy);
+        const o = others[0]?.[1];
+        if (o) {
+          const was = Math.hypot(f.x - o.x, f.y - o.y);
+          const is = Math.hypot(e.clientX - o.x, e.clientY - o.y);
+          c.z = Math.max(FURTHEST, Math.min(4, (c.z * is) / Math.max(was, 1)));
+        }
+        c.x -= dx / c.z / (o ? 2 : 1);
+        c.y -= dy / c.z / (o ? 2 : 1);
+        fingers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+        swept.current = performance.now();
+        stale.current = true;
+      }}
+      onPointerUp={(e) => {
+        const was = fingers.current.delete(e.pointerId);
+        if (was && moved.current < 8) onSelect(houseAt(at(e)));
+      }}
+      onPointerCancel={(e) => fingers.current.delete(e.pointerId)}
+      onPointerLeave={() => setHover(null)}
+      data-over={hover !== null}
+    >
+      <canvas ref={land} />
+      <canvas ref={air} />
+      <div ref={signs} className="signs">
+        {layout.hamlets.map((v) => (
+          <button
+            key={v.id}
+            type="button"
+            className="village-name"
+            data-x={v.centre.x}
+            dir="auto"
+            title={v.name}
+            disabled={v.lanes.length === 0}
+            data-y={
+              Math.min(
+                v.centre.y,
+                ...v.lanes.flatMap((l) =>
+                  l.houses.map((i) => layout.plots[i]?.y ?? 0),
+                ),
+              ) - 96
+            }
+            onClick={() => {
+              fly(villageView(v.id));
+              onVillage(v.id);
+            }}
+          >
+            {v.name}
+          </button>
+        ))}
+        {layout.hamlets.flatMap((v) =>
+          v.lanes.flatMap((l) =>
+            l.at !== null &&
+            l.at <= t &&
+            l.houses.some((i) => standings[i]?.built) ? (
+              <button
+                key={l.id}
+                type="button"
+                className="lane-sign"
+                dir="auto"
+                title={l.name}
+                data-x={l.sign.x}
+                data-y={l.sign.y}
+                data-low
+                data-new={l.at >= evening(t) || undefined}
+                onClick={() => onLane(l.id)}
+              >
+                {l.name}
+              </button>
+            ) : (
+              []
+            ),
+          ),
+        )}
+        {told !== null && standings[told]?.built && (
+          <span
+            className="caption"
+            dir="auto"
+            data-x={layout.plots[told]?.x}
+            data-y={(layout.plots[told]?.y ?? 0) + 12}
+          >
+            {short(data.houses[told]?.title ?? "", 64)}
+          </span>
+        )}
+        {robin !== null && robinSays && !found && !playing && (
+          <button
+            type="button"
+            className="robin-says"
+            data-robin
+            hidden
+            onClick={() => onSelect(robin)}
+          >
+            {robinSays}
+          </button>
+        )}
+      </div>
+      <p id="land-keys" className="sr-only">
+        Arrow keys walk from house to house. The list beside the map has every
+        village, lane and house on it.
+      </p>
+    </div>
+  );
+}
+
+function placeSigns(el: HTMLElement | null, c: Camera, w: number, h: number) {
+  if (!el) return;
+  el.dataset.height = c.z < 0.62 ? "high" : c.z < 1 ? "middle" : "low";
+  const names: { x: number; y: number; half: number }[] = [];
+  for (const s of el.querySelectorAll<HTMLElement>("[data-x]")) {
+    let x = (Number(s.dataset.x) - c.x) * c.z + w / 2;
+    const y = (Number(s.dataset.y) - c.y) * c.z + h / 2;
+    let hidden = x < -90 || y < -40 || x > w + 90 || y > h + 10;
+    if (s.classList.contains("village-name")) {
+      const wide = s.offsetWidth;
+      const half = wide / 2;
+      // A village in view keeps its whole name in view, and names never cover each other.
+      if (x > 0 && x < w && wide < w - 12)
+        x = Math.max(half + 6, Math.min(w - half - 6, x));
+      hidden ||= names.some(
+        (n) => Math.abs(n.x - x) < n.half + half && Math.abs(n.y - y) < 30,
+      );
+      if (!hidden) names.push({ x, y, half });
+    }
+    s.style.transform = `translate(${Math.round(x)}px, ${Math.round(y)}px) translate(-50%, 0)`;
+    s.style.visibility = hidden ? "hidden" : "";
+  }
+}
+
+/** A quick circle round a house, not quite closed. */
+function ring(
+  ctx: CanvasRenderingContext2D,
+  at: Point,
+  r: number,
+  colour: string,
+  width: number,
+) {
+  ctx.strokeStyle = colour;
+  ctx.lineWidth = width;
+  ctx.lineCap = "round";
+  ctx.beginPath();
+  for (let i = 0; i <= 34; i++) {
+    const a = -2 + (i / 32) * Math.PI * 2;
+    const k = r * (1 + Math.sin(i * 0.7) * 0.025 + i * 0.0022);
+    const x = at.x + Math.cos(a) * k * 1.08;
+    const y = at.y + Math.sin(a) * k * 0.9;
+    if (i === 0) ctx.moveTo(x, y);
+    else ctx.lineTo(x, y);
+  }
+  ctx.stroke();
+}

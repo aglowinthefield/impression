@@ -241,7 +241,12 @@ test("listing every project names each memory's project as the API does", async 
 });
 
 test.each([
-  ["The memory is right", "PUT", "/api/memories/1/staleness", { stale: false }],
+  [
+    "The memory is right",
+    "PUT",
+    "/api/memories/1/staleness",
+    { stale: false, objection: "40 gets us banned." },
+  ],
   ["The change was meant", "DELETE", "/api/memories/1", undefined],
 ] as const)(
   "AC10: an objection is shown and settled in one step: %s",
@@ -266,6 +271,21 @@ test.each([
     expect(call?.body && JSON.parse(call.body)).toEqual(body);
   },
 );
+
+test("AC10: an objection that changed meanwhile is shown, not settled", async () => {
+  let objection = "40 gets us banned.";
+  stub(() => ({ items: [mem({ mine: true, objection })] }));
+  render(<Memories project="a/x" />);
+  await screen.findByRole("note");
+  const answer = vi.mocked(fetch).getMockImplementation() as typeof fetch;
+  vi.mocked(fetch).mockImplementation(async (url, init) => {
+    if (init?.method !== "PUT") return answer(url, init);
+    objection = "60 gets us banned.";
+    return Response.json({ error: "it changed" }, { status: 409 });
+  });
+  fireEvent.click(screen.getByText("The memory is right"));
+  expect(await screen.findByText(/60 gets us banned/)).toBeTruthy();
+});
 
 test("AC10: a teammate reads the objection but gets no buttons", async () => {
   stub(() => ({ items: [mem({ mine: false, objection: "Banned." })] }));

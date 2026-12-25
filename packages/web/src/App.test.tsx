@@ -45,7 +45,7 @@ test("rejects a bad token and stays on the login form", async () => {
 });
 
 test("signs in to every repo, and the repo filter narrows it", async () => {
-  history.replaceState(null, "", "/");
+  history.replaceState(null, "", "/memories");
   respond({
     "/whoami": { name: "alice" },
     "/projects": {
@@ -63,7 +63,7 @@ test("signs in to every repo, and the repo filter narrows it", async () => {
   const select = (await screen.findByLabelText("Repo")) as HTMLSelectElement;
   expect(select.value).toBe("");
   expect(await screen.findByText("y")).toBeTruthy();
-  expect(location.pathname).toBe("/");
+  expect(location.pathname).toBe("/memories");
   fireEvent.change(select, { target: { value: "github.com/a/y" } });
   expect(location.pathname).toBe("/a/y/memories");
   fireEvent.change(screen.getByLabelText("Repo"), { target: { value: "a/x" } });
@@ -111,6 +111,20 @@ test("tab and repo live in the URL", async () => {
     "github.com/a/x",
   );
   expect(screen.getByText("Activity").getAttribute("aria-current")).toBe(
+    "true",
+  );
+});
+
+test.each([
+  ["/", "Village"],
+  ["/a/x", "Memories"],
+  ["/?project=path%3A%2Fhome%2Fa", "Memories"],
+])("%s opens %s", async (url, tab) => {
+  history.replaceState(null, "", url);
+  localStorage.setItem("impression.token", "imp_ok");
+  respond({ "/whoami": { name: "alice" }, "/projects": { items: [] } });
+  render(<App />);
+  expect((await screen.findByText(tab)).getAttribute("aria-current")).toBe(
     "true",
   );
 });

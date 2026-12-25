@@ -1,8 +1,20 @@
 const TOKEN_KEY = "impression.token";
 
 export const getToken = () => localStorage.getItem(TOKEN_KEY);
-export const setToken = (t: string | null) =>
-  t ? localStorage.setItem(TOKEN_KEY, t) : localStorage.removeItem(TOKEN_KEY);
+export const setToken = (t: string | null) => {
+  if (t) localStorage.setItem(TOKEN_KEY, t);
+  else localStorage.removeItem(TOKEN_KEY);
+  window.dispatchEvent(new Event(TOKEN_KEY));
+};
+
+/** Calls `on` when the token may have changed, here or in another tab. */
+export function watchToken(on: () => void): () => void {
+  const events = [TOKEN_KEY, "storage", "focus"];
+  for (const e of events) window.addEventListener(e, on);
+  return () => {
+    for (const e of events) window.removeEventListener(e, on);
+  };
+}
 
 /** Saves a token that the GitHub callback put in the URL fragment, then clears the fragment. */
 export function takeTokenFromHash(): void {
@@ -40,7 +52,9 @@ export async function api<T>(
   });
   const json = await res.json().catch(() => null);
   if (!res.ok) {
-    if (res.status === 401 && init.token === undefined) setToken(null);
+    // Not when somebody has signed in again since: that token is still good.
+    if (res.status === 401 && init.token === undefined && token === getToken())
+      setToken(null);
     throw new ApiError(res.status, json?.error ?? res.statusText);
   }
   return json as T;

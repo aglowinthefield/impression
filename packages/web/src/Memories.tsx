@@ -1,5 +1,5 @@
 import { type ReactNode, useCallback, useEffect, useState } from "react";
-import { api, type Project } from "./api";
+import { ApiError, api, type Project } from "./api";
 import { Markdown } from "./Markdown";
 import { ago } from "./time";
 
@@ -55,6 +55,7 @@ function Row({
       onChange();
     } catch (e) {
       setError((e as Error).message);
+      if (e instanceof ApiError && e.status === 409) onChange();
     }
   };
   const [open, setOpen] = useState(false);
@@ -182,7 +183,7 @@ function Row({
                   act(() =>
                     api(`/memories/${m.id}/staleness`, {
                       method: "PUT",
-                      body: { stale: false },
+                      body: { stale: false, objection: m.objection },
                     }),
                   )
                 }
