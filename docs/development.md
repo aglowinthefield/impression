@@ -85,7 +85,11 @@ A memory can refer to a file or symbol at a particular commit. After returning t
 
 When a file changes or loses a symbol, the CLI sends the relevant files as committed at `HEAD` and the commit SHA to `POST /api/memories/:id/recheck`. It checks up to 20 affected memories per run. It skips symlinks and defers memories tied to files with uncommitted changes.
 
+The CLI also sends the messages (up to 10,000 characters) and diff (up to 20,000) of the commits that changed those files since the memory's commit. It leaves them out when git can't say exactly which commits those were, or when the messages don't fit.
+
 The model sees at most 40,000 characters of file text per memory. It keeps, rewrites, or retires the memory without a review step. It only rewrites or retires a memory when the code contradicts it.
+
+If the code breaks a memory that gives a reason and no commit message answers it, the memory [objects](specs/memories/objections.md) instead: its text stays, and agents are told the code no longer follows it until that is settled. From then on a check only asks whether the code follows the memory again. A check without the commits can't start an objection.
 
 A rewrite preserves the previous version as history.
 

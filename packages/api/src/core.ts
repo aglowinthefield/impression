@@ -1,4 +1,4 @@
-import { and, desc, eq, isNull, or, type SQL, sql } from "drizzle-orm";
+import { and, eq, isNull, or, type SQL, sql } from "drizzle-orm";
 import { Hono } from "hono";
 import { z } from "zod";
 import { canReach, findProject, memoryVisible } from "./access.js";
@@ -7,6 +7,7 @@ import { type ChangesProject, changesField, changesSince } from "./changes.js";
 import type { Db } from "./db/client.js";
 import { memories, sessions } from "./db/schema.js";
 import { PRACTICE_TAG } from "./extract.js";
+import { spoken } from "./objection.js";
 import { logServes } from "./serves.js";
 
 const query = z.object({
@@ -36,12 +37,18 @@ export interface CoreItem {
 /** Share of the budget practices may take while other memories still want room. */
 export const PRACTICE_SHARE = 0.25;
 
+/** How many memories that object are looked at for that share, best first. */
+const MAX_OBJECTING = 20;
+/** Share of the budget memories that object to the code may take before the rest. */
+export const OBJECTION_SHARE = 0.4;
+
 /**
  * Picks the core set from the memories matching `where`, until the budget runs out.
  * Memories that aren't practices fill all but PRACTICE_SHARE of the budget first,
  * practices then get their share plus whatever that left unused, and other
  * memories take any room practices didn't need. Within each group: confidence
- * (unrated counts as middling), then newest.
+ * (unrated counts as middling), then newest. Memories that object to the code go
+ * first, up to OBJECTION_SHARE; past that they wait in their usual place.
  */
 export async function coreSet(
   db: Db,
@@ -49,6 +56,7 @@ export async function coreSet(
   budget: number,
   previewFor?: string,
 ): Promise<{ items: CoreItem[]; tokens: number }> {
+  const best = sql`coalesce(${memories.confidence}, 0.5) desc, ${memories.createdAt} desc, ${memories.id} desc`;
   // Each group gets its own row limit, so many practices can't push every other memory past it.
   const ranked = (group: SQL) =>
     db
@@ -56,6 +64,9 @@ export async function coreSet(
         id: memories.id,
         content: memories.content,
         tags: memories.tags,
+        status: memories.status,
+        objection: memories.objection,
+        place: sql<number>`(row_number() over (order by ${best}))::int`,
         // Only the dashboard needs scope. Never send owner names to agents.
         ...(previewFor
           ? {
@@ -66,12 +77,14 @@ export async function coreSet(
       })
       .from(memories)
       .where(and(...where, group))
+      // A few that object, then those that don't, then the rest, so neither kind crowds out the other.
       .orderBy(
-        sql`coalesce(${memories.confidence}, 0.5) desc`,
-        desc(memories.createdAt),
-        desc(memories.id),
+        sql`case when ${memories.objection} is null then 1
+          when row_number() over (partition by ${memories.objection} is null order by ${best}) <= ${MAX_OBJECTING} then 0
+          else 2 end`,
+        sql`${best}`,
       )
-      .limit(200);
+      .limit(200 + MAX_OBJECTING);
   const isPracticeSql = sql`${PRACTICE_TAG} = ANY(${memories.tags})`;
   const [practiceRows, otherRows] = await Promise.all([
     ranked(isPracticeSql),
@@ -85,17 +98,39 @@ export async function coreSet(
   const fill = (group: typeof rows, limit: number) => {
     for (const m of group) {
       if (chosen.has(m)) continue;
-      const cost = estimateTokens(m.content) + 2;
+      const cost = estimateTokens(spoken(m)) + 2;
       if (used + cost > limit) continue;
       used += cost;
       chosen.add(m);
     }
   };
-  const others = rows.filter((m) => !isPractice(m));
+  fill(
+    rows.filter((m) => m.objection),
+    Math.floor(budget * OBJECTION_SHARE),
+  );
+  const first = new Set(chosen);
+  const usual = [...rows].sort((a, b) => a.place - b.place);
+  const others = usual.filter((m) => !isPractice(m));
   fill(others, budget - Math.floor(budget * PRACTICE_SHARE));
-  fill(rows.filter(isPractice), budget);
+  fill(usual.filter(isPractice), budget);
   fill(others, budget);
-  const items = rows.filter((m) => chosen.has(m));
+  const rest = [...others, ...usual.filter(isPractice)];
+  const items = [
+    ...first,
+    ...rest.filter((m) => chosen.has(m) && !first.has(m)),
+  ].map((m) => ({
+    id: m.id,
+    // The dashboard edits the memory's own words, so it gets them without the warning.
+    content: previewFor ? m.content : spoken(m),
+    tags: m.tags,
+    ...(previewFor
+      ? {
+          scope: m.scope,
+          editable: m.editable,
+          objecting: spoken(m) !== m.content,
+        }
+      : {}),
+  }));
   return { items, tokens: used };
 }
 

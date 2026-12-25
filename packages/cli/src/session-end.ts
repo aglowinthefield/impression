@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { type ApiClient, resolveProject } from "@impression/shared";
+import { type ApiClient, gitPath, resolveProject } from "@impression/shared";
 import { projectCandidates } from "./candidates.js";
 import { type FormTurn, formReader } from "./form-answers.js";
 
@@ -205,7 +205,7 @@ export function readInstructions(
 
 function headSha(cwd: string): string | undefined {
   try {
-    const sha = execFileSync("git", ["rev-parse", "HEAD"], {
+    const sha = execFileSync(gitPath(), ["rev-parse", "HEAD"], {
       cwd,
       encoding: "utf8",
       stdio: ["ignore", "pipe", "ignore"],

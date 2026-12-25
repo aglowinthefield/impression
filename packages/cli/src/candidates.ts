@@ -10,7 +10,7 @@ import {
   resolve,
   sep,
 } from "node:path";
-import { resolveProject } from "@impression/shared";
+import { gitPath, resolveProject } from "@impression/shared";
 
 /** A repo the session's tool calls touched, sent so extraction can file memories there. */
 export interface ProjectCandidate {
@@ -254,7 +254,7 @@ export function toolTouches(entries: unknown[]): Touch[] {
 
 function gitOut(cwd: string, ...args: string[]): string | null {
   try {
-    return execFileSync("git", args, {
+    return execFileSync(gitPath(), args, {
       cwd,
       encoding: "utf8",
       stdio: ["ignore", "pipe", "ignore"],

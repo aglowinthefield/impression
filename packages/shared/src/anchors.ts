@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
+import { gitPath } from "./git-path.js";
 
 export interface AnchorRef {
   path: string;
@@ -22,7 +23,7 @@ const MAX_SYMBOL_FILE_BYTES = 1_000_000;
 function changedSince(repo: string, sha: string): Set<string> | null {
   try {
     const out = execFileSync(
-      "git",
+      gitPath(),
       ["diff", "--name-only", "--no-renames", "-z", sha, "--"],
       {
         cwd: repo,

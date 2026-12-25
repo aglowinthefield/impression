@@ -30,6 +30,10 @@ Tell your agent something a new teammate should know. Say "Remember this in Impr
 
 Use the [dashboard](https://impression.quest) to review, edit, or retire memories. In pi and oh-my-pi, `/impression` lists the memories your agent received.
 
+## When an edit undoes an old fix
+
+In Claude Code and pi, Impression also reads the repo's git history. When an edit undoes something an earlier commit did for a reason, you and the agent see what that commit said. Run `impression dejavu` to check your own uncommitted changes. This stays on your machine and works without signing in. [How it works](https://github.com/aglowinthefield/impression/blob/main/docs/using-impression.md#earlier-commits-an-edit-undoes)
+
 ## What leaves your machine
 
 By default, the plugin sends your prompts to the server to find matching memories and uploads transcripts to learn from your conversations. It can also send committed files to check whether a memory still holds.

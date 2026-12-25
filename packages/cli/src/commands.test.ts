@@ -176,6 +176,7 @@ describe("config", () => {
       token: "imp_1",
       sendInstructions: false,
       showChanges: true,
+      dejaVu: true,
     });
     // Re-login keeps the option; the env var overrides it.
     writeFileSync(

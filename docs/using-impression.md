@@ -114,6 +114,7 @@ impression retire 3f2a91c0
 
 - `add` saves a memory for this project. Add `--user` for preferences that apply across projects.
 - `keep` clears a warning that the memory may be out of date. `retire` stops offering it to agents but keeps its history.
+- A commit can break a memory that gives a reason or a limit without saying why. Impression then keeps the memory's words and tells your next agent that the two disagree. Use `keep` if the memory is right, or `retire` if the change was meant. The **Memories** tab has a button for each. Only the memory's author can settle it. It settles itself when the code follows the memory again.
 - `dashboard` opens the current project in your browser. `status` checks your sign-in and repo access.
 
 At session start or on your next prompt, Impression tells you what it saved, updated, or retired. Each notice appears once per machine. To hide them, set `IMPRESSION_SHOW_CHANGES=0` or `"showChanges": false` in your config.
@@ -128,6 +129,34 @@ At session start or on your next prompt, Impression tells you what it saved, upd
 `impression login` saves your server URL and token in `~/.config/impression/config.json` (mode `0600`), or under `$XDG_CONFIG_HOME` if set. `IMPRESSION_URL` and `IMPRESSION_TOKEN` override the file. The default server is `https://impression.quest`.
 
 Each request identifies the client and machine. **Settings** shows where each token was last used, including attempts with a revoked token. Set `IMPRESSION_MACHINE` to a useful name when the hostname doesn't identify the machine, for example in a container.
+
+</details>
+
+## Earlier commits an edit undoes
+
+Somebody raised a timeout because slow uploads failed. A year later an agent sets it back. In Claude Code and pi, Impression notices, shows you a line, and tells the agent what the earlier commit said:
+
+> Impression remembers upload.js:2: Ben had changed it the other way on 10 January 2025, "Give uploads a minute. Large exports from slow connections died at 10 s."
+
+It never blocks or changes an edit, and going back is often right. Each commit is mentioned once per session, and only if its message gives a reason.
+
+Check your uncommitted changes, or a commit, from the terminal:
+
+```sh
+impression dejavu
+impression dejavu HEAD~1
+```
+
+This reads your local git history. It sends nothing to the server and works without signing in.
+
+<details>
+<summary>What it looks at, how long it takes, and how to turn it off</summary>
+
+It speaks when a change puts back text that was replaced or removed, takes out lines that were added as a fix, or turns a number back the way it came. It skips releases, formatting, generated files, files over 1 MB, Markdown, and commits less than a day old.
+
+An edit waits at most one second. If a file's history takes longer, Impression leaves that file alone for the rest of the session. It doesn't see edits an agent makes through shell commands; `impression dejavu` does.
+
+To turn it off, set `IMPRESSION_DEJA_VU=0` or `"dejaVu": false` in your config. The command keeps working.
 
 </details>
 

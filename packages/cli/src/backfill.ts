@@ -20,6 +20,7 @@ import {
 import { basename, dirname, join, relative } from "node:path";
 import { parseArgs } from "node:util";
 import {
+  gitPath,
   type ApiClient,
   configPath,
   pieceHash,
@@ -71,7 +72,7 @@ export interface Repo {
 
 function git(cwd: string, ...args: string[]): string | null {
   try {
-    return execFileSync("git", args, {
+    return execFileSync(gitPath(), args, {
       cwd,
       encoding: "utf8",
       stdio: ["ignore", "pipe", "ignore"],

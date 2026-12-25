@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { realpathSync } from "node:fs";
 import { dirname, relative, resolve } from "node:path";
+import { gitPath } from "./git-path.js";
 
 export interface ProjectIdentity {
   /** Stable key: `host/owner/repo` from the git remote, or `path:/abs/root` without one. */
@@ -76,7 +77,7 @@ export function normalizeRemoteUrl(remote: string): string | null {
 
 function git(cwd: string, ...args: string[]): string | null {
   try {
-    return execFileSync("git", args, {
+    return execFileSync(gitPath(), args, {
       cwd,
       encoding: "utf8",
       stdio: ["ignore", "pipe", "ignore"],
