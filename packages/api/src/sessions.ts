@@ -3,7 +3,7 @@ import { canonicalProjectKey, isAgentKey, pieceHash } from "@impression/shared";
 import { and, desc, eq, getTableColumns, gt, sql } from "drizzle-orm";
 import { type Context, Hono } from "hono";
 import { z } from "zod";
-import { canReach, findProject } from "./access.js";
+import { canReach, findProject, lockProjectKeys } from "./access.js";
 import type { AuthEnv } from "./auth.js";
 import {
   BACKFILL_OPERATION,
@@ -132,62 +132,67 @@ export function sessionRoutes(
       );
     const projectKey = b.project.key;
     const owner = c.get("principal");
-    if (b.source === "backfill") {
-      // A backfill piece is kept once per person and project for good, so a
-      // rerun, a crash or a second machine never extracts it twice. The hash is
-      // of the text as received, so the CLI can compute it without the scrubber.
-      const hash = pieceHash(b.transcript);
-      const existing = () =>
-        db
-          .select()
-          .from(sessions)
-          .where(
-            and(
-              eq(sessions.owner, owner),
-              eq(sessions.projectKey, projectKey),
-              eq(sessions.source, "backfill"),
-              eq(sessions.pieceHash, hash),
-            ),
-          )
-          .limit(1);
-      const [had] = await existing();
-      const [s] = had
-        ? []
-        : await db
-            .insert(sessions)
-            .values({
-              projectKey,
-              owner,
-              agent: b.agent,
-              commitSha: b.commitSha,
-              transcript: clean.text,
-              candidates: storedCandidates(b.candidates),
-              sessionKey: b.sessionKey,
-              source: "backfill",
-              pieceHash: hash,
-              startedAt: b.startedAt ? new Date(b.startedAt) : null,
-            })
-            .onConflictDoNothing()
-            .returning(withoutTranscript);
-      if (s) return c.json(dto(s, clean.text.length, clean.redactions), 201);
-      // Lost a race with another upload of the same piece: hand back its row.
-      const [dup] = had ? [had] : await existing();
-      if (!dup) return c.json({ error: "upload failed, try again" }, 503);
-      return c.json(
-        {
-          ...dto(dup, dup.transcript.length),
-          duplicate: true,
-          extracted: dup.extractedAt !== null,
-        },
-        200,
-      );
-    }
+    if (b.source === "backfill")
+      return db.transaction(async (tx) => {
+        if (!(await lockProjectKeys(tx, c.get("access"), [projectKey])))
+          return c.json({ error: "project not found" }, 404);
+        // A backfill piece is kept once per person and project for good, so a
+        // rerun, a crash or a second machine never extracts it twice. The hash is
+        // of the text as received, so the CLI can compute it without the scrubber.
+        const hash = pieceHash(b.transcript);
+        const existing = () =>
+          tx
+            .select()
+            .from(sessions)
+            .where(
+              and(
+                eq(sessions.owner, owner),
+                eq(sessions.projectKey, projectKey),
+                eq(sessions.source, "backfill"),
+                eq(sessions.pieceHash, hash),
+              ),
+            )
+            .limit(1);
+        const [had] = await existing();
+        const [s] = had
+          ? []
+          : await tx
+              .insert(sessions)
+              .values({
+                projectKey,
+                owner,
+                agent: b.agent,
+                commitSha: b.commitSha,
+                transcript: clean.text,
+                candidates: storedCandidates(b.candidates),
+                sessionKey: b.sessionKey,
+                source: "backfill",
+                pieceHash: hash,
+                startedAt: b.startedAt ? new Date(b.startedAt) : null,
+              })
+              .onConflictDoNothing()
+              .returning(withoutTranscript);
+        if (s) return c.json(dto(s, clean.text.length, clean.redactions), 201);
+        // Lost a race with another upload of the same piece: hand back its row.
+        const [dup] = had ? [had] : await existing();
+        if (!dup) return c.json({ error: "upload failed, try again" }, 503);
+        return c.json(
+          {
+            ...dto(dup, dup.transcript.length),
+            duplicate: true,
+            extracted: dup.extractedAt !== null,
+          },
+          200,
+        );
+      });
     // A hook that fires twice (two plugins, or a plugin beside an old setup hook)
     // sends the same chunk twice. Hand back the first copy, so it's stored and
     // extracted once. The two copies can arrive at once, so the lookup and the
     // insert run under a lock on this owner, project key and chunk.
     const lockKey = `hook-upload:${owner}:${projectKey}:${createHash("sha256").update(clean.text).digest("hex")}`;
     const out = await db.transaction(async (tx) => {
+      if (!(await lockProjectKeys(tx, c.get("access"), [projectKey])))
+        return null;
       await tx.execute(
         sql`SELECT pg_advisory_xact_lock(hashtextextended(${lockKey}, 0))`,
       );
@@ -219,6 +224,7 @@ export function sessionRoutes(
         .returning(withoutTranscript);
       return { s: s! };
     });
+    if (!out) return c.json({ error: "project not found" }, 404);
     if (out.dup)
       return c.json(
         { ...dto(out.dup, clean.text.length), duplicate: true },
@@ -329,7 +335,7 @@ export function sessionRoutes(
     input: Parameters<typeof extractProposals>[2],
   ) {
     const earlier = async () => ({
-      ...(await extractionResult(db, s.id)),
+      ...(await extractionResult(db, s.id, c.get("access"), s.owner)),
       costUsd: 0,
       alreadyExtracted: true,
     });
@@ -402,7 +408,7 @@ export function sessionRoutes(
     await Promise.all(inserts);
     const cost = tally.reduce((sum, u) => sum + (costMicros(u) ?? 0), 0);
     return c.json({
-      ...(await extractionResult(db, s.id)),
+      ...(await extractionResult(db, s.id, c.get("access"), s.owner)),
       costUsd: cost / 1e6,
     });
   }

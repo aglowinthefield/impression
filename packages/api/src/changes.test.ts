@@ -2,7 +2,7 @@ import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { createApp } from "./app.js";
 import { createToken } from "./auth.js";
-import { memoryEvents, sessions, users } from "./db/schema.js";
+import { memoryEvents, projects, sessions, users } from "./db/schema.js";
 import { type EventActor, type EventKind, logEvent } from "./events.js";
 import type { RepoAccess } from "./repo-access.js";
 import { MORE_CAP } from "./changes.js";
@@ -415,10 +415,14 @@ describe("changesSince on session start and search", () => {
   });
 
   test("a memory the person can no longer see shows nothing, nor replaced text they can't see", async () => {
+    await t.db
+      .update(projects)
+      .set({ repoId: 1 })
+      .where(eq(projects.key, project.key));
     const repos = new Set([project.key]);
     const gated = createApp(t.db, fakeProviders(), {
       repoAccess: {
-        reposFor: async () => new Set(repos),
+        reposFor: async () => new Map([...repos].map((key) => [key, 1])),
       } as unknown as RepoAccess,
     });
     const [u] = await t.db

@@ -44,6 +44,8 @@ export const proposalStatusEnum = pgEnum("proposal_status", [
 export const projects = pgTable("projects", {
   id: uuid().primaryKey().defaultRandom(),
   key: text().notNull().unique(),
+  /** GitHub repository id. Untied projects, including admin writes, have none. */
+  repoId: bigint({ mode: "number" }).unique(),
   name: text().notNull(),
   /** Set only for `path:` projects, which have no repo to check access against. */
   createdBy: uuid().references((): AnyPgColumn => users.id, {

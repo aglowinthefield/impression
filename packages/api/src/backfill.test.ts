@@ -1161,9 +1161,13 @@ describe("POST /backfill/undo", () => {
   });
 
   test("someone who lost access to the repo can't undo there", async () => {
+    await t.db
+      .update(projects)
+      .set({ repoId: 1 })
+      .where(eq(projects.key, project.key));
     const repos = new Set([project.key]);
     const repoAccess = {
-      reposFor: async () => new Set(repos),
+      reposFor: async () => new Map([...repos].map((key) => [key, 1])),
     } as unknown as RepoAccess;
     const gated = createApp(
       t.db,

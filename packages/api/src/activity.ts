@@ -125,7 +125,7 @@ async function eventRows(
       s.id AS session_id, s.owner AS session_owner, s.agent AS session_agent
     FROM memory_events e
     JOIN memories m ON m.id = e.memory_id
-    LEFT JOIN sessions s ON s.id = e.session_id
+    LEFT JOIN sessions s ON s.id = e.session_id AND ${access.keyCond(sql`s.project_key`) ?? sql`true`}
     LEFT JOIN memory_events u ON u.id = e.undoes
     WHERE ${visible} AND ${sql.join(where, sql` AND `)}
     ORDER BY e.created_at DESC, e.id DESC
@@ -370,6 +370,7 @@ export function activityRoutes(db: Db, providers: Providers) {
 
     let runs: Entry[] = [];
     if ((p || !q.project) && (!q.source || q.source === "dream")) {
+      const ids = await access.projectIds(db);
       const rows = await db.execute<{
         id: string;
         at: string;
@@ -385,6 +386,7 @@ export function activityRoutes(db: Db, providers: Providers) {
           concepts, error, trigger
         FROM dream_runs
         WHERE owner = ${principal} ${p ? sql`AND project_id = ${p.id}` : sql``} AND finished_at IS NOT NULL
+          ${ids ? sql`AND project_id = ANY(${`{${ids.join()}}`}::uuid[])` : sql``}
           ${cursor ? sql`AND (finished_at, id::text) < (${cursor.at}::timestamptz, ${cursor.id})` : sql``}
         ORDER BY finished_at DESC, id DESC
         LIMIT ${PAGE + 1}`);

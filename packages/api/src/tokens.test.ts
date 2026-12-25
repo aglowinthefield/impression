@@ -17,7 +17,7 @@ let admin: string;
 beforeAll(async () => {
   t = await createTestDb();
   const repoAccess = {
-    reposFor: async () => new Set<string>(),
+    reposFor: async () => new Map(),
   } as unknown as RepoAccess;
   app = createApp(t.db, fakeProviders(), { repoAccess });
   const [s, k] = await t.db

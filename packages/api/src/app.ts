@@ -157,7 +157,8 @@ export function createApp(
       "/settings/webhooks",
       webhookRoutes(
         db,
-        opts.webhooks ?? new Webhooks(db, opts.github.clientSecret),
+        opts.webhooks ??
+          new Webhooks(db, opts.github.clientSecret, { repoAccess }),
       ),
     );
   api.route("/settings", settingsRoutes(db));

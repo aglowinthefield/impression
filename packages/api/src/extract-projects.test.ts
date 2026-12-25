@@ -215,6 +215,10 @@ describe("project attribution", () => {
         { content: "Home repo fact", confidence: 0.9, project: home.key },
       ],
     });
+    await t.db
+      .update(projects)
+      .set({ repoId: 1 })
+      .where(eq(projects.key, home.key));
     const summary = await extractProposals(t.db, providers, {
       sessionId: id,
       projectId:
@@ -224,7 +228,14 @@ describe("project attribution", () => {
       commitSha: "abc1234",
       transcript: "t",
       candidates: [silk, docs],
-      access: new Access(false, "u1", new Set([home.key, silk.key])),
+      access: new Access(
+        false,
+        "u1",
+        new Map([
+          [home.key, 1],
+          [silk.key, 2],
+        ]),
+      ),
     });
     expect(summary).toMatchObject({ accepted: 1, skippedNoAccess: 1 });
     expect(Object.keys(await filed(id))).toEqual(["Home repo fact"]);
@@ -297,7 +308,7 @@ describe("project attribution", () => {
         commitSha: "abc1234",
         transcript: "t",
         candidates: [silk],
-        access: new Access(false, "u1", new Set([home.key])),
+        access: new Access(false, "u1", new Map([[home.key, 1]])),
       });
       expect(summary).toMatchObject({ accepted: 1, skippedNoAccess: 1 });
       expect(await memory(p.content)).toMatchObject({ scope: "user" });

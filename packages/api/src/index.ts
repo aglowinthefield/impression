@@ -5,6 +5,8 @@ import { createApp } from "./app.js";
 import { loadConfig } from "./config.js";
 import { createDb } from "./db/client.js";
 import { DREAM_EVERY, startDreamSchedule } from "./dream-schedule.js";
+import { createGithubClient } from "./github.js";
+import { RepoAccess } from "./repo-access.js";
 import { createProviders } from "./providers/index.js";
 import { UsageRecorder } from "./usage.js";
 import { Webhooks } from "./webhook-sender.js";
@@ -17,10 +19,20 @@ const webDir =
 const { db } = createDb(config.databaseUrl);
 const usage = new UsageRecorder(db);
 const providers = createProviders(process.env, undefined, usage.record);
+const githubClient = config.github
+  ? createGithubClient(config.github)
+  : undefined;
+const repoAccess =
+  config.github && githubClient
+    ? new RepoAccess(db, githubClient, config.github)
+    : undefined;
 // Webhook URLs and secrets are sealed with a key from the GitHub client secret,
 // so without GitHub sign-in there are no webhooks.
 const webhooks = config.github
-  ? new Webhooks(db, config.github.clientSecret, { metrics: usage.metrics })
+  ? new Webhooks(db, config.github.clientSecret, {
+      metrics: usage.metrics,
+      repoAccess,
+    })
   : undefined;
 const sweeps = [
   webhooks?.start(),
@@ -35,6 +47,8 @@ const sweeps = [
 serve({
   fetch: createApp(db, providers, {
     github: config.github,
+    githubClient,
+    repoAccess,
     webhooks,
     onRequest: () => {
       for (const s of sweeps) s?.wake();

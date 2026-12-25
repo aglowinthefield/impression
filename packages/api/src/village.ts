@@ -162,6 +162,7 @@ export function villageRoutes(
       SELECT count(*) FILTER (WHERE status <> 'superseded')::int AS total,
         concat_ws('/', count(*),
           sum(hashtextextended(concat_ws(' ', id, updated_at, status, objection IS NULL), 0)),
+          (SELECT sum(hashtextextended(concat_ws(' ', id, key, name), 0)) FROM my_projects),
           (SELECT concat(count(*), '-', max(created_at)) FROM my_serves),
           (SELECT concat(count(*), '-', sum(hashtextextended(concat_ws(' ', id, updated_at), 0))) FROM my_concepts)) AS state
       FROM my_memories`);

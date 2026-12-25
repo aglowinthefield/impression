@@ -122,10 +122,10 @@ async function person(db = s.db) {
 
 /** A GitHub-signed-in person whose reachable repos the test controls. */
 async function gatedPerson(db = s.db) {
-  const repos = new Set<string>();
+  const repos = new Map<string, number>();
   const app = createApp(db, fakeProviders(), {
     repoAccess: {
-      reposFor: async () => new Set(repos),
+      reposFor: async () => new Map(repos),
     } as unknown as RepoAccess,
   });
   const name = `g${++n}-${randomUUID().slice(0, 6)}`;
@@ -295,8 +295,12 @@ describe("export", () => {
     const g = await gatedPerson();
     const other = await person();
     const key = repo();
-    g.repos.add(key);
+    g.repos.set(key, 101);
     const pid = await projectId(key);
+    await s.db
+      .update(projects)
+      .set({ repoId: 101 })
+      .where(eq(projects.id, pid));
     const own = await seed(g.name, {
       scope: "project",
       projectId: pid,
@@ -453,7 +457,7 @@ describe("import", () => {
     const g = await gatedPerson();
     const reach = repo();
     const far = repo();
-    g.repos.add(reach);
+    g.repos.set(reach, 102);
     const pathKey = `path:/home/${g.name}/notes`;
     const other = await gatedPerson();
     const taken = `path:/home/${other.name}/x`;

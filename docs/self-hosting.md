@@ -188,6 +188,39 @@ Tokens from `token:create` can reach every project but can't read other people's
 ### Existing servers
 
 <details>
+<summary>Check GitHub projects after updating</summary>
+
+Run the migrations, then replace every old process promptly. The previous version still works on this schema, but does not check repository ids. Rolling back does not undo renames or remove data.
+
+GitHub projects follow the repository id through renames and transfers. Update your clone's remote too. Transferring a repo shares its team memories with the new team. Personal memories still belong to their authors. If a login changed too, see the ownership procedure below.
+
+A project created before the update, by an old process, or with an admin token may have no id. A current member who saved a memory or uploaded a session while the project existed under that name can usually link it by using Impression while signed in. Other members may see “not found” until then. Earlier sign-in names count unless shared with a manual token. Sessions from before the project existed and agent session ids do not count. Check immediately after updating and again after a week.
+
+**List unlinked GitHub projects** and how many memories each holds:
+
+```sql
+SELECT p.id, p.key, count(m.id) AS memories
+FROM projects p LEFT JOIN memories m ON m.project_id = p.id
+WHERE lower(p.key) LIKE 'github.com/%' AND p.repo_id IS NULL
+GROUP BY p.id ORDER BY p.key;
+```
+
+If nobody qualifies, only admin tokens wrote there, or the repo moved before linking, verify the original repo independently with a trusted contributor or historical records. Do not rely on the current name alone. Check the numeric `id` of that verified repository with `gh api repos/OWNER/REPO --jq .id`.
+
+**Link one verified project** using the project UUID from the list and the positive GitHub repo id:
+
+```sql
+UPDATE projects SET repo_id = <repo-id>
+WHERE id = '<project-uuid>' AND lower(key) LIKE 'github.com/%'
+  AND repo_id IS NULL AND <repo-id> BETWEEN 1 AND 9007199254740991
+RETURNING key, repo_id;
+```
+
+Expect one row. At the next successful GitHub check (normally within ten minutes of use), the project follows the verified repo if its name is free. If another project or a duplicate backfill piece blocks it, stop and review both histories with their owners. Never merge, delete or overwrite a binding just to clear a conflict. A deleted and recreated repo has a different id. It must not inherit the old team's data. Keep the original binding; use a distinct name for the replacement. If you cannot verify an original repo, leave the project unlinked.
+
+</details>
+
+<details>
 <summary>Transfer ownership or process an old review queue</summary>
 
 To move memories from a token name to a GitHub login or handle a rename, run `pnpm --filter @impression/api owner:rename <old-name> <new-login>`.

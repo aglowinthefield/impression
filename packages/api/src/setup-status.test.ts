@@ -15,7 +15,11 @@ let admin: string;
 beforeAll(async () => {
   t = await createTestDb();
   const repoAccess = {
-    reposFor: async () => new Set(["github.com/sam/app", "github.com/sam/lib"]),
+    reposFor: async () =>
+      new Map([
+        ["github.com/sam/app", 1],
+        ["github.com/sam/lib", 2],
+      ]),
   } as unknown as RepoAccess;
   app = createApp(t.db, fakeProviders(), { repoAccess });
   const [s, k] = await t.db
