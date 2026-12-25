@@ -496,6 +496,8 @@ describe("the other repos a session works in", () => {
       });
     await put(home, "narwhal tusks spiral at home");
     await put(moved, "narwhal tusks spiral elsewhere");
+    // Weaker, and past the one memory other repos may add.
+    await put(moved, "narwhal tusks are long teeth");
     await put(moved, "narwhal tusks spiral in a package", "packages/a");
     await put("github.com/acme/third", "narwhal tusks spiral unasked");
 

@@ -118,6 +118,14 @@ const CHUNK_CHARS = 3000;
 /** Prompts shorter than this ("yes", "continue") carry nothing to search on. */
 const MIN_PROMPT_CHARS = 15;
 
+/** How long a prompt waits for its memories. */
+const PROMPT_LIMIT_MS = 2_000;
+
+const FOUND_HEADER = "Memories from Impression that match this prompt:";
+/** The agent may be done by then, so the text says which prompt it is about. */
+const LATE_HEADER =
+  "Memories from Impression that match the prompt before this, found after it started:";
+
 const MCP_SCRIPT = local("../dist/impression-mcp.js", "../mcp/dist/bin.js");
 
 /** Replaced in tests, which hand in the CLI library from source. */
@@ -139,6 +147,18 @@ export default function (pi: ExtensionAPI, deps: Deps = { loadCli }) {
       args: [MCP_SCRIPT],
     });
 
+  /** The memories among `text`'s lines, as they were given. */
+  const memoryLines = (text: string) =>
+    text.split("\n").filter((l) => l.startsWith("- "));
+  /** The memories these session entries already hold. */
+  const givenIn = (entries: unknown[]) =>
+    entries.flatMap((e) => {
+      const m = e as { customType?: string; content?: unknown };
+      return m.customType === "impression" && typeof m.content === "string"
+        ? memoryLines(m.content)
+        : [];
+    });
+
   // /impression lists what the footer counts. It reads the memories from the session's
   // own entries, so a resumed session shows what it was given before. Session-start
   // memories go in with the first prompt, so until then it lists those as waiting.
@@ -147,16 +167,8 @@ export default function (pi: ExtensionAPI, deps: Deps = { loadCli }) {
       description: "Show the memories Impression gave this session",
       handler: async (_args, ctx) => {
         try {
-          const lines = ctx.sessionManager.getEntries().flatMap((e) => {
-            const m = e as { customType?: string; content?: unknown };
-            return m.customType === "impression" &&
-              typeof m.content === "string"
-              ? m.content.split("\n").filter((l) => l.startsWith("- "))
-              : [];
-          });
-          const waiting = injected
-            ? []
-            : context.split("\n").filter((l) => l.startsWith("- "));
+          const lines = givenIn(ctx.sessionManager.getEntries());
+          const waiting = injected ? [] : memoryLines(context);
           const count = (n: number) =>
             `${n} ${n === 1 ? "memory" : "memories"}`;
           ctx.ui.notify(
@@ -186,8 +198,14 @@ export default function (pi: ExtensionAPI, deps: Deps = { loadCli }) {
   };
   let injected = false;
   const seen = new Set<string>();
-  /** Goes up when a session starts or ends, so a late answer never lands in another one. */
-  let current = 0;
+  /**
+   * Goes up with every prompt and every change of session or branch. A search that
+   * answers late is used only while this still has the value it started with.
+   */
+  let moment = 0;
+  const moveOn = () => {
+    moment++;
+  };
   let lib: ReturnType<typeof connect> = null;
   // biome-ignore lint/suspicious/noExplicitAny: the library is loaded at runtime
   let loaded: any = null;
@@ -310,37 +328,37 @@ export default function (pi: ExtensionAPI, deps: Deps = { loadCli }) {
     });
   };
 
-  /** The memories in a search's answer not shown this session yet, as text for the agent. */
-  const unseen = (
-    ctx: Parameters<typeof showGiven>[0],
-    context: string | null | undefined,
-  ): string | null => {
-    const found = (context ?? "")
-      .split("\n")
-      .filter((l) => l.startsWith("- ") && !seen.has(l));
-    if (!found.length) return null;
-    for (const l of found) seen.add(l);
-    given += found.length;
-    showGiven(ctx);
-    return `Memories from Impression that match this prompt:\n${found.join("\n")}`;
+  /** Who asks which server: a late answer is dropped once the person signs out or changes. */
+  const account = (): string | null => {
+    const c = lib?.cli.loadConfig();
+    return c?.token ? `${c.url} ${c.token}` : null;
   };
 
-  /**
-   * Hands over what a prompt's search found after the prompt went on without it. pi
-   * adds it once the running tools are done, so the agent reads it with its next step,
-   * and it never makes the agent take one more. omp would, so there it waits for the
-   * next prompt.
-   */
-  const deliverLate = (content: string) =>
-    pi.sendMessage(
-      { customType: "impression", content, display: false },
-      process.versions.bun ? { deliverAs: "nextTurn" } : { triggerTurn: false },
-    );
+  /** What a search found that this session wasn't given yet, as text for the agent. */
+  const unseen = (
+    ctx: Parameters<typeof showGiven>[0],
+    header: string,
+    found: string | null | undefined,
+  ): string | null => {
+    const lines = memoryLines(found ?? "").filter((l) => !seen.has(l));
+    if (!lines.length) return null;
+    for (const l of lines) seen.add(l);
+    given += lines.length;
+    showGiven(ctx);
+    return `${header}\n${lines.join("\n")}`;
+  };
+
+  // A message typed while the agent works is a new prompt too, and only `input` sees it.
+  pi.on("input", moveOn);
+  pi.on("session_tree", moveOn);
 
   pi.on("session_start", async (_event, ctx) => {
-    current++;
+    moveOn();
     injected = false;
     seen.clear();
+    // A resumed or forked session brings the memories its branch was given along.
+    const { sessionManager: sm } = ctx;
+    for (const l of givenIn(sm.getBranch?.() ?? sm.getEntries())) seen.add(l);
     given = 0;
     if (ctx.hasUI) ctx.ui.setStatus?.("impression", undefined);
     sent = ctx.sessionManager.getEntries().length;
@@ -379,11 +397,13 @@ export default function (pi: ExtensionAPI, deps: Deps = { loadCli }) {
     if (!lib.cli.sessionStart) {
       context =
         (await lib.cli.sessionStartContext(lib.client, ctx.cwd, opts)) ?? "";
+      for (const l of memoryLines(context)) seen.add(l);
       notifyAll(ctx, notices);
       return;
     }
     const start = await lib.cli.sessionStart(lib.client, ctx.cwd, opts);
     context = start?.context ?? "";
+    for (const l of memoryLines(context)) seen.add(l);
     given = start?.count ?? 0;
     if (given > 0) {
       // Memories went in: a footer count, updated as prompts find more.
@@ -407,6 +427,9 @@ export default function (pi: ExtensionAPI, deps: Deps = { loadCli }) {
     const e = event as { messageType?: string; reason?: string };
     if (e.messageType !== undefined && e.messageType !== "user") return;
     if (e.reason === "revive") return;
+    // Everything from here to the search's answer shares this limit (agents/I2).
+    const deadline = Date.now() + PROMPT_LIMIT_MS;
+    moveOn();
     clearIfOff(ctx);
     const parts: string[] = [];
     if (!injected && context) {
@@ -421,7 +444,9 @@ export default function (pi: ExtensionAPI, deps: Deps = { loadCli }) {
       session: sessionId(ctx),
       agent: "pi",
       showChanges: showChanges(ctx),
-      entries: ctx.sessionManager.getEntries(),
+      deadline,
+      // omp may not have it; then only the session's own repo is searched.
+      branch: ctx.sessionManager.getBranch?.(),
     };
     // Older bundles have only promptContext.
     const search = (l: NonNullable<typeof lib>) =>
@@ -433,24 +458,28 @@ export default function (pi: ExtensionAPI, deps: Deps = { loadCli }) {
     type Found = { context?: string | null; changes?: unknown } | null;
     let result: Found = null;
     if (lib && prompt.length >= MIN_PROMPT_CHARS) {
-      let late = false;
-      const session = current;
+      const asked = { moment, account: account() };
       const answer: Promise<Found> = search(lib);
-      result = await Promise.race([
+      const late = Symbol();
+      const first = await Promise.race([
         answer,
-        new Promise<null>((r) =>
-          setTimeout(() => {
-            late = true;
-            r(null);
-          }, 2_000).unref(),
+        new Promise<typeof late>((r) =>
+          setTimeout(r, Math.max(0, deadline - Date.now()), late).unref(),
         ),
       ]);
-      // The server or its database was asleep. The prompt goes on, and the answer follows.
-      if (late)
-        answer
+      if (first !== late) result = first;
+      // The server was asleep. The prompt goes on, and pi adds the answer once the running
+      // tools are done, without making the agent take another step. omp would, so not there.
+      else if (!process.versions.bun)
+        void answer
           .then((r) => {
-            const text = session === current && unseen(ctx, r?.context);
-            if (text) deliverLate(text);
+            if (asked.moment !== moment || asked.account !== account()) return;
+            const content = unseen(ctx, LATE_HEADER, r?.context);
+            if (content)
+              pi.sendMessage(
+                { customType: "impression", content, display: false },
+                { triggerTurn: false },
+              );
           })
           .catch(() => {});
     }
@@ -459,7 +488,7 @@ export default function (pi: ExtensionAPI, deps: Deps = { loadCli }) {
       ctx,
       changeLines(ctx, result?.changes).map((text) => ({ text })),
     );
-    const found = unseen(ctx, result?.context);
+    const found = unseen(ctx, FOUND_HEADER, result?.context);
     if (found) parts.push(found);
     if (!parts.length) return;
     return {
@@ -504,7 +533,7 @@ export default function (pi: ExtensionAPI, deps: Deps = { loadCli }) {
   pi.on("agent_end", async (_event, ctx) => flush(ctx, CHUNK_CHARS));
 
   pi.on("session_shutdown", async (event, ctx) => {
-    current++;
+    moveOn();
     if ((event as { reason?: string }).reason === "reload") return;
     flush(ctx, 1, true);
   });

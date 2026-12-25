@@ -1,6 +1,6 @@
 import { realpathSync } from "node:fs";
 import { dirname, relative, resolve } from "node:path";
-import { gitLine } from "./git-path.js";
+import { gitLine, gitLineBy } from "./git-path.js";
 
 export interface ProjectIdentity {
   /** Stable key: `host/owner/repo` from the git remote, or `path:/abs/root` without one. */
@@ -78,11 +78,19 @@ export function normalizeRemoteUrl(remote: string): string | null {
  * Resolves the project a directory belongs to. Clones and worktrees of one
  * repository share a key when the repo has a remote (`origin` first, then the
  * first remote listed). Without a remote, the key falls back to the main
- * checkout's path, which every worktree of that repo shares.
+ * checkout's path, which every worktree of that repo shares. Throws when git isn't
+ * done by `deadline`, in epoch ms.
  */
-export function resolveProject(cwd: string): ProjectIdentity {
+export function resolveProject(
+  cwd: string,
+  deadline?: number,
+): ProjectIdentity {
   const start = realpath(resolve(cwd));
-  const toplevel = gitLine(start, "rev-parse", "--show-toplevel");
+  const git = (...args: string[]) =>
+    deadline === undefined
+      ? gitLine(start, ...args)
+      : gitLineBy(deadline, start, ...args);
+  const toplevel = git("rev-parse", "--show-toplevel");
   if (!toplevel) {
     const key = `path:${forwardSlashes(start)}`;
     return { key, name: projectNameFromKey(key), pathPrefix: null };
@@ -91,11 +99,9 @@ export function resolveProject(cwd: string): ProjectIdentity {
   const rel = relative(toplevel, start);
   const pathPrefix = rel === "" ? null : rel.split("\\").join("/");
 
-  const remotes = (gitLine(start, "remote") ?? "").split("\n").filter(Boolean);
+  const remotes = (git("remote") ?? "").split("\n").filter(Boolean);
   const remoteName = remotes.includes("origin") ? "origin" : remotes[0];
-  const url = remoteName
-    ? gitLine(start, "remote", "get-url", remoteName)
-    : null;
+  const url = remoteName ? git("remote", "get-url", remoteName) : null;
   const normalized = url ? normalizeRemoteUrl(url) : null;
   if (normalized) {
     return {
@@ -106,12 +112,7 @@ export function resolveProject(cwd: string): ProjectIdentity {
   }
 
   // The common git dir is shared by all worktrees. Its parent is the main checkout.
-  const common = gitLine(
-    start,
-    "rev-parse",
-    "--path-format=absolute",
-    "--git-common-dir",
-  );
+  const common = git("rev-parse", "--path-format=absolute", "--git-common-dir");
   const key = `path:${forwardSlashes(common ? dirname(common) : toplevel)}`;
   return { key, name: projectNameFromKey(key), pathPrefix };
 }

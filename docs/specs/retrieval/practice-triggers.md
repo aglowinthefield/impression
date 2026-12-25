@@ -14,7 +14,7 @@ A practice learned in one project reaches a session in another when the prompt i
 ## What we know
 
 - Searching whole practices was tried and failed: off-topic hits per prompt rose from 0.33 to 0.83 (#134). Most came from full-text matches on common words.
-- On the invented prompts in `first-prompt-fixture.ts`, 1 of the 8 memories the practice prompts want arrives today, and that one is a project fact.
+- On the invented prompts in `packages/api/src/eval/first-prompt.txt`, 1 of the 8 memories the practice prompts want arrives today, and that one is a project fact.
 - The same prompts, compared by embedding only, with a local model (`nomic-embed-text-v1.5`) and the trigger cut out by a regular expression:
 
 | Compared with | Right practice, similarity | Highest wrong ones |

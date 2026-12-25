@@ -1,10 +1,6 @@
-import {
-  type ApiClient,
-  projectNameFromKey,
-  resolveProject,
-} from "@impression/shared";
-import { recentRepos } from "./candidates.js";
+import { type ApiClient, resolveProject } from "@impression/shared";
 import { openChanges, type PendingChanges } from "./changes.js";
+import { workedRepos } from "./worked-repos.js";
 
 /** Who is being served, so the server can log which memories reached which session. */
 export interface ServeOptions {
@@ -155,16 +151,20 @@ export async function promptSearch(
   prompt: string,
   opts: ServeOptions & {
     limit?: number;
-    /** The session's transcript so far, to also search the repos it last worked in. */
-    entries?: unknown[];
+    /** When the prompt goes on, in epoch ms. Git work before the search stops there too. */
+    deadline?: number;
+    /** A pi session's active branch, to also search the repos it last worked in. */
+    branch?: unknown[];
   } = {},
 ): Promise<PromptSearch | null> {
   try {
     const query = prompt.trim().slice(0, 2000);
     if (!query) return null;
-    const p = resolveProject(cwd);
+    const p = resolveProject(cwd, opts.deadline);
     const changes = openChanges(p.key, opts.showChanges);
-    const others = opts.entries ? recentRepos(opts.entries, cwd, p.key) : [];
+    const others = opts.branch
+      ? workedRepos(opts.branch, cwd, p.key, opts.deadline)
+      : [];
     const r = (await client.post("/search", {
       query,
       project: p.key,
@@ -180,9 +180,11 @@ export async function promptSearch(
       results?: { content: string; project?: string | null }[];
       changes?: unknown;
     };
-    // The agent would take an unnamed memory to be about the repo it started in.
+    // Unnamed, the agent would take it to be about the repo the session is in.
     const from = (key?: string | null) =>
-      key && others.includes(key) ? `In ${projectNameFromKey(key)}: ` : "";
+      key && others.includes(key)
+        ? `In ${key.slice(key.indexOf("/") + 1)}: `
+        : "";
     const context = r.results?.length
       ? [
           "Memories from Impression that match this prompt:",

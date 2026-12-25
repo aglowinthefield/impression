@@ -283,53 +283,6 @@ export function commitBefore(checkout: string, ms: number): string | undefined {
   return sha && /^[0-9a-f]{7,40}$/i.test(sha) ? sha : undefined;
 }
 
-/** How far back in the transcript `recentRepos` looks, in entries: about the last few turns. */
-const RECENT_ENTRIES = 60;
-/** Every prompt waits for the git calls, so it looks at few folders and stops at two repos. */
-const RECENT_DIRS = 10;
-const RECENT_REPOS = 2;
-/** The pi extension asks before every prompt; a folder's repo is looked up once per process. */
-const repoOf = new Map<string, string | null>();
-
-/**
- * Keys of the other repos the session's last tool calls were in, latest first, so a
- * prompt about the repo the work moved to can find its memories. As in
- * `projectCandidates`, only repos with a remote count.
- */
-export function recentRepos(
-  entries: unknown[],
-  cwd: string,
-  sessionKey: string,
-  home: string = homedir(),
-): string[] {
-  const dirs = new Set<string>();
-  const repos = new Set<string>();
-  try {
-    const recent = entries.slice(-RECENT_ENTRIES);
-    for (const t of toolTouches(recent).reverse()) {
-      const raw = t.path.startsWith("~/")
-        ? join(home, t.path.slice(2))
-        : t.path;
-      const dir = existingDir(
-        isAbsolute(raw) ? raw : resolve(t.base ?? cwd, raw),
-      )?.dir;
-      if (!dir || dirs.has(dir)) continue;
-      dirs.add(dir);
-      let key = repoOf.get(dir);
-      if (key === undefined) {
-        key = resolveProject(dir).key;
-        if (key.startsWith("path:")) key = null;
-        repoOf.set(dir, key);
-      }
-      if (key && key !== sessionKey) repos.add(key);
-      if (repos.size >= RECENT_REPOS || dirs.size >= RECENT_DIRS) break;
-    }
-  } catch {
-    // The other repos are a bonus: the session's own is searched without them.
-  }
-  return [...repos];
-}
-
 /** The nearest existing directory at or above `p`, real path, plus the rest of `p` below it. */
 function existingDir(p: string): { dir: string; rest: string } | null {
   let cur = p;
