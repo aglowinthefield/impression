@@ -469,7 +469,11 @@ export function MapView({
           flying || at.x < 10 || at.x > w - 10 || at.y < 90 || at.y > h - 10;
         // Near the right edge it slides back over the map.
         const x = Math.min(at.x, w - bubble.offsetWidth - 20);
-        bubble.style.transform = `translate(${Math.round(Math.max(0, x))}px, ${Math.round(at.y - 34)}px)`;
+        // With the slider in the way below, it goes above her.
+        const { offsetTop: top, offsetHeight: tall } = bubble;
+        const y =
+          at.y - 34 + top + tall > h - 60 ? at.y - 48 - top - tall : at.y - 34;
+        bubble.style.transform = `translate(${Math.round(Math.max(0, x))}px, ${Math.round(y)}px)`;
       }
     };
     frame = requestAnimationFrame(tick);
