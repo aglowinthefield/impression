@@ -14,6 +14,7 @@ import {
   conceptMemories,
   concepts,
   memories,
+  memoryColumns,
   projects,
 } from "./db/schema.js";
 import { anchorInput, tagSchema, withAnchors } from "./memories.js";
@@ -107,7 +108,7 @@ export function transferRoutes(db: Db, providers: Providers) {
     }
     if (q.after) where.push(gt(memories.id, q.after));
     const rows = await db
-      .select({ m: memories, projectKey: projects.key })
+      .select({ m: memoryColumns, projectKey: projects.key })
       .from(memories)
       .leftJoin(projects, eq(memories.projectId, projects.id))
       .where(and(...where))

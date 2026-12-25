@@ -1,8 +1,11 @@
 import { eq, sql } from "drizzle-orm";
+import { drizzle } from "drizzle-orm/postgres-js";
 import { afterAll, beforeAll, expect, test, vi } from "vitest";
 import { createApp } from "./app.js";
 import { createToken } from "./auth.js";
+import * as schema from "./db/schema.js";
 import { sessions } from "./db/schema.js";
+import { MAX_PROMPT_CHARS } from "./extract.js";
 import { createTestDb } from "./test-db.js";
 import { fakeProviders } from "./test-providers.js";
 
@@ -53,6 +56,72 @@ test("stores a scrubbed session and returns metadata, not the transcript", async
   expect(row?.transcript).toBe(
     "we set DB_PASSWORD=[REDACTED:env-secret] then ran make db-migrate",
   );
+});
+
+test("an upload doesn't read the transcript back from the database", async () => {
+  const readBack: string[] = [];
+  const db = drizzle(t.sql, {
+    schema,
+    casing: "snake_case",
+    logger: {
+      logQuery: (q) => {
+        if (
+          /(^select|\breturning)\b.*"transcript"/i.test(
+            q.replace(/ from .*/i, ""),
+          )
+        )
+          readBack.push(q);
+      },
+    },
+  });
+  const logged = createApp(db, fakeProviders());
+  // Sent twice: the second is answered from the stored copy.
+  for (const status of [201, 200]) {
+    const transcript = "the transcript is only written 🚀";
+    const res = await logged.request("/api/sessions", {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${alice}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ project, transcript }),
+    });
+    expect(res.status).toBe(status);
+    expect(await res.json()).toMatchObject({
+      transcriptChars: transcript.length,
+    });
+  }
+  expect(readBack).toEqual([]);
+});
+
+test("extraction sends the model the same end of a long transcript", async () => {
+  const prompts: string[] = [];
+  const providers = fakeProviders();
+  providers.llm.complete = async ({ prompt }) => {
+    prompts.push(prompt);
+    return "[]";
+  };
+  const own = createApp(t.db, providers);
+  const headers = {
+    authorization: `Bearer ${alice}`,
+    "content-type": "application/json",
+  };
+  // Emoji are two characters to JavaScript and one to Postgres.
+  const transcript = `start ${"talk 🚀 ".repeat(12_000)}the end`;
+  const up = await own.request("/api/sessions", {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ project, transcript }),
+  });
+  const { id } = (await up.json()) as { id: string };
+  const res = await own.request(`/api/sessions/${id}/extract`, {
+    method: "POST",
+    headers,
+    body: "{}",
+  });
+  expect(res.status).toBe(200);
+  expect(prompts[0]).toContain(transcript.slice(-MAX_PROMPT_CHARS));
+  expect(prompts[0]).not.toContain(transcript.slice(-MAX_PROMPT_CHARS - 1));
 });
 
 test.each([

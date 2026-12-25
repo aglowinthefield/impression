@@ -86,7 +86,7 @@ Getting in, and being removed:
 Where people read about it:
 
 - AC17: The Get started page's sign-in step says that signing in while not yet allowed puts you on the waitlist, instead of telling you to ask the person who invited you. The README's GitHub sign-in section explains the waitlist and how the operator lists, approves and removes.
-- AC18 (after deploy): A sign-in to the production server with a GitHub account that isn't allowed adds a waiting entry and raises the AC11 alert at the operator's contact point within 15 minutes. Approving it lets that account sign in and finish `impression setup`.
+- AC18 (after deploy): A sign-in to the production server with a GitHub account that isn't allowed adds a waiting entry and raises the AC11 alert at the operator's contact point within about 6 hours, the alert interval that lets the database go idle. Approving it lets that account sign in and finish `impression setup`.
 
 ## Setup note
 
