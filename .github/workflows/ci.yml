@@ -2,9 +2,12 @@ name: ci
 on:
   push: { branches: [main] }
   pull_request:
+  # loop-merge.yml starts this after a merge, since a merge by a workflow's token starts no push run.
+  workflow_dispatch:
 jobs:
   check:
     runs-on: ubuntu-latest
+    permissions: { contents: read }
     services:
       postgres:
         image: pgvector/pgvector:pg17

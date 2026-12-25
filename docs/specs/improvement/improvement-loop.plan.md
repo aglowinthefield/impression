@@ -42,9 +42,16 @@ No product schema or API change.
 
 **The loop's list**, `ops/loop/may-change.txt`, in gitignore syntax and read from `main`:
 
-- allowed: `packages/*/src/**`, `docs/*.md`, `README.md`, `.changeset/*.md` when the file is new
-- in `packages/api/src/`, not `db/`, `providers/`, `eval/`, `app.ts`, `config.ts`, `access.ts`, `auth.ts`, `github-auth.ts`, `github.ts`, `repo-access.ts`, `tokens.ts`, `token-cli.ts`, `token-cipher.ts`, `end-user.ts`, `waitlist.ts`, `waitlist-cli.ts`, `scrub.ts`, `webhook-address.ts`, `memories.ts`, `sessions.ts`, `evals.ts`, `extract.ts`, `dream.ts`, `recheck.ts`, `reconcile.ts`, `search.ts`, `session-start.ts`, `core.ts`, `test-db.ts`, `test-global-setup.ts`, `test-providers.ts`, `test-receiver.ts`
-- not `packages/cli/src/login.ts`
+- allowed: `.ts`, `.tsx` and `.css` files anywhere under `packages/*/src/`, `docs/*.md`, `README.md`, `.changeset/*.md` when the file is new. Other files under `src`, such as a `.gitattributes`, an `AGENTS.md` or an `access.js` that would load instead of `access.ts`, need Tom.
+- in `packages/api/src/`, not:
+  - sign-in, access, tokens and scrubbing: `access.ts`, `auth.ts`, `end-user.ts`, `github-auth.ts`, `github.ts`, `repo-access.ts`, `scrub.ts`, `token-cipher.ts`, `token-cli.ts`, `tokens.ts`, `waitlist-cli.ts`, `waitlist.ts`, `webhook-address.ts`
+  - configuration and route setup: `app.ts`, `config.ts`, `index.ts`
+  - memory, session and eval routes: `activity.ts`, `backfill.ts`, `evals.ts`, `memories.ts`, `sessions.ts`, `transfer.ts`
+  - schema: `db/`
+  - extraction, dreaming, recheck, dedupe, search and session start: `accept-backlog-cli.ts`, `accept-backlog.ts`, `changes.ts`, `core.ts`, `dream-cli.ts`, `dream-schedule.ts`, `dream.ts`, `extract.ts`, `recheck.ts`, `reconcile.ts`, `search.ts`, `session-start.ts`, `settings.ts`
+  - model providers and evals: `eval/`, `providers/`
+  - shared test setup: `test-db.ts`, `test-global-setup.ts`, `test-providers.ts`, `test-receiver.ts`
+- sign-in and token code elsewhere, not: `bin.ts`, `config.ts`, `github-login.ts`, `login.ts` and `setup-cli.ts` in `packages/cli/src/`; `client.ts`, `config.ts` and `saved-client.ts` in `packages/shared/src/`; `App.tsx`, `Tokens.tsx` and `api.ts` in `packages/web/src/`
 
 **`.github/workflows/loop-merge.yml`** on `workflow_run` of `ci` completed. GitHub always runs `main`'s version of it. One concurrency group, `queue: max`. For a fork, the event lists no PR, so the gate finds it by head SHA and head repo, and refuses unless exactly one open PR matches.
 

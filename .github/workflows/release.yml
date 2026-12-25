@@ -2,12 +2,18 @@ name: release
 # On main: while changesets are waiting, keep a Release PR open that bumps the version and
 # writes them into packages/impression/CHANGELOG.md. Merging it lands an untagged version,
 # which the publish job sends to npm and tags v<version>.
+#
+# Tests run in a job of their own that can neither write to the repo nor publish. The jobs that
+# can don't use the pnpm cache, since a test run on main could have written to it.
 on:
   push:
     branches: [main]
+  # loop-merge.yml starts this after a merge, since a merge by a workflow's token starts no push run.
+  workflow_dispatch:
 concurrency: release
 jobs:
   version:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -19,7 +25,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
-        with: { node-version: 24, cache: pnpm }
+        with: { node-version: 24 }
       - run: pnpm install --frozen-lockfile
       - id: changesets
         uses: changesets/action@v2
@@ -33,13 +39,11 @@ jobs:
         run: |
           v=$(node -p "require('./packages/impression/package.json').version")
           git ls-remote --exit-code --tags origin "v$v" >/dev/null || echo "version=$v" >> "$GITHUB_OUTPUT"
-  publish:
+  test:
     needs: version
     if: needs.version.outputs.pending == 'false' && needs.version.outputs.version != ''
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
-      id-token: write
+    permissions: { contents: read }
     services:
       postgres:
         image: pgvector/pgvector:pg17
@@ -50,16 +54,29 @@ jobs:
         ports: ["54329:5432"]
         options: >-
           --health-cmd "pg_isready -U impression" --health-interval 2s --health-retries 30
-    env:
-      VERSION: ${{ needs.version.outputs.version }}
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with: { node-version: 24, cache: pnpm }
       - run: pnpm install --frozen-lockfile
-      - run: pnpm build
       - run: pnpm test
+  publish:
+    needs: [version, test]
+    if: needs.version.outputs.pending == 'false' && needs.version.outputs.version != ''
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24 }
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
       - name: Changelog has this version
         run: grep -q "^## \[\?$VERSION\b" packages/impression/CHANGELOG.md
       # Trusted publishing (OIDC) needs npm 11.5.1 or later. No token: npm
