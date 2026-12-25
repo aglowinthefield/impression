@@ -89,7 +89,7 @@ The CLI also sends the messages (up to 10,000 characters) and diff (up to 20,000
 
 The model sees at most 40,000 characters of file text per memory. It keeps, rewrites, or retires the memory without a review step. It only rewrites or retires a memory when the code contradicts it.
 
-If the code breaks a memory that gives a reason and no commit message answers it, the memory [objects](specs/memories/objections.md) instead: its text stays, and agents get the objection with it until it is settled. A check without the commits can't start an objection.
+If the code breaks a memory that gives a reason and no commit message answers it, the memory [objects](specs/memories/objections.md) instead: its text stays, and agents are told the code no longer follows it until that is settled. From then on a check only asks whether the code follows the memory again. A check without the commits can't start an objection.
 
 A rewrite preserves the previous version as history.
 

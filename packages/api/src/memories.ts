@@ -808,7 +808,10 @@ export function memoryRoutes(db: Db, providers: Providers) {
         db,
         await withAnchors(
           db,
-          rows.map((r) => toDto(r.m, r.projectKey)),
+          rows.map((r) => ({
+            ...toDto(r.m, r.projectKey),
+            mine: r.m.owner === principal,
+          })),
         ),
         principal,
       ),
@@ -976,7 +979,7 @@ export function memoryRoutes(db: Db, providers: Providers) {
    * Records the result of an anchor check done against a checkout. The server
    * has no repo, so the client verifies (see `verifyAnchors` in shared) and
    * reports here. `stale: false` says the memory is right: it clears a
-   * possibly_stale flag and an objection to the code.
+   * possibly_stale flag and an objection to the code, which only the author can.
    */
   app.put("/:id/staleness", async (c) => {
     const id = c.req.param("id");
@@ -1004,6 +1007,12 @@ export function memoryRoutes(db: Db, providers: Providers) {
         .where(eq(memories.id, id))
         .for("update");
       if (!existing || !LIVE.includes(existing.status)) return existing ?? null;
+      if (
+        reason === null &&
+        existing.objection !== null &&
+        existing.owner !== c.get("principal")
+      )
+        return "not the author";
       const [m] = await tx
         .update(memories)
         .set({
@@ -1036,6 +1045,8 @@ export function memoryRoutes(db: Db, providers: Providers) {
         );
       return m ?? null;
     });
+    if (m === "not the author")
+      return c.json(bad("only the author can settle an objection"), 403);
     if (!m) return c.json(bad("not found"), 404);
     if (!LIVE.includes(m.status))
       return c.json(bad(`a ${m.status} memory can't change staleness`), 409);

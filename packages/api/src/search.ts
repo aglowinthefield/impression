@@ -187,8 +187,10 @@ export function searchRoutes(db: Db, providers: Providers) {
       return [
         {
           ...toDto(r.m, r.projectKey),
-          // The dashboard shows the objection beside the text.
-          content: q.source === "web" ? r.m.content : spoken(r.m),
+          // The dashboard shows the objection beside the text, to people only.
+          ...(q.source === "web"
+            ? { mine: r.m.owner === principal }
+            : { content: spoken(r.m), objection: undefined }),
           score,
           stale: r.m.status === "possibly_stale",
           warning:

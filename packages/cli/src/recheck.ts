@@ -138,7 +138,7 @@ function sameFilesInHistory(
     return sha;
   const fork = git(root, "merge-base", sha, "HEAD")?.trim();
   if (!fork) return undefined;
-  return git(
+  const since = git(
     root,
     "log",
     "--no-show-signature",
@@ -147,8 +147,8 @@ function sameFilesInHistory(
     `${fork}..HEAD`,
     "--",
     ...paths,
-  )
-    ?.split("\n")
+  );
+  return [...(since ?? "").split("\n"), fork]
     .filter(Boolean)
     .find(
       (c) =>
@@ -207,6 +207,24 @@ function changeSince(
   return diff ? { message, diff: clip(diff, MAX_DIFF) } : undefined;
 }
 
+/**
+ * Whether a file `HEAD` doesn't have was already gone at the anchor's commit, with
+ * no commit touching it since. A memory that objects keeps such an anchor, so that
+ * restoring the file is noticed; until then there is nothing new to check.
+ */
+const stillGone = (root: string, a: AnchorRef) =>
+  git(root, "cat-file", "-e", `HEAD:${a.path}`) === null &&
+  git(root, "cat-file", "-e", `${a.commitSha}:${a.path}`) === null &&
+  git(
+    root,
+    "log",
+    "-1",
+    "--format=%H",
+    `${a.commitSha}..HEAD`,
+    "--",
+    a.path,
+  ) === "";
+
 /** Paths with uncommitted changes, untracked files included. Null if git can't tell. */
 function dirtyPaths(root: string): Set<string> | null {
   const out = git(
@@ -253,9 +271,9 @@ const clip = (s: string, n: number) =>
  * Checks the project's anchored memories against HEAD of this checkout and sends
  * each stale one, with its changed files as committed and the commits that
  * changed them, to the server to keep, rewrite, retire or object. Memories with an
- * anchored path that has uncommitted changes wait until it is committed. Only the anchors checked here are reported as
- * checked, so the server leaves the rest alone. Returns how many were sent.
- * Never throws.
+ * anchored path that has uncommitted changes wait until it is committed. Only the
+ * anchors checked here are reported as checked, so the server leaves the rest
+ * alone. Returns how many were sent. Never throws.
  */
 export async function recheckProject(
   client: ApiClient,
@@ -275,7 +293,12 @@ export async function recheckProject(
     for (const m of items) {
       if (sent >= limit) break;
       if (m.anchors.some((a) => dirty.has(a.path))) continue;
-      const checks = verifyAnchors(root, m.anchors, changed);
+      const checks = verifyAnchors(root, m.anchors, changed).map((check, i) => {
+        const a = m.anchors[i];
+        return check.state === "stale" && a && stillGone(root, a)
+          ? { state: "ok" as const }
+          : check;
+      });
       const summary = summarizeChecks(checks);
       if (summary.state !== "stale") continue;
       const paths = [

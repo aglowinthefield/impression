@@ -12,6 +12,8 @@ export interface Memory {
   staleReason: string | null;
   /** Why the memory says the code is wrong, until someone settles it. */
   objection?: string | null;
+  /** Whether the reader wrote it: only the author can settle an objection. */
+  mine?: boolean;
   pathPrefix: string | null;
   supersededBy: string | null;
   createdAt: string;
@@ -170,33 +172,35 @@ function Row({
             <strong>The code no longer follows this memory.</strong>{" "}
             {m.objection}
           </p>
-          <div className="actions">
-            <button
-              className="btn btn-sm"
-              type="button"
-              title="Keeps the memory as it is"
-              onClick={() =>
-                act(() =>
-                  api(`/memories/${m.id}/staleness`, {
-                    method: "PUT",
-                    body: { stale: false },
-                  }),
-                )
-              }
-            >
-              The memory is right
-            </button>
-            <button
-              className="btn btn-sm"
-              type="button"
-              title="Retires the memory. You can undo it in Activity."
-              onClick={() =>
-                act(() => api(`/memories/${m.id}`, { method: "DELETE" }))
-              }
-            >
-              The change was meant
-            </button>
-          </div>
+          {m.mine && (
+            <div className="actions">
+              <button
+                className="btn btn-sm"
+                type="button"
+                title="Keeps the memory as it is"
+                onClick={() =>
+                  act(() =>
+                    api(`/memories/${m.id}/staleness`, {
+                      method: "PUT",
+                      body: { stale: false },
+                    }),
+                  )
+                }
+              >
+                The memory is right
+              </button>
+              <button
+                className="btn btn-sm"
+                type="button"
+                title="Retires the memory. You can undo it in Activity."
+                onClick={() =>
+                  act(() => api(`/memories/${m.id}`, { method: "DELETE" }))
+                }
+              >
+                The change was meant
+              </button>
+            </div>
+          )}
         </div>
       )}
       <small>

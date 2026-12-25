@@ -232,6 +232,42 @@ describe("recheckProject", () => {
       expect(change?.message).toContain("wip");
     });
 
+    test("AC1: a commit on another branch that left the files alone starts from the fork", async () => {
+      const { dir } = repo();
+      const main = git(dir, "branch", "--show-current");
+      git(dir, "checkout", "-qb", "unmerged");
+      writeFileSync(join(dir, "src/b.ts"), "b\n");
+      git(dir, "commit", "-qam", "Only b");
+      const elsewhere = git(dir, "rev-parse", "HEAD");
+      git(dir, "checkout", "-q", main);
+      write(dir, "export const foo = 5\n", "On main");
+      const change = await sent(dir, ["src/a.ts", elsewhere]);
+      expect(change?.message).toBe("On main");
+    });
+
+    test("AC3: a file already gone at the last check waits until it is back", async () => {
+      const { dir, sha } = repo();
+      rmSync(join(dir, "src/a.ts"));
+      git(dir, "commit", "-qam", "Drop a");
+      const gone = git(dir, "rev-parse", "HEAD");
+      const at = (commitSha: string) =>
+        fakeClient([
+          { id: "m1", anchors: [{ id: A1, path: "src/a.ts", commitSha }] },
+        ]);
+      expect(await recheckProject(at(sha), dir)).toBe(1);
+      expect(await recheckProject(at(gone), dir)).toBe(0);
+      git(dir, "revert", "--no-edit", gone);
+      const back = at(gone);
+      expect(await recheckProject(back, dir)).toBe(1);
+      expect(back.posts[0]?.body.files).toMatchObject([
+        { path: "src/a.ts", content: "export const foo = 1\n" },
+      ]);
+      // Added and removed again since the last check is still a change.
+      rmSync(join(dir, "src/a.ts"));
+      git(dir, "commit", "-qam", "Drop it again");
+      expect(await recheckProject(at(gone), dir)).toBe(1);
+    });
+
     test("AC2: sends none when git can't say which commits they were", async () => {
       const { dir, sha } = repo();
       const main = git(dir, "branch", "--show-current");

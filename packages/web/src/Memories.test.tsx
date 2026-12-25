@@ -250,7 +250,9 @@ test.each([
     stub((_url, m) => {
       if (m !== "GET") settled = true;
       return {
-        items: [mem({ objection: settled ? null : "40 gets us banned." })],
+        items: [
+          mem({ mine: true, objection: settled ? null : "40 gets us banned." }),
+        ],
       };
     });
     render(<Memories project="a/x" />);
@@ -264,6 +266,14 @@ test.each([
     expect(call?.body && JSON.parse(call.body)).toEqual(body);
   },
 );
+
+test("AC10: a teammate reads the objection but gets no buttons", async () => {
+  stub(() => ({ items: [mem({ mine: false, objection: "Banned." })] }));
+  render(<Memories project="a/x" />);
+  expect((await screen.findByRole("note")).textContent).toContain("Banned.");
+  expect(screen.queryByText("The memory is right")).toBeNull();
+  expect(screen.queryByText("The change was meant")).toBeNull();
+});
 
 test("AC10: an objection in history is not shown", async () => {
   stub(() => ({ items: [mem({ status: "retired", objection: "Banned." })] }));
