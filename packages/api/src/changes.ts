@@ -107,9 +107,10 @@ export async function changesFor(
 ): Promise<Changes> {
   if (since === "now") {
     const [latest] = await db.execute<{ at: string; id: string }>(sql`
-      SELECT ${atText("created_at")} AS at, id FROM memory_events
-      WHERE principal = ${principal}
-      ORDER BY created_at DESC, id DESC LIMIT 1`);
+      SELECT ${atText("e.created_at")} AS at, e.id FROM memory_events e
+      JOIN memories m ON m.id = e.memory_id
+      WHERE e.principal = ${principal} AND ${await memoryVisible(db, access, principal, "m")}
+      ORDER BY e.created_at DESC, e.id DESC LIMIT 1`);
     if (latest)
       return { items: [], more: 0, cursor: `${latest.at}|${latest.id}` };
     const [clock] = await db.execute<{ at: string }>(

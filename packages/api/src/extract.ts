@@ -679,7 +679,6 @@ async function prepareItems(
         proposal.id,
         input.owner,
         {
-          projectKey: p.target.key,
           sessionId: input.sessionId,
           embedding: p.vec,
           planned:
@@ -825,8 +824,6 @@ export async function acceptProposal(
   id: string,
   principal: string,
   opts: {
-    /** Null only for a practice from a session whose project doesn't exist. */
-    projectKey: string | null;
     sessionId?: string | null;
     /** Throw rather than add when the dedup check can't run. */
     requireDedup?: boolean;
@@ -854,7 +851,8 @@ export async function acceptProposal(
           db,
           providers,
           principal,
-          proposalMemory(claimed, opts),
+          // Checking access for a backlog retry may itself have renamed the repo.
+          proposalMemory(claimed, { ...opts, projectKey: claimed.projectKey }),
           opts.access,
           { requireDedup: opts.requireDedup, embedding: opts.embedding },
         )

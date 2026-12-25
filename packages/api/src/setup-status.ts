@@ -1,6 +1,6 @@
 import { and, count, eq, isNull, ne, sql } from "drizzle-orm";
 import { Hono } from "hono";
-import { canReach } from "./access.js";
+import { canReach, memoryVisible } from "./access.js";
 import type { AuthEnv } from "./auth.js";
 import type { Db } from "./db/client.js";
 import { apiTokens, memories, sessions } from "./db/schema.js";
@@ -31,12 +31,18 @@ export function setupStatusRoutes(db: Db) {
     const [sent] = await db
       .select({ n: count() })
       .from(sessions)
-      .where(eq(sessions.owner, principal));
+      .where(
+        and(eq(sessions.owner, principal), access.keyCond(sessions.projectKey)),
+      );
     const [saved] = await db
       .select({ n: count() })
       .from(memories)
       .where(
-        and(eq(memories.owner, principal), ne(memories.status, "retired")),
+        and(
+          eq(memories.owner, principal),
+          ne(memories.status, "retired"),
+          await memoryVisible(db, access, principal),
+        ),
       );
     const project = c.req.query("project");
     return c.json({

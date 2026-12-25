@@ -153,7 +153,7 @@ export function requireAuth(db: Db, repoAccess?: RepoAccess) {
       try {
         // Without GitHub sign-in configured, a GitHub user's token reaches nothing.
         const repos = !repoAccess
-          ? new Set<string>()
+          ? new Map<string, number>()
           : fresh
             ? await repoAccess.freshReposFor(row.userId)
             : await repoAccess.reposFor(row.userId);

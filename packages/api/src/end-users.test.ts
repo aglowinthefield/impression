@@ -82,7 +82,7 @@ beforeAll(async () => {
   t = await createTestDb();
   model = new StubModel(new UsageRecorder(t.db));
   const repoAccess = {
-    reposFor: async () => new Set(["github.com/acme/app"]),
+    reposFor: async () => new Map([["github.com/acme/app", 1]]),
   } as unknown as RepoAccess;
   app = createApp(
     t.db,

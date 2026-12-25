@@ -922,7 +922,7 @@ describe("memories/I7: a stuck first-memory proposal recovers into its own repo"
   const proposal = async (id: string) =>
     (await t.db.select().from(proposals).where(eq(proposals.id, id)))[0];
   const reaching = (...keys: string[]) => ({
-    reposFor: async () => new Set(keys),
+    reposFor: async () => new Map(keys.map((key, i) => [key, i + 1])),
   });
 
   test("the backlog makes the project as its owner", async () => {

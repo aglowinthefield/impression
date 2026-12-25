@@ -1,3 +1,4 @@
+import { canonicalProjectKey } from "@impression/shared";
 import { eq, inArray, sql } from "drizzle-orm";
 import { Hono } from "hono";
 import { z } from "zod";
@@ -23,7 +24,7 @@ export const STRICT_EXTRA = 0.1;
 const body = z.object({
   query: z.string().trim().min(1).max(2000),
   scope: z.enum(["user", "project"]).optional(),
-  project: z.string().min(1).optional(),
+  project: z.string().min(1).transform(canonicalProjectKey).optional(),
   tag: z.string().min(1).optional(),
   /** Working path relative to the repo root. Memories narrowed to other paths are left out. */
   path: z.string().min(1).optional(),

@@ -131,7 +131,7 @@ export async function acceptBacklog(
       if (r.ownerUserId) {
         const needsRepos =
           r.scope !== "user" && !r.projectKey?.startsWith("path:");
-        let repos = new Set<string>();
+        let repos: ReadonlyMap<string, number> = new Map();
         if (needsRepos) {
           if (!opts.repoAccess) {
             summary.unchecked++;
@@ -148,7 +148,6 @@ export async function acceptBacklog(
         access = new Access(false, r.ownerUserId, repos);
       }
       const outcome = await acceptProposal(db, providers, r.id, r.owner, {
-        projectKey: r.projectKey,
         sessionId: r.sessionId,
         requireDedup: true,
         access,

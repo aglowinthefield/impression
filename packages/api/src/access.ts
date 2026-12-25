@@ -8,8 +8,9 @@ import {
   type SQLWrapper,
   sql,
 } from "drizzle-orm";
-import type { Db, Queryer } from "./db/client.js";
+import type { Db, Queryer, Tx } from "./db/client.js";
 import { projects } from "./db/schema.js";
+import { availableRepos, repoPairs, type Repos } from "./repo-bindings.js";
 
 /**
  * What a request may see. Tokens from `token:create` are admin: every project.
@@ -24,7 +25,7 @@ export class Access {
     readonly admin: boolean,
     readonly userId: string | null,
     /** Lowercased `github.com/owner/repo` keys. */
-    readonly repos: ReadonlySet<string>,
+    readonly repos: Repos,
   ) {}
 
   /** Ids of the projects this request may see. Null means all of them. */
@@ -48,12 +49,12 @@ export class Access {
     const others = rows
       .map((r) => r.key)
       .filter((key) => !this.repos.has(key.toLowerCase()));
-    return [...this.repos, ...others];
+    return [...this.repos.keys(), ...others];
   }
 
   /** SQL for "this projects row is visible". Only for non-admin access. */
   private projectCond(): SQL {
-    const byRepo = inArray(sql`lower(${projects.key})`, [...this.repos]);
+    const byRepo = sql`(${projects.key}, ${projects.repoId}) IN (${repoPairs(this.repos)})`;
     return this.userId
       ? (or(
           byRepo,
@@ -73,22 +74,27 @@ export class Access {
   keyCond(col: SQLWrapper): SQL | undefined {
     if (this.admin) return undefined;
     const byRepo = this.repos.size
-      ? inArray(sql`lower(${col})`, [...this.repos])
+      ? sql`lower(${col}) IN (SELECT key FROM (${repoPairs(this.repos)}) r
+          WHERE NOT EXISTS (SELECT FROM projects p WHERE lower(p.key) = r.key AND p.repo_id IS DISTINCT FROM r.repo_id))`
       : sql`false`;
     return this.userId
       ? (or(byRepo, sql`${col} LIKE 'path:%'`) as SQL)
       : byRepo;
   }
 
-  canSeeKey(key: string, createdBy: string | null): boolean {
+  canSeeProject({
+    key,
+    createdBy,
+    repoId,
+  }: typeof projects.$inferSelect): boolean {
     if (this.admin) return true;
     if (key.startsWith("path:"))
       return createdBy !== null && createdBy === this.userId;
-    return this.repos.has(key.toLowerCase());
+    return repoId !== null && this.repos.get(key) === repoId;
   }
 }
 
-export const ADMIN_ACCESS = () => new Access(true, null, new Set());
+export const ADMIN_ACCESS = () => new Access(true, null, new Map());
 
 /** A condition limiting a project id column to visible projects. Undefined means no limit. */
 export async function projectIdCond(
@@ -104,7 +110,7 @@ export async function projectIdCond(
 export async function findProject(db: Queryer, a: Access, given: string) {
   const key = canonicalProjectKey(given);
   const [p] = await db.select().from(projects).where(eq(projects.key, key));
-  return p && a.canSeeKey(p.key, p.createdBy) ? p : null;
+  return p && a.canSeeProject(p) ? p : null;
 }
 
 /**
@@ -119,7 +125,7 @@ export async function projectFor(
 ): Promise<{ id: string | null } | null> {
   const key = canonicalProjectKey(given);
   const [p] = await db.select().from(projects).where(eq(projects.key, key));
-  if (p) return a.canSeeKey(p.key, p.createdBy) ? { id: p.id } : null;
+  if (p) return a.canSeeProject(p) ? { id: p.id } : null;
   return canReach(a, key) ? { id: null } : null;
 }
 
@@ -145,12 +151,13 @@ export async function ensureProject(
     .values({
       key,
       name: projectNameFromKey(key),
+      repoId: a?.repos.get(key),
       createdBy: a && key.startsWith("path:") ? a.userId : null,
     })
-    .onConflictDoNothing({ target: projects.key });
+    .onConflictDoNothing();
   const [p] = await db.select().from(projects).where(eq(projects.key, key));
   if (!p) return null;
-  return !a || a.canSeeKey(p.key, p.createdBy) ? p.id : null;
+  return !a || a.canSeeProject(p) ? p.id : null;
 }
 
 /**
@@ -183,4 +190,20 @@ export async function memoryVisible(
  */
 export function canReach(a: Access, key: string): boolean {
   return a.admin || key.startsWith("path:") || a.repos.has(key.toLowerCase());
+}
+
+/** Key-only writes must not slip between a rename and the move of its sessions.
+ * Unlike a first memory, these writes cannot rely on a unique project insert. */
+export async function lockProjectKeys(tx: Tx, access: Access, keys: string[]) {
+  if (access.admin) return true;
+  const repos = new Map<string, number>();
+  for (const key of keys) {
+    if (key.startsWith("path:")) continue;
+    const id = access.repos.get(key);
+    if (!id) return false;
+    repos.set(key, id);
+  }
+  if (!repos.size) return true;
+  await tx.execute(sql`LOCK TABLE projects IN SHARE MODE`);
+  return (await availableRepos(tx, repos)).size === repos.size;
 }

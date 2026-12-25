@@ -1,3 +1,4 @@
+import { canonicalProjectKey } from "@impression/shared";
 import { and, eq, isNull, or, type SQL, sql } from "drizzle-orm";
 import { Hono } from "hono";
 import { z } from "zod";
@@ -11,7 +12,7 @@ import { spoken } from "./objection.js";
 import { logServes } from "./serves.js";
 
 const query = z.object({
-  project: z.string().min(1).optional(),
+  project: z.string().min(1).transform(canonicalProjectKey).optional(),
   /** A dashboard preview must not count as a delivery to an agent. */
   source: z.literal("web").optional().catch(undefined),
   /** Working path relative to the repo root. */
@@ -181,7 +182,7 @@ export function coreRoutes(db: Db) {
           : isNull(memories.projectId),
       );
     }
-    where.push(practiceFits(q.project ?? null));
+    where.push(practiceFits(changesProject?.key ?? null));
     if (!q.path) where.push(isNull(memories.pathPrefix));
     else {
       const path = q.path.replace(/^\/+|\/+$/g, "");

@@ -2,7 +2,7 @@ import { and, eq, exists, inArray, isNull, lte, or, sql } from "drizzle-orm";
 import { Hono } from "hono";
 import { canonicalProjectKey } from "@impression/shared";
 import { z } from "zod";
-import { type Access, canReach, findProject } from "./access.js";
+import { type Access, canReach, findProject, memoryVisible } from "./access.js";
 import type { AuthEnv } from "./auth.js";
 import type { Db, Queryer } from "./db/client.js";
 import { memories, proposals, sessions, usageEvents } from "./db/schema.js";
@@ -103,7 +103,12 @@ export function estimateMicros(llm: LlmProvider, chars: number[]): number {
  * in place. Read the same way however often it is asked. Only the session
  * owner's memories count: a memory written by hand can name any session.
  */
-export async function extractionResult(db: Db, sessionId: string) {
+export async function extractionResult(
+  db: Db,
+  sessionId: string,
+  access: Access,
+  owner: string,
+) {
   const rows = await db.execute<{
     kind: string;
     id: string;
@@ -117,6 +122,7 @@ export async function extractionResult(db: Db, sessionId: string) {
     JOIN memories m ON m.id = e.memory_id
     JOIN sessions s ON s.id = e.session_id AND s.owner = m.owner
     WHERE e.session_id = ${sessionId} AND e.actor = 'extraction'
+      AND ${await memoryVisible(db, access, owner, "m")}
       AND e.kind IN ('extracted', 'superseded', 'merged')
     ORDER BY e.created_at, e.id`);
   const saved = rows.filter((r) => r.kind === "extracted").length;
@@ -371,6 +377,7 @@ export function backfillRoutes(
             eq(sessions.owner, owner),
             eq(sessions.projectKey, key),
             eq(sessions.source, "backfill"),
+            c.get("access").keyCond(sessions.projectKey),
             inArray(sessions.pieceHash, hashes),
             sql`${sessions.extractedAt} IS NOT NULL`,
           ),
@@ -389,6 +396,7 @@ export function backfillRoutes(
           and(
             eq(sessions.owner, owner),
             eq(sessions.source, "hook"),
+            c.get("access").keyCond(sessions.projectKey),
             inArray(sessions.sessionKey, keys),
           ),
         );

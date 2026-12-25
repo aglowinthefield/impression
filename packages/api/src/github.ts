@@ -43,11 +43,11 @@ export interface GithubClient {
   listInstallations(
     accessToken: string,
   ): Promise<{ id: number; account: string }[]>;
-  /** `owner/repo` names the user can reach through one installation. */
+  /** Repository ids and `owner/repo` names the user can reach through one installation. */
   listInstallationRepos(
     accessToken: string,
     installationId: number,
-  ): Promise<string[]>;
+  ): Promise<{ id: number; name: string }[]>;
 }
 
 const json = { accept: "application/json" };
@@ -171,19 +171,22 @@ export function createGithubClient(
       );
     },
     async listInstallationRepos(accessToken, installationId) {
-      const names: string[] = [];
+      const found: { id: number; name: string }[] = [];
       for (let page = 1; page <= 50; page++) {
         const r = await get(
           `/user/installations/${installationId}/repositories?per_page=100&page=${page}`,
           accessToken,
         );
         const repos = Array.isArray(r.repositories) ? r.repositories : [];
-        for (const repo of repos as { full_name?: string }[]) {
-          if (repo.full_name) names.push(repo.full_name);
+        for (const repo of repos as { id?: number; full_name?: string }[]) {
+          if (typeof repo?.full_name !== "string") continue;
+          // Fail the whole answer, so the last good one is used instead.
+          if (!repo.id) throw new Error("GitHub listed a repo without its id");
+          found.push({ id: repo.id, name: repo.full_name });
         }
         if (repos.length < 100) break;
       }
-      return names;
+      return found;
     },
   };
 }

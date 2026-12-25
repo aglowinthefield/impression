@@ -112,7 +112,7 @@ test("moves backfill spend and keeps one copy of a piece both names stored", asy
   expect(after?.sessionId).toBe(newY);
 
   // Signed in with GitHub, the person's spend is what they spent before.
-  const access = new Access(false, user?.id as string, new Set());
+  const access = new Access(false, user?.id as string, new Map());
   expect(await backfillSpentMicros(t.db, access, "tomgh")).toBe(20_000);
 });
 

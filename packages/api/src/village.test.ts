@@ -76,7 +76,7 @@ beforeAll(async () => {
   bob = await createToken(t.db, "bob");
   const [p] = await t.db
     .insert(projects)
-    .values({ key: "github.com/acme/quay", name: "acme/quay" })
+    .values({ key: "github.com/acme/quay", repoId: 1, name: "acme/quay" })
     .returning();
   projectId = (p as { id: string }).id;
   const put = async (
@@ -449,7 +449,11 @@ test("reaching another repo instead is a change, even with the same calls in bot
   const made = await t.db
     .insert(projects)
     .values(
-      ["a", "b"].map((name) => ({ key: `github.com/swap/${name}`, name })),
+      ["a", "b"].map((name, i) => ({
+        key: `github.com/swap/${name}`,
+        repoId: i + 2,
+        name,
+      })),
     )
     .returning();
   const [practice] = await t.db
@@ -471,7 +475,10 @@ test("reaching another repo instead is a change, even with the same calls in bot
     reader.use(async (c, next) => {
       c.set("principal", "eve");
       c.set("endUser", null);
-      c.set("access", new Access(false, null, new Set([repo])));
+      c.set(
+        "access",
+        new Access(false, null, new Map([[repo, repo.endsWith("/a") ? 2 : 3]])),
+      );
       await next();
     });
     reader.route("/", villageRoutes(t.db));
@@ -594,7 +601,7 @@ test("a login's new holder sees only their own visits to team memories", async (
     c.set("principal", "successor");
     c.set(
       "access",
-      new Access(false, current, new Set(["github.com/acme/quay"])),
+      new Access(false, current, new Map([["github.com/acme/quay", 1]])),
     );
     await next();
   });

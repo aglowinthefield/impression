@@ -1,8 +1,11 @@
 import { createHmac, randomBytes, randomUUID } from "node:crypto";
 import { request } from "node:https";
 import { and, eq, inArray, sql } from "drizzle-orm";
+import { Access, ADMIN_ACCESS, memoryVisible } from "./access.js";
+import { ReauthRequired, type RepoAccess } from "./repo-access.js";
 import type { Db, Queryer } from "./db/client.js";
 import {
+  apiTokens,
   memories,
   projects,
   webhookDeliveries,
@@ -160,6 +163,7 @@ export interface WebhookOptions extends AddressPolicy {
   timeoutMs?: number;
   leaseMs?: number;
   metrics?: Metrics;
+  repoAccess?: Pick<RepoAccess, "reposFor">;
 }
 
 interface Claimed extends Record<string, unknown> {
@@ -683,6 +687,26 @@ export class Webhooks {
     return gone.count;
   }
 
+  /** A subscription can outlive the owner's access. Manual tokens have no GitHub account. */
+  private async accessFor(owner: string) {
+    const [account] = await this.db
+      .select({ userId: apiTokens.userId })
+      .from(apiTokens)
+      .where(
+        and(eq(apiTokens.name, owner), sql`${apiTokens.userId} IS NOT NULL`),
+      )
+      .limit(1);
+    if (!account?.userId) return ADMIN_ACCESS();
+    const { userId } = account;
+    try {
+      const repos = await this.opts.repoAccess?.reposFor(userId);
+      return new Access(false, userId, repos ?? new Map());
+    } catch (err) {
+      if (!(err instanceof ReauthRequired)) throw err;
+      return new Access(false, userId, new Map());
+    }
+  }
+
   /**
    * The body of one attempt, read now: the change from its event row, and the
    * memories as they are at send time, leaving out any this webhook may no
@@ -694,7 +718,13 @@ export class Webhooks {
     webhook: Receiver,
     hold: (memoryIds: string[]) => Promise<void> = async () => {},
   ) {
-    if (c.type === "memory.deleted")
+    if (c.type === "memory.deleted") {
+      // After deletion there is no memory left to check, only the subscription.
+      if (webhook.projectId) {
+        const access = await this.accessFor(webhook.owner);
+        const ids = await access.projectIds(this.db);
+        if (ids && !ids.includes(webhook.projectId)) return null;
+      }
       return {
         type: c.type,
         timestamp: iso(c.created_at),
@@ -704,6 +734,7 @@ export class Webhooks {
           related: [],
         },
       };
+    }
     if (!c.event_id) return null;
     const [e] = await this.db.execute<{
       id: string;
@@ -745,11 +776,13 @@ export class Webhooks {
       if (e.undoes_kind === "superseded") related = ids(u.replaced);
       if (e.undoes_kind === "rewritten") related = str(u.replacement);
     }
+    const access = await this.accessFor(webhook.owner);
     await hold([memoryId, ...related]);
     const memoryRows = await readMemories(
       this.db,
       [memoryId, ...related],
       webhook,
+      access,
     );
     const memory = memoryRows.get(memoryId);
     if (!memory) return null;
@@ -814,7 +847,12 @@ export class Webhooks {
 type Receiver = Pick<typeof webhooks.$inferSelect, "owner" | "projectId">;
 
 /** Memories by id as the memory API returns them, only those `webhook` may get, anchors left out. */
-async function readMemories(db: Db, ids: string[], webhook: Receiver) {
+async function readMemories(
+  db: Db,
+  ids: string[],
+  webhook: Receiver,
+  access: Access,
+) {
   const rows = await db
     .select({ m: memories, key: projects.key })
     .from(memories)
@@ -823,6 +861,7 @@ async function readMemories(db: Db, ids: string[], webhook: Receiver) {
       and(
         inArray(memories.id, ids),
         eq(memories.owner, webhook.owner),
+        await memoryVisible(db, access, webhook.owner),
         webhookTakes(
           sql`${webhook.projectId}::uuid`,
           sql`${memories.projectId}`,

@@ -2,7 +2,12 @@ import { and, desc, eq, inArray, or, sql } from "drizzle-orm";
 import { Hono } from "hono";
 import { canonicalProjectKey } from "@impression/shared";
 import { z } from "zod";
-import { canReach, findProject, memoryVisible } from "./access.js";
+import {
+  canReach,
+  findProject,
+  lockProjectKeys,
+  memoryVisible,
+} from "./access.js";
 import type { AuthEnv } from "./auth.js";
 import type { Db } from "./db/client.js";
 import { evalTurns, memories, memoryRatings, sessions } from "./db/schema.js";
@@ -53,38 +58,44 @@ export function evalRoutes(db: Db) {
       return c.json({ error: z.prettifyError(parsed.error) }, 400);
     const owner = c.get("principal");
     // Turns keep their project key and make no project: that waits for a memory.
-    for (const t of parsed.data.turns)
-      if (!canReach(c.get("access"), t.project.key))
+    const keys = parsed.data.turns.map((t) => t.project.key);
+    return db.transaction(async (tx) => {
+      if (!(await lockProjectKeys(tx, c.get("access"), keys)))
         return c.json({ error: "project not found" }, 404);
-    let stored = 0;
-    for (const t of parsed.data.turns) {
-      await db
-        .insert(evalTurns)
-        .values({
-          owner,
-          projectKey: t.project.key,
-          agentSessionId: t.agentSessionId,
-          turnIndex: t.turnIndex,
-          prompt: scrub(t.prompt).text,
-          reply: scrub(t.reply).text,
-          injected: t.injected,
-          at: t.at ? new Date(t.at) : null,
-        })
-        .onConflictDoUpdate({
-          target: [
-            evalTurns.owner,
-            evalTurns.agentSessionId,
-            evalTurns.turnIndex,
-          ],
-          set: {
+      let stored = 0;
+      for (const t of parsed.data.turns) {
+        const rows = await tx
+          .insert(evalTurns)
+          .values({
+            owner,
+            projectKey: t.project.key,
+            agentSessionId: t.agentSessionId,
+            turnIndex: t.turnIndex,
             prompt: scrub(t.prompt).text,
             reply: scrub(t.reply).text,
             injected: t.injected,
-          },
-        });
-      stored++;
-    }
-    return c.json({ stored });
+            at: t.at ? new Date(t.at) : null,
+          })
+          .onConflictDoUpdate({
+            target: [
+              evalTurns.owner,
+              evalTurns.agentSessionId,
+              evalTurns.turnIndex,
+            ],
+            setWhere: c.get("access").admin
+              ? undefined
+              : eq(evalTurns.projectKey, t.project.key),
+            set: {
+              prompt: scrub(t.prompt).text,
+              reply: scrub(t.reply).text,
+              injected: t.injected,
+            },
+          })
+          .returning({ id: evalTurns.id });
+        stored += rows.length;
+      }
+      return c.json({ stored });
+    });
   });
 
   app.get("/turns", async (c) => {
@@ -154,6 +165,7 @@ export function evalRoutes(db: Db) {
     const { memory, rating } = parsed.data;
     const where = and(
       eq(evalTurns.id, c.req.param("id")),
+      c.get("access").keyCond(evalTurns.projectKey),
       eq(evalTurns.owner, c.get("principal")),
     );
     const [turn] = await db.select().from(evalTurns).where(where);
@@ -194,6 +206,7 @@ export function evalRoutes(db: Db) {
       .where(
         and(
           eq(evalTurns.owner, owner),
+          c.get("access").keyCond(evalTurns.projectKey),
           key ? eq(evalTurns.projectKey, key) : undefined,
         ),
       );
@@ -325,7 +338,14 @@ export function evalRoutes(db: Db) {
       .select({ transcript: sessions.transcript })
       .from(memories)
       .innerJoin(sessions, eq(sessions.id, memories.sessionId))
-      .where(and(eq(memories.id, id), eq(sessions.owner, owner)));
+      .where(
+        and(
+          eq(memories.id, id),
+          eq(sessions.owner, owner),
+          c.get("access").keyCond(sessions.projectKey),
+          await memoryVisible(db, c.get("access"), owner),
+        ),
+      );
     if (!row) return c.json({ error: "not found" }, 404);
     return c.json({ transcriptTail: row.transcript.slice(-3000) });
   });

@@ -1,7 +1,7 @@
-import { and, count, eq, sql } from "drizzle-orm";
+import { and, count, eq, isNull, or, sql } from "drizzle-orm";
 import { Hono } from "hono";
 import { z } from "zod";
-import { findProject } from "./access.js";
+import { type Access, findProject, projectIdCond } from "./access.js";
 import type { AuthEnv } from "./auth.js";
 import type { Db } from "./db/client.js";
 import { projects, webhooks } from "./db/schema.js";
@@ -62,6 +62,14 @@ export function webhookRoutes(db: Db, hooks: Webhooks) {
   const app = new Hono<AuthEnv>();
   const bad = (error: string) => ({ error });
 
+  async function visible(access: Access) {
+    if (access.admin) return undefined;
+    return or(
+      isNull(webhooks.projectId),
+      await projectIdCond(db, access, webhooks.projectId),
+    );
+  }
+
   async function keyOf(projectId: string | null) {
     if (!projectId) return null;
     const [p] = await db
@@ -71,12 +79,18 @@ export function webhookRoutes(db: Db, hooks: Webhooks) {
     return p?.key ?? null;
   }
 
-  async function mine(id: string, owner: string) {
+  async function mine(id: string, owner: string, access: Access) {
     if (!z.uuid().safeParse(id).success) return null;
     const [w] = await db
       .select()
       .from(webhooks)
-      .where(and(eq(webhooks.id, id), eq(webhooks.owner, owner)));
+      .where(
+        and(
+          eq(webhooks.id, id),
+          eq(webhooks.owner, owner),
+          await visible(access),
+        ),
+      );
     return w ?? null;
   }
 
@@ -85,7 +99,12 @@ export function webhookRoutes(db: Db, hooks: Webhooks) {
       .select({ w: webhooks, key: projects.key })
       .from(webhooks)
       .leftJoin(projects, eq(projects.id, webhooks.projectId))
-      .where(eq(webhooks.owner, c.get("principal")))
+      .where(
+        and(
+          eq(webhooks.owner, c.get("principal")),
+          await visible(c.get("access")),
+        ),
+      )
       .orderBy(webhooks.createdAt, webhooks.id);
     return c.json({ items: rows.map((r) => toDto(r.w, r.key)) });
   });
@@ -137,7 +156,7 @@ export function webhookRoutes(db: Db, hooks: Webhooks) {
 
   app.patch("/:id", async (c) => {
     const owner = c.get("principal");
-    const w = await mine(c.req.param("id"), owner);
+    const w = await mine(c.req.param("id"), owner, c.get("access"));
     if (!w) return c.json(bad("not found"), 404);
     const parsed = patchBody.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) return c.json(bad(z.prettifyError(parsed.error)), 400);
@@ -177,7 +196,7 @@ export function webhookRoutes(db: Db, hooks: Webhooks) {
 
   app.post("/:id/rotate", async (c) => {
     const owner = c.get("principal");
-    const w = await mine(c.req.param("id"), owner);
+    const w = await mine(c.req.param("id"), owner, c.get("access"));
     if (!w) return c.json(bad("not found"), 404);
     const secret = newSecret();
     const [row] = await db
@@ -190,14 +209,18 @@ export function webhookRoutes(db: Db, hooks: Webhooks) {
   });
 
   app.post("/:id/test", async (c) => {
-    const w = await mine(c.req.param("id"), c.get("principal"));
+    const w = await mine(
+      c.req.param("id"),
+      c.get("principal"),
+      c.get("access"),
+    );
     if (!w) return c.json(bad("not found"), 404);
     return c.json(await hooks.sendTest(w));
   });
 
   app.delete("/:id", async (c) => {
     const owner = c.get("principal");
-    const w = await mine(c.req.param("id"), owner);
+    const w = await mine(c.req.param("id"), owner, c.get("access"));
     if (!w) return c.json(bad("not found"), 404);
     // Its deliveries go with it; one being sent finishes, and nothing retries it.
     await db

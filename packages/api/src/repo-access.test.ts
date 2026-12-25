@@ -65,6 +65,14 @@ let refreshFails = false;
 let githubCalls = 0;
 let githubDown = false;
 
+const repoIds = new Map<string, number>();
+function githubRepo(name: string) {
+  const key = name.toLowerCase();
+  const id = repoIds.get(key) ?? repoIds.size + 1;
+  repoIds.set(key, id);
+  return { id, name };
+}
+
 const github: GithubClient = {
   authorizeUrl: () => "",
   exchangeCode: async (code) => ({
@@ -99,7 +107,7 @@ const github: GithubClient = {
     }));
   },
   listInstallationRepos: async (t, id) =>
-    world[t]?.installs.find((i) => i.id === id)?.repos ?? [],
+    world[t]?.installs.find((i) => i.id === id)?.repos.map(githubRepo) ?? [],
 };
 
 let t: Awaited<ReturnType<typeof createTestDb>>;
