@@ -46,7 +46,7 @@ export async function githubDeviceLogin(
   if (!start.res.ok) {
     throw new Error(
       start.res.status === 404
-        ? "This server doesn't have GitHub sign-in turned on."
+        ? `This server doesn't have GitHub sign-in turned on. Sign in with a token from whoever runs it: npx @aglowinthefield/impression login --url ${baseUrl} --token imp_...`
         : String(start.json?.error ?? `Server returned ${start.res.status}`),
     );
   }

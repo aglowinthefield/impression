@@ -62,5 +62,5 @@ test("surfaces the server's refusal", async () => {
 
 test("explains a server without GitHub sign-in", async () => {
   const h = harness([], reply(404, {}));
-  await expect(h.run()).rejects.toThrow("turned on");
+  await expect(h.run()).rejects.toThrow(/turned on.*--token/);
 });

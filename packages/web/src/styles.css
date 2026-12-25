@@ -211,7 +211,8 @@
     @apply max-w-none p-0;
   }
   .library {
-    @apply grid items-start gap-6 md:grid-cols-[14rem_1fr];
+    @apply grid grid-cols-[minmax(0,1fr)] items-start gap-6 md:grid-cols-[14rem_minmax(0,1fr)];
+    overflow-wrap: anywhere;
   }
   .library > nav {
     @apply md:sticky md:top-4;
@@ -318,10 +319,6 @@
   }
   .library:has(.next-session) > nav .menu > li {
     flex-shrink: 0;
-  }
-  .library {
-    grid-template-columns: minmax(0, 1fr);
-    overflow-wrap: anywhere;
   }
   .library .filters {
     display: grid;

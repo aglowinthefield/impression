@@ -88,7 +88,14 @@ export async function sessionStartOutput(
   return formatSessionStart(
     agent,
     start?.context ?? null,
-    noticeOf([sessionStartNotice(start, config.url), ...lines]),
+    noticeOf([
+      sessionStartNotice(
+        start,
+        config.url,
+        !input.source || input.source === "startup",
+      ),
+      ...lines,
+    ]),
   );
 }
 

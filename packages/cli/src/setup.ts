@@ -431,7 +431,11 @@ export function setup(opts: SetupOptions): SetupResult {
 
 export function setupOutro(
   { missing, failed }: SetupResult,
-  { dryRun, signedIn }: { dryRun: boolean; signedIn: boolean },
+  {
+    dryRun,
+    signedIn,
+    url,
+  }: { dryRun: boolean; signedIn: boolean; url: string },
 ): string {
   if (dryRun) return "Preview only. No changes made.";
   const next: string[] = [];
@@ -443,7 +447,10 @@ export function setupOutro(
     );
     next.push(`To finish setting up ${names}, run the install commands above.`);
   }
-  if (!signedIn) next.push("Not signed in yet. Run: impression login --github");
+  if (!signedIn)
+    next.push(
+      `Not signed in yet. Run: npx @aglowinthefield/impression login --url ${url} --github\nIf your server gave you a token, use --token imp_... instead of --github.`,
+    );
   return next.length
     ? next.join("\n")
     : "Done. Start a session in a repo Impression can reach.";

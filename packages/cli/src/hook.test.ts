@@ -153,6 +153,8 @@ describe("sessionStartNotice", () => {
     expect(notice).toContain("Impression is on");
     expect(notice).toContain("Remember this in Impression");
     expect(notice).toContain("https://x.test");
+    // Resumed, cleared or compacted: the person has read it.
+    expect(sessionStartNotice(empty, "https://x.test/", false)).toBeNull();
     const full = await sessionStart(
       client({
         items: [{ content: "Use pnpm" }, { content: "No ORMs" }],
