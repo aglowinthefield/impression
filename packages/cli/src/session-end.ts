@@ -4,6 +4,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { type ApiClient, resolveProject } from "@impression/shared";
 import { projectCandidates } from "./candidates.js";
+import { formReader } from "./form-answers.js";
 
 /** Keep well under the API's 2M character limit. */
 const MAX_CHARS = 1_500_000;
@@ -126,11 +127,18 @@ export function entries(raw: string): Entry[] {
 
 /**
  * Flattens an agent's transcript to "role: text" lines, skipping tool noise. Reads
- * Claude Code, pi, Codex, Cursor, Gemini CLI and Copilot CLI transcripts.
+ * Claude Code, pi, Codex, Cursor, Gemini CLI and Copilot CLI transcripts. With
+ * `forms`, answers given in question forms are included. Backfill leaves them out:
+ * it knows the pieces it already sent by their exact text.
  */
-export function transcriptText(raw: string): string {
+export function transcriptText(
+  raw: string,
+  opts: { forms?: boolean } = {},
+): string {
   const out: string[] = [];
+  const form = opts.forms ? formReader() : () => [];
   for (const e of entries(raw)) {
+    for (const [role, text] of form(e)) out.push(`${role}: ${text}`);
     const t = turn(e);
     if (t?.[1]) out.push(`${t[0]}: ${t[1]}`);
   }
@@ -236,7 +244,7 @@ export async function uploadSession(
   opts: UploadOptions = {},
 ): Promise<UploadResult | null> {
   const { raw, cwd } = input;
-  const transcript = transcriptText(raw);
+  const transcript = transcriptText(raw, { forms: true });
   if (!transcript) return null;
   const p = resolveProject(cwd);
   const candidates = safeCandidates(raw, cwd, p.key);

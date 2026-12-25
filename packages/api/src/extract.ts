@@ -70,6 +70,22 @@ If you are not sure which repository a fact is about, use the session's own proj
 Anchor paths are relative to the root of the repository you picked, never to another one. Leave an anchor out if you are unsure which repository its file is in.
 Practices follow the user, so they need no project. A fact holding the repo specifics split off a practice gets the key of the repository those specifics belong to.`;
 
+/** Added to SYSTEM when the transcript has question forms, as the CLI's `form-answers.ts` writes them. */
+export const FORMS_SYSTEM = `This transcript has question forms. An assistant turn that starts "(question form)" is a question the assistant put to the user, and the user turn after it starts with how they answered.
+An answer that settles how the project should work from here on (a format, a tool, a behavior, a tone) is the user's decision: keep it even when they gave no reason, and write what they chose over what. Don't add a reason they didn't give.
+An answer that settles only this occasion is not kept: leave to push, merge, delete, send or run something, what to do next, how to split or name one change. A yes given once is not a rule.
+When the user turn starts "(accepted the agent's recommendation)", the idea was the assistant's, and a later reader must be able to tell. Its "content" has to begin with "User accepted the agent's recommendation:", for example {"kind":"fact","otherRepos":false,"content":"User accepted the agent's recommendation: dates are stored as UTC, not local time.","confidence":0.75,"anchors":[]}. Never begin any other memory that way.`;
+
+const FORM_TURN = /^assistant: \(question form\) /m;
+
+/** The instructions for a coding session's transcript. */
+export const sessionSystem = (transcript: string, severalRepos = false) =>
+  [
+    SYSTEM,
+    ...(severalRepos ? [PROJECTS_SYSTEM] : []),
+    ...(FORM_TURN.test(transcript) ? [FORMS_SYSTEM] : []),
+  ].join("\n");
+
 /**
  * Used in place of SYSTEM for an agent's project (`agent:` key), whose sessions
  * are conversations with one end user, not coding sessions.
@@ -351,9 +367,7 @@ export async function extractProposals(
   const reply = await (input.llm ?? providers.llm).complete({
     system: conversation
       ? CONVERSATION_SYSTEM
-      : targets.length
-        ? `${SYSTEM}\n${PROJECTS_SYSTEM}`
-        : SYSTEM,
+      : sessionSystem(text, targets.length > 0),
     prompt: parts.filter(Boolean).join("\n\n"),
     maxTokens: 2000,
     ...(input.signal ? { signal: input.signal } : {}),

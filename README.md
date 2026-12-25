@@ -8,7 +8,7 @@ For example, you tell Claude Code:
 
 A week later, you ask Codex to clean up the CSV exporter. Impression can pass along that warning before Codex "fixes" the typo.
 
-Impression saves notes like this from your conversations. Your agent gets a few relevant memories when you start a session in the same repo, then more as you work.
+Impression saves notes like this from your conversations, including the options you pick when an agent asks you a question. Your agent gets a few relevant memories when you start a session in the same repo, then more as you work.
 
 ## Quick start
 

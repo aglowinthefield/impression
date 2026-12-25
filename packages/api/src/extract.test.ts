@@ -3,7 +3,7 @@ import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { createApp } from "./app.js";
 import { createToken } from "./auth.js";
 import { memories, memoryEvents, proposals } from "./db/schema.js";
-import { parseExtraction } from "./extract.js";
+import { FORMS_SYSTEM, parseExtraction, SYSTEM } from "./extract.js";
 import { createTestDb } from "./test-db.js";
 import { fakeProviders } from "./test-providers.js";
 
@@ -24,6 +24,7 @@ let app: ReturnType<typeof createApp>;
 let token: string;
 let reply = "";
 let prompts: string[] = [];
+let systems: (string | undefined)[] = [];
 /** The answer to the dedup check. */
 let verdict = (_prompt: string) => '{"action":"add"}';
 beforeAll(async () => {
@@ -33,6 +34,7 @@ beforeAll(async () => {
     model: "fake",
     complete: async ({ system, prompt }) => {
       prompts.push(prompt);
+      systems.push(system);
       // The dedup check has its own system prompt.
       return system?.includes("maintain a developer's project memory")
         ? verdict(prompt)
@@ -159,6 +161,28 @@ test("sends only the tail of a huge transcript", async () => {
   await call("POST", `/sessions/${id}/extract`);
   expect(prompts[0]).toContain("TAIL");
   expect(prompts[0]).not.toContain("HEAD");
+});
+
+test("AC8: a transcript with question forms is read with how to weigh them, others as before", async () => {
+  reply = '{"memories":[]}';
+  const systemFor = async (transcript: string) => {
+    systems = [];
+    const id = await session(transcript);
+    await call("POST", `/sessions/${id}/extract`);
+    return systems;
+  };
+  const form =
+    "assistant: (question form) Push it?\nOptions: Yes | No\n\nuser: (picked from the options) Yes";
+  expect(await systemFor(`user: fix it\n\n${form}`)).toEqual([
+    `${SYSTEM}\n${FORMS_SYSTEM}`,
+  ]);
+  expect(await systemFor("user: what is a (question form) here?")).toEqual([
+    SYSTEM,
+  ]);
+  // The three things the instructions have to say.
+  expect(FORMS_SYSTEM).toContain("accepted the agent's recommendation");
+  expect(FORMS_SYSTEM).toContain("Don't add a reason they didn't give");
+  expect(FORMS_SYSTEM).toContain("A yes given once is not a rule");
 });
 
 test("another token can't extract my session", async () => {

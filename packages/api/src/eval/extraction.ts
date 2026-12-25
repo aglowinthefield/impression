@@ -1,4 +1,4 @@
-import { parseExtraction, SYSTEM } from "../extract.js";
+import { parseExtraction, sessionSystem } from "../extract.js";
 import type { LlmProvider } from "../providers/types.js";
 import { type ExtractionCase, extractionCases } from "./extraction-fixture.js";
 
@@ -16,7 +16,7 @@ export async function runCase(
   c: ExtractionCase,
 ): Promise<CaseResult> {
   const reply = await llm.complete({
-    system: SYSTEM,
+    system: sessionSystem(c.transcript),
     prompt: `Transcript:\n${c.transcript}`,
     maxTokens: 2000,
   });
