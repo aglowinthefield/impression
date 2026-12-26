@@ -16,7 +16,7 @@ A self-hostable tool should make leaving, and moving between servers, easy. Toda
 
 - No whole-server move. Other people's private memories stay invisible to everyone, admin included, so an operator moving a server copies the database instead. The README says so.
 - No sessions or transcripts. An imported memory keeps no link to the session that made it.
-- No concepts on import. The export lists each memory's concept names so the file reads on its own, but import drops them; the target's dream schedule regroups the imported memories once enough of them land.
+- No concepts on import. The export lists each memory's concept names so the file reads on its own, but import drops them; the target's dream schedule regroups the imported memories.
 - No near-duplicate merging on import. Only an exact copy is skipped; a reworded twin lands beside the original.
 - No other file formats. mem0's export, CSV and the like are separate work.
 - No dashboard or MCP export. The CLI and its API endpoints only.
@@ -58,4 +58,4 @@ AC1 to AC16 run in API and CLI tests against the test database: one database sta
 
 Export makes no model calls: paged reads of the caller's visible memories and their anchors. At a heavy prod user's few thousand memories the file is a few megabytes.
 
-Import makes no LLM calls and one embedding per memory, batched. 5,000 memories of about 80 tokens is 400k tokens, under $0.01 on OpenAI's small embedding model and free on Ollama. Landing 20 memories in a project queues one dream for the importer there, about $0.02 to $0.06, as any 20 new memories would. Storage is the same rows the source server held, minus vectors, sessions and concepts.
+Import makes no LLM calls and one embedding per memory, batched. 5,000 memories of about 80 tokens is 400k tokens, under $0.01 on OpenAI's small embedding model and free on Ollama. The imported memories join the importer's next scheduled dream there, about $0.02 to $0.06 a run, unless the project now holds over 1,500 memories, more than a run handles. Storage is the same rows the source server held, minus vectors, sessions and concepts.

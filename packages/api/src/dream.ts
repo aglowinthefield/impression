@@ -328,7 +328,15 @@ export interface DreamResult {
   uncategorized: number;
 }
 
-/** The memories a run groups: the owner's project memories plus team ones, practices left out. */
+/** Practices are never grouped. */
+export const notPractice = not(sql`'practice' = ANY(${memories.tags})`);
+/** Whether a run groups a memory it can see. The schedule counts with it too. */
+export const isGrouped = and(
+  inArray(memories.status, ["active", "possibly_stale"]),
+  notPractice,
+);
+
+/** The memories a run groups: the owner's project memories plus team ones. */
 async function loadMemories(
   db: Db,
   projectId: string,
@@ -344,9 +352,8 @@ async function loadMemories(
     .where(
       and(
         eq(memories.projectId, projectId),
-        inArray(memories.status, ["active", "possibly_stale"]),
         or(eq(memories.scope, "team"), eq(memories.owner, owner)),
-        not(sql`'practice' = ANY(${memories.tags})`),
+        isGrouped,
       ),
     )
     .orderBy(memories.createdAt, memories.id);

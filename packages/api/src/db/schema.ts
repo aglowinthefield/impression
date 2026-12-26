@@ -523,7 +523,7 @@ export const dreamRuns = pgTable(
       .notNull()
       .references(() => projects.id, { onDelete: "cascade" }),
     owner: text().notNull(),
-    /** "manual", "count" (enough memories changed) or "daily". */
+    /** "manual" or "daily". Older rows can say "count": enough memories had changed. */
     trigger: text().notNull(),
     model: text().notNull(),
     startedAt: timestamp({ withTimezone: true }).notNull().defaultNow(),
