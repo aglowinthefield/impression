@@ -125,6 +125,44 @@ test("a failed run holds off retries for an hour but doesn't count as done", asy
   expect(await due()).toEqual([["alice", "daily"]]);
 });
 
+test("each failure in a row doubles the wait up to a day, and a success resets it", async () => {
+  await add(10);
+  const waits: number[] = [];
+  for (let failures = 1; failures <= 7; failures++) {
+    await t.db.delete(dreamRuns);
+    // A success before the failures doesn't shorten the wait.
+    await ran(500);
+    for (let i = 0; i < failures; i++) await ran(100 + i, "boom");
+    const last = sql`(select max(started_at) from dream_runs)`;
+    for (const hours of [1, 2, 4, 8, 16, 24]) {
+      await t.db
+        .update(dreamRuns)
+        .set({ startedAt: ago(hours + 0.1) })
+        .where(eq(dreamRuns.startedAt, last));
+      if ((await due()).length) {
+        waits.push(hours);
+        break;
+      }
+    }
+  }
+  expect(waits).toEqual([1, 2, 4, 8, 16, 24, 24]);
+
+  await t.db.update(memories).set({ updatedAt: ago(1) });
+  await ran(1.1);
+  expect(await due(5)).toEqual([["alice", "count"]]);
+});
+
+test("a run killed before it finished counts as a failure", async () => {
+  await add(10);
+  await ran(5, "boom");
+  await ran(1.5);
+  await t.db
+    .update(dreamRuns)
+    .set({ finishedAt: null })
+    .where(sql`${dreamRuns.error} is null`);
+  expect(await due()).toEqual([]);
+});
+
 test("practices don't count, and team memories count for everyone", async () => {
   await add(10, "alice", { tags: ["practice"] });
   await add(1, "bob");

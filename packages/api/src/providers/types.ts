@@ -13,6 +13,8 @@ export interface CompleteRequest {
   maxTokens?: number;
   /** Aborts the call, for a caller with a deadline. */
   signal?: AbortSignal;
+  /** Called when the reply stopped at a token limit instead of finishing. */
+  onCutOff?: () => void;
 }
 
 export interface LlmProvider {
@@ -50,6 +52,7 @@ export async function postJson(
   headers: Record<string, string>,
   body: unknown,
   signal?: AbortSignal,
+  read: (res: Response) => Promise<unknown> = (res) => res.json(),
 ): Promise<unknown> {
   const res = await fetchFn(url, {
     method: "POST",
@@ -61,7 +64,7 @@ export async function postJson(
     const text = (await res.text().catch(() => "")).slice(0, 300);
     throw new ProviderError(provider, `HTTP ${res.status} ${text}`);
   }
-  return res.json();
+  return read(res);
 }
 
 /**
@@ -79,6 +82,7 @@ export async function postModel<T>(
   headers: Record<string, string>,
   body: unknown,
   signal?: AbortSignal,
+  read?: (res: Response) => Promise<T>,
 ): Promise<T> {
   let json: T | undefined;
   try {
@@ -89,6 +93,7 @@ export async function postModel<T>(
       headers,
       body,
       signal,
+      read,
     )) as T;
     return json;
   } finally {

@@ -1,7 +1,14 @@
+import { createServer, type ServerResponse } from "node:http";
+import type { AddressInfo } from "node:net";
 import { describe, expect, test } from "vitest";
 import { EMBEDDING_DIM } from "../db/schema.js";
 import { anthropicLlm } from "./anthropic.js";
-import { createProviders, type Fetch, ProviderError } from "./index.js";
+import {
+  createProviders,
+  type Fetch,
+  type LlmProvider,
+  ProviderError,
+} from "./index.js";
 import { ollamaEmbeddings, ollamaLlm } from "./ollama.js";
 import { openaiEmbeddings } from "./openai.js";
 
@@ -84,6 +91,216 @@ describe("anthropicLlm", () => {
       messages: [{ role: "user", content: "p" }],
     });
   });
+});
+
+describe("a streamed anthropic reply", () => {
+  const start = {
+    type: "message_start",
+    message: { content: [], usage: { input_tokens: 11, output_tokens: 1 } },
+  };
+  const text = (t: string) => ({
+    type: "content_block_delta",
+    index: 1,
+    delta: { type: "text_delta", text: t },
+  });
+  const end = (stop_reason: string) => [
+    {
+      type: "message_delta",
+      delta: { stop_reason },
+      usage: { output_tokens: 30 },
+    },
+    { type: "message_stop" },
+  ];
+  /** Asks for a long reply and answers with these events, 7 bytes at a time. */
+  const ask = async (events: { type: string }[]) => {
+    const bytes = new TextEncoder().encode(
+      events
+        .map((e) => `event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`)
+        .join(""),
+    );
+    const usage: unknown[] = [];
+    let cutOff = false;
+    let body: unknown;
+    const reply = anthropicLlm({
+      apiKey: "k",
+      onUsage: (u) => usage.push([u.inputTokens, u.outputTokens]),
+      fetch: async (_url, init) => {
+        body = JSON.parse(String(init?.body));
+        return new Response(
+          new ReadableStream({
+            start(c) {
+              for (let i = 0; i < bytes.length; i += 7)
+                c.enqueue(bytes.slice(i, i + 7));
+              c.close();
+            },
+          }),
+        );
+      },
+    }).complete({
+      prompt: "p",
+      maxTokens: 64_000,
+      onCutOff: () => {
+        cutOff = true;
+      },
+    });
+    const outcome = await reply.catch((e: Error) => e.message);
+    return { outcome, usage, cutOff, body };
+  };
+
+  test("is asked for when the reply may be long, and joins its text", async () => {
+    const r = await ask([
+      start,
+      {
+        type: "content_block_delta",
+        index: 0,
+        delta: { type: "thinking_delta", thinking: "hmm" },
+      } as { type: string },
+      text("Zoë "),
+      { type: "ping" },
+      text("says hi"),
+      ...end("end_turn"),
+    ]);
+    expect(r).toMatchObject({
+      outcome: "Zoë says hi",
+      usage: [[11, 30]],
+      cutOff: false,
+      body: { stream: true, max_tokens: 64_000 },
+    });
+  });
+
+  test("reports a cut-off", async () => {
+    const r = await ask([start, text("{"), ...end("max_tokens")]);
+    expect(r).toMatchObject({ outcome: "{", cutOff: true });
+  });
+
+  test("fails when the stream breaks, and still counts what it used", async () => {
+    const failed = await ask([
+      start,
+      text("{"),
+      { type: "error", error: { message: "Overloaded" } } as { type: string },
+    ]);
+    expect(failed).toMatchObject({
+      outcome: "anthropic: Overloaded",
+      usage: [[11, 1]],
+    });
+    const ended = await ask([start, text("{")]);
+    expect(ended).toMatchObject({
+      outcome: "anthropic: the reply stopped midway",
+      usage: [[11, 1]],
+    });
+  });
+});
+
+describe("a stream that stays open", () => {
+  /** A server that answers with `events`, then pings until the caller hangs up. */
+  const open = async (
+    events: { type: string }[],
+    run: (llm: LlmProvider, usage: number[][]) => Promise<void>,
+  ) => {
+    let hungUp: () => void;
+    const closed = new Promise<void>((ok) => {
+      hungUp = ok;
+    });
+    const send = (res: ServerResponse, e: { type: string }) =>
+      res.write(`event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`);
+    const server = createServer((_req, res) => {
+      for (const e of events) send(res, e);
+      const pings = setInterval(() => send(res, { type: "ping" }), 5);
+      res.on("close", () => {
+        clearInterval(pings);
+        hungUp();
+      });
+    });
+    await new Promise<void>((ok) => {
+      server.listen(0, "127.0.0.1", ok);
+    });
+    try {
+      const usage: number[][] = [];
+      const { port } = server.address() as AddressInfo;
+      await run(
+        anthropicLlm({
+          apiKey: "k",
+          baseUrl: `http://127.0.0.1:${port}`,
+          onUsage: (u) => usage.push([u.inputTokens, u.outputTokens]),
+        }),
+        usage,
+      );
+      await closed;
+    } finally {
+      server.closeAllConnections();
+      server.close();
+    }
+  };
+  const start = {
+    type: "message_start",
+    message: { usage: { input_tokens: 11, output_tokens: 1 } },
+  };
+
+  test("ends at message_stop", { timeout: 2000 }, () =>
+    open(
+      [
+        start,
+        {
+          type: "content_block_delta",
+          delta: { type: "text_delta", text: "hi" },
+        } as { type: string },
+        { type: "message_stop" },
+      ],
+      async (llm) => {
+        expect(await llm.complete({ prompt: "p", maxTokens: 64_000 })).toBe(
+          "hi",
+        );
+      },
+    ),
+  );
+
+  test(
+    "ends at the caller's deadline, and still counts what it used",
+    {
+      timeout: 2000,
+    },
+    () =>
+      open([start], async (llm, usage) => {
+        await expect(
+          llm.complete({
+            prompt: "p",
+            maxTokens: 64_000,
+            signal: AbortSignal.timeout(100),
+          }),
+        ).rejects.toThrow("timeout");
+        expect(usage).toEqual([[11, 1]]);
+      }),
+  );
+});
+
+test("each provider says when a reply was cut off, and only then", async () => {
+  const cutOff = async (
+    llm: typeof anthropicLlm | typeof ollamaLlm,
+    reply: unknown,
+  ) => {
+    let cut = false;
+    await llm({ apiKey: "k", model: "m", fetch: fakeFetch(reply).fn }).complete(
+      {
+        prompt: "p",
+        onCutOff: () => {
+          cut = true;
+        },
+      },
+    );
+    return cut;
+  };
+  const content = [{ type: "text", text: "x" }];
+  const message = { content: "x" };
+  expect([
+    await cutOff(anthropicLlm, { content, stop_reason: "max_tokens" }),
+    await cutOff(anthropicLlm, {
+      content,
+      stop_reason: "model_context_window_exceeded",
+    }),
+    await cutOff(ollamaLlm, { message, done_reason: "length" }),
+    await cutOff(anthropicLlm, { content, stop_reason: "end_turn" }),
+    await cutOff(ollamaLlm, { message, done_reason: "stop" }),
+  ]).toEqual([true, true, true, false, false]);
 });
 
 describe("ollama", () => {

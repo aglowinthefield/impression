@@ -16,12 +16,14 @@ import {
   usageEvents,
 } from "./db/schema.js";
 import {
+  askDream,
   buildDreamPrompt,
   type DreamPlan,
   type ExistingConcept,
   parseDream,
   resolvePlan,
 } from "./dream.js";
+import type { LlmProvider } from "./providers/index.js";
 import { createTestDb } from "./test-db.js";
 import { fakeProviders } from "./test-providers.js";
 import { UsageRecorder } from "./usage.js";
@@ -49,6 +51,8 @@ describe("parseDream", () => {
     expect(parseDream("no idea")).toBeNull();
     expect(parseDream('{"concepts":"x"}')).toBeNull();
     expect(parseDream("{not json}")).toBeNull();
+    // Reading missing memories as none would empty every concept.
+    expect(parseDream('{"concepts":[{"ref":"c1","parent":null}]}')).toBeNull();
   });
 });
 
@@ -58,6 +62,8 @@ describe("resolvePlan", () => {
     ["m2", "id2"],
     ["m3", "id3"],
     ["m4", "id4"],
+    ["m5", "id5"],
+    ["m6", "id6"],
   ]);
   const c = (
     ref: string,
@@ -77,6 +83,7 @@ describe("resolvePlan", () => {
       },
       refs,
       [],
+      new Map(),
     );
     expect(r.concepts.map((x) => [x.ref, x.memoryIds])).toEqual([
       ["n1", ["id1"]],
@@ -97,6 +104,7 @@ describe("resolvePlan", () => {
       },
       refs,
       [],
+      new Map(),
     );
     const parents = Object.fromEntries(
       r.concepts.map((x) => [x.ref, x.parentRef]),
@@ -136,12 +144,155 @@ describe("resolvePlan", () => {
       ],
       links: [],
     };
-    const r = resolvePlan(plan, refs, existing);
+    const r = resolvePlan(plan, refs, existing, new Map());
     expect(r.concepts.map((x) => [x.id, x.name])).toEqual([
       ["old-a", "Auth"],
       ["old-b", "Hook failures"],
       [null, "Something else"],
     ]);
+  });
+
+  describe("when the plan leaves out names and summaries", () => {
+    const old = (id: string, name: string, memoryIds: string[]) => ({
+      id,
+      parentId: null,
+      name,
+      summary: `About ${name}`,
+      memoryIds,
+    });
+    const existing = [
+      old("old-area", "Platform", []),
+      old("old-a", "Auth", ["id1", "id2"]),
+      old("old-b", "Hooks", ["id3", "id4"]),
+    ];
+    const conceptRefs = new Map([
+      ["c1", "old-area"],
+      ["c2", "old-a"],
+      ["c3", "old-b"],
+    ]);
+    const bare = (
+      ref: string,
+      memories: string[],
+      parent: string | null = null,
+    ) => ({ ref, parent, memories });
+    const resolve = (concepts: DreamPlan["concepts"]) =>
+      resolvePlan(
+        { concepts, links: [] },
+        refs,
+        existing,
+        conceptRefs,
+      ).concepts.map((x) => [x.id, x.name, x.summary]);
+
+    test("an existing concept keeps its own, an area without memories included", () => {
+      expect(
+        resolve([
+          bare("c1", []),
+          { ...bare("c2", ["m1", "m2"], "c1"), summary: "New" },
+          bare("c3", ["m3"]),
+        ]),
+      ).toEqual([
+        ["old-area", "Platform", "About Platform"],
+        ["old-a", "Auth", "New"],
+        ["old-b", "Hooks", "About Hooks"],
+      ]);
+    });
+
+    test("they come from the concept with the same members when refs are swapped", () => {
+      expect(
+        resolve([bare("c3", ["m1", "m2"]), bare("c2", ["m3", "m4"])]),
+      ).toEqual([
+        ["old-a", "Auth", "About Auth"],
+        ["old-b", "Hooks", "About Hooks"],
+      ]);
+    });
+
+    test("the ref doesn't name a concept whose members don't match", () => {
+      // c3 holds Auth's memories, so the c2 beside it can't be Auth as well.
+      expect(() =>
+        resolve([bare("c3", ["m1", "m2"]), bare("c2", ["m5"])]),
+      ).toThrow("no name for concept c2");
+      expect(resolve([{ ...bare("c2", ["m5"]), name: "Deploys" }])).toEqual([
+        [null, "Deploys", ""],
+      ]);
+      // The same name isn't enough to keep a summary of other memories.
+      expect(resolve([{ ...bare("c2", ["m5"]), name: "Auth" }])).toEqual([
+        ["old-a", "Auth", ""],
+      ]);
+      // An area whose ref is taken by the concept with its members.
+      expect(() =>
+        resolve([
+          bare("c3", ["m1", "m2"]),
+          bare("c2", []),
+          bare("n1", ["m5"], "c2"),
+        ]),
+      ).toThrow("no name for concept c2");
+    });
+
+    test("a topic that grew a lot keeps its own when its ref and half its members agree", () => {
+      const grown = ["m1", "m3", "m5", "m6"];
+      expect(resolve([bare("c2", grown)])).toEqual([
+        ["old-a", "Auth", "About Auth"],
+      ]);
+      // The ref points elsewhere, to nothing, or to a topic already claimed.
+      const lonely = ["m5", "m6"];
+      expect(() => resolve([bare("c3", ["m1", ...lonely])])).toThrow("no name");
+      expect(() => resolve([bare("n1", grown)])).toThrow("no name");
+      expect(() =>
+        resolve([bare("c3", ["m1", "m2"]), bare("c2", ["m2", ...lonely])]),
+      ).toThrow("no name for concept c2");
+      // An area without members of its own can't vouch for new ones.
+      expect(() => resolve([bare("c1", lonely)])).toThrow("no name");
+    });
+
+    test("less than half of the old members isn't enough", () => {
+      expect(() =>
+        resolvePlan(
+          { concepts: [bare("c1", ["m4"])], links: [] },
+          refs,
+          [old("old-b", "Hooks", ["id4", "id5", "id6"])],
+          new Map([["c1", "old-b"]]),
+        ),
+      ).toThrow("no name for concept c1");
+    });
+
+    test("retired members don't count against a match", () => {
+      const r = resolvePlan(
+        { concepts: [bare("c1", ["m1"])], links: [] },
+        refs,
+        [old("old-a", "Auth", ["id1", "gone1", "gone2", "gone3"])],
+        new Map([["c1", "old-a"]]),
+      );
+      expect(r.concepts.map((x) => [x.id, x.name])).toEqual([
+        ["old-a", "Auth"],
+      ]);
+    });
+
+    test("the ref decides between concepts that match equally well", () => {
+      const r = resolvePlan(
+        { concepts: [bare("c2", ["m1", "m2"])], links: [] },
+        refs,
+        [
+          old("old-a", "Auth", ["id1", "id2", "gone1", "gone2", "gone3"]),
+          old("old-b", "Hooks", ["id1", "id2"]),
+        ],
+        new Map([
+          ["c1", "old-a"],
+          ["c2", "old-b"],
+        ]),
+      );
+      expect(r.concepts.map((x) => [x.id, x.name])).toEqual([
+        ["old-b", "Hooks"],
+      ]);
+    });
+
+    test("a new concept without a name is an error, without a summary it has none", () => {
+      expect(() => resolve([bare("n1", ["m1", "m3"])])).toThrow(
+        "no name for concept n1",
+      );
+      expect(resolve([{ ...bare("n1", ["m1", "m3"]), name: "Login" }])).toEqual(
+        [[null, "Login", ""]],
+      );
+    });
   });
 });
 
@@ -186,6 +337,7 @@ describe("POST /api/dream", () => {
   let bob: string;
   let usage: UsageRecorder;
   let reply: (prompt: string) => string = () => "";
+  let cutOff = false;
   const prompts: string[] = [];
   const project = { key: "github.com/acme/dream" };
   const ids: Record<string, string> = {};
@@ -205,6 +357,7 @@ describe("POST /api/dream", () => {
           inputTokens: 1,
           outputTokens: 1,
         });
+        if (cutOff) req.onCutOff?.();
         return reply(req.prompt);
       },
     };
@@ -258,6 +411,7 @@ describe("POST /api/dream", () => {
   afterAll(() => t.drop());
   beforeEach(() => {
     prompts.length = 0;
+    cutOff = false;
   });
 
   const dreamCall = (token = alice, key = project.key) =>
@@ -422,6 +576,44 @@ describe("POST /api/dream", () => {
     reply = () => "sorry";
     const res = await dreamCall();
     expect(res.status).toBe(502);
+    expect(await conceptsOf("alice")).toEqual(before);
+  });
+
+  test("a plan that would leave no concepts fails and changes nothing", async () => {
+    const before = await conceptsOf("alice");
+    expect(before).not.toEqual([]);
+    for (const plan of [
+      { concepts: [{ ref: "c1", memories: ["m99999"] }] },
+      { concepts: [] },
+    ]) {
+      reply = () => JSON.stringify(plan);
+      const res = await dreamCall();
+      expect(res.status).toBe(502);
+      expect((await res.json()).error).toContain("no concepts");
+      expect(await conceptsOf("alice")).toEqual(before);
+    }
+  });
+
+  test("a model that never finishes hits the deadline with its own error", async () => {
+    const stuck: LlmProvider = {
+      model: "fake",
+      complete: ({ signal }) =>
+        new Promise((_, fail) => {
+          signal?.addEventListener("abort", () => fail(signal.reason));
+        }),
+    };
+    await expect(askDream(stuck, "p", 20)).rejects.toThrow(
+      "the model didn't finish its reply within",
+    );
+  });
+
+  test("a cut-off reply says so and changes nothing, even when it reads as a plan", async () => {
+    const before = await conceptsOf("alice");
+    reply = () => '{"concepts":[]}';
+    cutOff = true;
+    const res = await dreamCall();
+    expect(res.status).toBe(502);
+    expect((await res.json()).error).toContain("cut off");
     expect(await conceptsOf("alice")).toEqual(before);
   });
 
