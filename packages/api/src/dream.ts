@@ -1,5 +1,5 @@
 import { isAgentKey } from "@impression/shared";
-import { and, eq, inArray, not, or, sql } from "drizzle-orm";
+import { and, eq, inArray, not, or, type SQLWrapper, sql } from "drizzle-orm";
 import { Hono } from "hono";
 import { z } from "zod";
 import { findProject } from "./access.js";
@@ -328,7 +328,21 @@ export interface DreamResult {
   uncategorized: number;
 }
 
-/** The memories a run groups: the owner's project memories plus team ones, practices left out. */
+/**
+ * The memories a run groups: the owner's project memories plus team ones,
+ * practices left out. The schedule compares this count with the last run's.
+ */
+export const isGrouped = (
+  projectId: string | SQLWrapper,
+  owner: string | SQLWrapper,
+) =>
+  and(
+    eq(memories.projectId, projectId),
+    inArray(memories.status, ["active", "possibly_stale"]),
+    or(eq(memories.scope, "team"), eq(memories.owner, owner)),
+    not(sql`'practice' = ANY(${memories.tags})`),
+  );
+
 async function loadMemories(
   db: Db,
   projectId: string,
@@ -341,14 +355,7 @@ async function loadMemories(
       tags: memories.tags,
     })
     .from(memories)
-    .where(
-      and(
-        eq(memories.projectId, projectId),
-        inArray(memories.status, ["active", "possibly_stale"]),
-        or(eq(memories.scope, "team"), eq(memories.owner, owner)),
-        not(sql`'practice' = ANY(${memories.tags})`),
-      ),
-    )
+    .where(isGrouped(projectId, owner))
     .orderBy(memories.createdAt, memories.id);
   const ids = rows.map((r) => r.id);
   const paths = new Map<string, Set<string>>();

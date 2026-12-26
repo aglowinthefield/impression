@@ -69,16 +69,16 @@ const add = (n: number, owner = "alice", extra = {}) =>
 
 const ago = (hours: number) => sql`now() - ${`${hours} hours`}::interval`;
 
-/** A finished run that started `hours` ago. */
-const ran = (hours: number, error: string | null = null, owner = "alice") =>
+/** A successful run over 10 memories that started `hours` ago. */
+const ran = (hours: number) =>
   t.db.insert(dreamRuns).values({
     projectId,
-    owner,
+    owner: "alice",
     trigger: "daily",
     model: "x",
+    memories: 10,
     startedAt: ago(hours),
     finishedAt: ago(hours),
-    error,
   });
 
 const due = async () => (await dueDreams(t.db)).map((d) => d.owner);
@@ -90,8 +90,8 @@ test("a person needs enough memories before a first run", async () => {
   expect(await due()).toEqual(["alice"]);
 });
 
-test("changes wait until a day after the last run, however many there are", async () => {
-  await add(30);
+test("changes wait until a day after the last run", async () => {
+  await add(19);
   await ran(23);
   expect(await due()).toEqual([]);
   await t.db.update(dreamRuns).set({ startedAt: ago(25) });
@@ -105,6 +105,41 @@ test("a manual run counts as the day's run", async () => {
   await runDream(t.db, llm, projectId, "alice", "manual");
   await add(1);
   expect(await due()).toEqual([]);
+});
+
+test("a project that doubled since its last run doesn't wait for the day", async () => {
+  // None of these may be counted by one side only, or every look would run again.
+  await add(8);
+  await add(1, "alice", { status: "possibly_stale" });
+  await add(1, "carol", { scope: "team" });
+  await add(20, "alice", { status: "retired" });
+  await add(20, "alice", { tags: ["practice"] });
+  await add(6, "bob");
+  await runDream(t.db, llm, projectId, "alice", "manual");
+  expect(await due()).toEqual([]);
+  await add(9);
+  expect(await due()).toEqual([]);
+  // An import keeps the dates its memories had.
+  await add(1, "alice", { updatedAt: ago(1000) });
+  expect(await due()).toEqual(["alice"]);
+
+  reply = () => "not json";
+  expect(await sweepDreams(t.db, llm)).toBe(0);
+  expect(await due()).toEqual([]);
+
+  reply = () => "";
+  await runDream(t.db, llm, projectId, "alice", "manual");
+  expect(await due()).toEqual([]);
+});
+
+test("a small import with old dates is grouped the next day", async () => {
+  await add(20);
+  await runDream(t.db, llm, projectId, "alice", "manual");
+  await add(5, "alice", { updatedAt: ago(1000) });
+  expect(await due()).toEqual([]);
+  await t.db.update(memories).set({ updatedAt: ago(1000) });
+  await t.db.update(dreamRuns).set({ startedAt: ago(25) });
+  expect(await due()).toEqual(["alice"]);
 });
 
 test("nothing changed means no run, however old the last one", async () => {

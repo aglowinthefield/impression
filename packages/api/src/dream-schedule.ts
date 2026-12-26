@@ -1,7 +1,7 @@
 import { and, desc, eq, isNotNull, sql } from "drizzle-orm";
 import type { Db } from "./db/client.js";
-import { apiTokens, dreamRuns } from "./db/schema.js";
-import { type DreamResult, dream } from "./dream.js";
+import { apiTokens, dreamRuns, memories } from "./db/schema.js";
+import { type DreamResult, dream, isGrouped } from "./dream.js";
 import type { LlmProvider, ModelUsage } from "./providers/index.js";
 import { startSweeps } from "./sweep-timer.js";
 import { costMicros, withUsageContext } from "./usage.js";
@@ -79,10 +79,14 @@ export async function userOf(db: Db, owner: string): Promise<string | null> {
 }
 
 /**
- * People and projects whose concepts are due: a memory a run would read changed
- * since their last successful run, and no run started in the past day. Manual
- * and failed runs hold off the next one too: both are paid for. Retiring a
- * memory counts as a change. An agent's project never dreams: concepts per end
+ * People and projects whose concepts are due: something changed since their last
+ * successful run, and no run started in the past day. Manual and failed runs
+ * hold off the next one too: both are paid for. Retiring a memory is a change,
+ * and so is a different count, since imported memories keep their old dates.
+ *
+ * After a success, twice the memories it grouped don't wait for the day, so a
+ * first run early in an import isn't what someone sees until tomorrow. Each such
+ * run at least doubles the count, so there are only ever a few. An agent's project never dreams: concepts per end
  * user would cost a model call per person.
  */
 export async function dueDreams(
@@ -98,23 +102,26 @@ export async function dueDreams(
     runs as (
       select project_id, owner,
         max(started_at) as last_any,
-        max(started_at) filter (where error is null and finished_at is not null) as last_ok
+        max(started_at) filter (where error is null and finished_at is not null) as last_ok,
+        (array_agg(memories order by started_at desc)
+          filter (where error is null and finished_at is not null))[1] as grouped
       from dream_runs group by project_id, owner
     )
     select p.project_id, p.owner
     from people p
     left join runs r on r.project_id = p.project_id and r.owner = p.owner
-    where (r.last_any is null or r.last_any < now() - interval '1 day')
-      and exists (select 1 from memories m
-        where m.project_id = p.project_id
-          and (m.scope = 'team' or m.owner = p.owner)
-          and not ('practice' = any(m.tags))
-          and m.updated_at > coalesce(r.last_ok, '-infinity'))
-      and (select count(*) from memories m
-        where m.project_id = p.project_id
-          and (m.scope = 'team' or m.owner = p.owner)
-          and m.status in ('active', 'possibly_stale')
-          and not ('practice' = any(m.tags))) >= ${MIN_DREAM_MEMORIES}
+    cross join lateral (select count(*) as n from ${memories}
+      where ${isGrouped(sql`p.project_id`, sql`p.owner`)}) now_has
+    where now_has.n >= ${MIN_DREAM_MEMORIES}
+      and (r.last_any is null
+        or (r.last_any = r.last_ok and now_has.n >= 2 * r.grouped)
+        or (r.last_any < now() - interval '1 day'
+          and (now_has.n is distinct from r.grouped
+            or exists (select 1 from memories m
+              where m.project_id = p.project_id
+                and (m.scope = 'team' or m.owner = p.owner)
+                and not ('practice' = any(m.tags))
+                and m.updated_at > r.last_ok))))
   `);
   return rows.map((r) => ({ projectId: r.project_id, owner: r.owner }));
 }

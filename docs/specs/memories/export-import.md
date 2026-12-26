@@ -58,4 +58,4 @@ AC1 to AC16 run in API and CLI tests against the test database: one database sta
 
 Export makes no model calls: paged reads of the caller's visible memories and their anchors. At a heavy prod user's few thousand memories the file is a few megabytes.
 
-Import makes no LLM calls and one embedding per memory, batched. 5,000 memories of about 80 tokens is 400k tokens, under $0.01 on OpenAI's small embedding model and free on Ollama. The imported memories join the importer's next daily dream there, about $0.02 to $0.06. Storage is the same rows the source server held, minus vectors, sessions and concepts.
+Import makes no LLM calls and one embedding per memory, batched. 5,000 memories of about 80 tokens is 400k tokens, under $0.01 on OpenAI's small embedding model and free on Ollama. The imported memories join the importer's next scheduled dream there, about $0.02 to $0.06 a run. Storage is the same rows the source server held, minus vectors, sessions and concepts.
