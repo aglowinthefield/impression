@@ -184,12 +184,11 @@ test("a label moves just far enough to cover nothing, and stays put when it can"
   const at = { x: 0, y: 0 };
   expect(clearSpot(at, 0, half, [])).toEqual(at);
   const house = { x0: -20, y0: -30, x1: 20, y1: 5 };
-  const p = clearSpot(at, Math.PI / 2, half, [house]);
-  expect(p.y - half.h).toBeGreaterThanOrEqual(house.y1);
-  expect(p.y).toBeLessThan(30);
-  // Nowhere is free, so it stays by what it names.
+  const y = clearSpot(at, Math.PI / 2, half, [house])?.y;
+  expect(y).toBeGreaterThanOrEqual(house.y1 + half.h);
+  expect(y).toBeLessThan(30);
   const all = { x0: -999, y0: -999, x1: 999, y1: 999 };
-  expect(clearSpot(at, 0, half, [all])).toEqual(at);
+  expect(clearSpot(at, 0, half, [all])).toBeNull();
 });
 
 test("the cat sleeps at the house used most this week, and at none when nobody called", () => {
@@ -199,10 +198,17 @@ test("the cat sleeps at the house used most this week, and at none when nobody c
     house(1, { calls: calls(2, 1) }),
     house(2, { calls: calls(3, 2, 1), retired: NOW - DAY / 2 }),
   ];
-  expect(catHouse(some, NOW)).toBe(1);
+  expect(catHouse(some, NOW)).toEqual({ house: 1, tied: false });
   // Before it was retired, and before anybody called.
-  expect(catHouse(some, NOW - 0.6 * DAY)).toBe(2);
+  expect(catHouse(some, NOW - 0.6 * DAY)).toEqual({ house: 2, tied: false });
   expect(catHouse(some, NOW - 9 * DAY)).toBeNull();
+  // Called at as often as the first.
+  const tie = house(3, { calls: calls(5, 4) });
+  expect(catHouse([...some, tie], NOW)).toEqual({ house: 1, tied: true });
+  // Its calls count from noon, and it was built after that.
+  const late = house(4, { built: [NOW], calls: calls(0.2, 0.2, 0.2) });
+  expect(catHouse([late], NOW - 0.1 * DAY)).toBeNull();
+  expect(catHouse([late], NOW)?.house).toBe(0);
 });
 
 test("last evening began at six", () => {

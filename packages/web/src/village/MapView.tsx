@@ -18,6 +18,7 @@ import {
   drawSmoke,
   drawWalker,
   heightOf,
+  houseBox,
   type Scene,
   shapeOf,
 } from "./draw";
@@ -324,6 +325,11 @@ export function MapView({
     const photo = document.createElement("canvas");
     let taken: { c: Camera; scene: Scene } | null = null;
 
+    // Finding room for the signs looks at every house, so it isn't done again while the view slides.
+    let places: Place[] = [];
+    let placedFor: { z: number; standings: Standing[] } | null = null;
+    let shown: Box[] = [];
+
     const tick = (now: number) => {
       frame = requestAnimationFrame(tick);
       const f = flight.current;
@@ -383,7 +389,14 @@ export function MapView({
             taken = { c: { ...c }, scene };
           }
         }
-        placeSigns(signs.current, scene, c, w, h);
+        if (
+          signs.current &&
+          (placedFor?.z !== c.z || placedFor.standings !== scene.standings)
+        ) {
+          places = signPlaces(signs.current, scene, c.z);
+          placedFor = { z: c.z, standings: scene.standings };
+        }
+        shown = putSigns(places, c, w, h);
         if (!flight.current)
           localStorage.setItem(CAMERA_KEY, JSON.stringify(c));
       }
@@ -436,10 +449,11 @@ export function MapView({
         drawMark(actx, kind, 0, 0, p);
         actx.restore();
       };
-      // What words on the map keep off: the edges, the slider and every flag.
+      // What words on the map keep off: the edges, the buttons, the slider and every flag.
       const keepOff: Box[] = [
         { x0: -1e6, y0: -1e6, x1: 0, y1: 1e6 },
         { x0: w - 4, y0: -1e6, x1: 1e6, y1: 1e6 },
+        { x0: -1e6, y0: -1e6, x1: 1e6, y1: 44 },
         { x0: -1e6, y0: h - 60, x1: 1e6, y1: 1e6 },
       ];
       scene.standings.forEach((s, i) => {
@@ -497,17 +511,22 @@ export function MapView({
         const below = at.y + 8;
         const under = c.z < HIGH ? below + tall < h - 60 : above < 44;
         const half = { w: wide / 2, h: tall / 2 };
-        const mid = clearSpot(
-          { x: x + half.w, y: (under ? below : above) + half.h },
-          under ? Math.PI / 2 : -Math.PI / 2,
-          half,
-          keepOff,
-        );
-        const [left, y] = [mid.x - half.w, mid.y - half.h];
-        bubble.toggleAttribute("data-under", under);
-        bubble.style.transform = `translate(${Math.round(left)}px, ${Math.round(y)}px)`;
-        if (!bubble.hidden)
+        const from = (y: number) =>
+          clearSpot(
+            { x: x + half.w, y: y + half.h },
+            y > at.y ? Math.PI / 2 : -Math.PI / 2,
+            half,
+            [...keepOff, ...shown],
+          );
+        const mid = under ? (from(below) ?? from(above)) : from(above);
+        // With no room she says nothing here. The list beside the map says it too.
+        bubble.style.visibility = mid ? "" : "hidden";
+        if (mid && !bubble.hidden) {
+          const [left, y] = [mid.x - half.w, mid.y - half.h];
+          bubble.toggleAttribute("data-under", y > at.y);
+          bubble.style.transform = `translate(${Math.round(left)}px, ${Math.round(y)}px)`;
           words = { x0: left, y0: y, x1: left + wide, y1: y + tall };
+        }
       }
       const caption =
         signs.current?.querySelector<HTMLElement>("[data-caption]");
@@ -525,18 +544,21 @@ export function MapView({
           x1: foot.x + 20 * c.z,
           y1: foot.y,
         };
-        const at = clearSpot(
-          { x: foot.x, y: foot.y + half.h },
-          Math.PI / 2,
-          half,
-          words ? [words, own, ...keepOff] : [own, ...keepOff],
-        );
+        const start = { x: foot.x, y: foot.y + half.h };
+        const at =
+          clearSpot(
+            start,
+            Math.PI / 2,
+            half,
+            words ? [words, own, ...keepOff] : [own, ...keepOff],
+          ) ?? start;
         caption.style.transform = `translate(${Math.round(at.x)}px, ${Math.round(at.y)}px) translate(-50%, -50%)`;
       }
     };
     frame = requestAnimationFrame(tick);
     // Names are wider in their own font, so they are placed again once it is here.
     void document.fonts?.ready.then(() => {
+      placedFor = null;
       stale.current = true;
     });
     return () => cancelAnimationFrame(frame);
@@ -688,6 +710,9 @@ export function MapView({
       }}
       onPointerUp={(e) => {
         const was = fingers.current.delete(e.pointerId);
+        // The map keeps hold of a press, so ask what it was really let go on.
+        const on = document.elementFromPoint(e.clientX, e.clientY);
+        if (!e.currentTarget.contains(on) || on?.closest("button")) return;
         if (was && moved.current < 8) onSelect(houseAt(at(e)));
       }}
       onPointerCancel={(e) => fingers.current.delete(e.pointerId)}
@@ -778,53 +803,67 @@ function turnOf(path: Point[]) {
   return a && b ? Math.atan2(b.y - a.y, b.x - a.x) : 0;
 }
 
-/** Puts every name and sign where it covers no house or flag. */
-export function placeSigns(
-  el: HTMLElement | null,
+/** Where a name or sign goes at one zoom, in pixels from the middle of the land. */
+interface Place extends Point {
+  el: HTMLElement;
+  half: { w: number; h: number };
+  name: boolean;
+  /** False for a sign that would cover a house or flag wherever it stood. */
+  free: boolean;
+}
+
+/** Finds each sign a place that covers no house, flag or other sign. */
+export function signPlaces(
+  el: HTMLElement,
   { layout, houses, standings }: Scene,
-  c: Camera,
-  w: number,
-  h: number,
-) {
-  if (!el) return;
-  const high = c.z < HIGH;
-  el.dataset.height = high ? "high" : c.z < 1 ? "middle" : "low";
-  const names: { x: number; y: number; half: number }[] = [];
-  // Houses and their flags, measured in pixels from the middle of the land, so
-  // moving the view never moves a sign against its lane.
+  z: number,
+): Place[] {
+  const high = z < HIGH;
+  el.dataset.height = high ? "high" : z < 1 ? "middle" : "low";
   const taken: Box[] = high
     ? []
     : layout.plots.flatMap((p, i) => {
         const s = standings[i];
-        if (!s?.built) return [];
-        const tall = heightOf(shapeOf(houses[i] as House)) * 1.15 * c.z;
-        const flag = s.doubted || s.objects || s.isNew ? 24 : 0;
+        const h = houses[i];
+        if (!s?.built || !h) return [];
+        const b = houseBox(h, s, p);
+        // Marks stand on the roof and don't grow with it.
+        const mark = s.doubted || s.objects || s.isNew;
+        const roof = (p.y - heightOf(shapeOf(h)) - 3) * z;
         return [
           {
-            x0: (p.x - 21) * c.z,
-            y0: p.y * c.z - tall - flag,
-            x1: (p.x + 21) * c.z + flag / 3,
-            y1: (p.y + 6) * c.z,
+            x0: b.x0 * z,
+            y0: mark ? Math.min(b.y0 * z, roof - 25) : b.y0 * z,
+            x1: mark ? Math.max(b.x1 * z, (p.x + 12) * z + 17) : b.x1 * z,
+            y1: b.y1 * z,
           },
         ];
       });
-  for (const s of el.querySelectorAll<HTMLElement>("[data-x]")) {
+  return [...el.querySelectorAll<HTMLElement>("[data-x]")].map((s) => {
     const name = s.classList.contains("village-name");
-    if (high && !name) continue;
-    const at = { x: Number(s.dataset.x) * c.z, y: Number(s.dataset.y) * c.z };
+    const at = { x: Number(s.dataset.x) * z, y: Number(s.dataset.y) * z };
     const half = { w: s.offsetWidth / 2, h: s.offsetHeight / 2 };
-    if (!name) {
-      Object.assign(at, clearSpot(at, Number(s.dataset.turn), half, taken));
-      taken.push({
-        x0: at.x - half.w,
-        y0: at.y - half.h,
-        x1: at.x + half.w,
-        y1: at.y + half.h,
-      });
-    }
+    if (name || high) return { el: s, half, name, free: name, ...at };
+    const spot = clearSpot(at, Number(s.dataset.turn), half, taken);
+    if (spot) taken.push(around(spot, half));
+    return { el: s, half, name, free: spot !== null, ...(spot ?? at) };
+  });
+}
+const around = (p: Point, half: { w: number; h: number }): Box => ({
+  x0: p.x - half.w,
+  y0: p.y - half.h,
+  x1: p.x + half.w,
+  y1: p.y + half.h,
+});
+
+/** Moves names and signs along with the view. Gives back what each one in view covers. */
+function putSigns(places: Place[], c: Camera, w: number, h: number): Box[] {
+  const names: { x: number; y: number; half: number }[] = [];
+  const shown: Box[] = [];
+  for (const { el, half, name, free, ...at } of places) {
     let x = at.x - c.x * c.z + w / 2;
     let y = at.y - c.y * c.z + h / 2;
-    let hidden = x < -90 || y < -40 || x > w + 90 || y > h + 60;
+    let hidden = !free || x < -90 || y < -40 || x > w + 90 || y > h + 60;
     if (name) {
       // A village in view keeps its whole name in view, and names never cover each other.
       if (x > 0 && x < w && half.w * 2 < w - 12)
@@ -834,11 +873,14 @@ export function placeSigns(
         (n) => Math.abs(n.x - x) < n.half + half.w && Math.abs(n.y - y) < 30,
       );
       if (!hidden) names.push({ x, y, half: half.w });
+      // A name stands above its point, a sign is centred on it.
+      y -= half.h + 10;
     }
-    // A name stands on its point, a sign is centred on it.
-    s.style.transform = `translate(${Math.round(x)}px, ${Math.round(y)}px) translate(-50%, ${name ? "-100%" : "-50%"})`;
-    s.style.visibility = hidden ? "hidden" : "";
+    el.style.transform = `translate(${Math.round(x)}px, ${Math.round(y)}px) translate(-50%, -50%)`;
+    el.style.visibility = hidden ? "hidden" : "";
+    if (!hidden) shown.push(around({ x, y }, half));
   }
+  return shown;
 }
 
 /** A quick circle round a house, not quite closed. */

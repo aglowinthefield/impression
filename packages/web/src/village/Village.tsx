@@ -420,7 +420,7 @@ function Standing({
           found={useMemo(() => (found ? new Set(found.houses) : null), [found])}
           robin={robin}
           robinSays={robinSays}
-          cat={cat}
+          cat={cat?.house ?? null}
           loudVisit={loud}
           start={start}
           arrive={project !== ""}

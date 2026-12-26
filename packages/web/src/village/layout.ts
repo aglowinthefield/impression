@@ -55,13 +55,13 @@ export interface Box {
   x1: number;
   y1: number;
 }
-/** The nearest place to `at` where a label covers nothing in the way, looking first towards `turn`. */
+/** The nearest place to `at` where a label covers nothing in the way, looking first towards `turn`. Null when there is none. */
 export function clearSpot(
   at: Point,
   turn: number,
   half: { w: number; h: number },
   boxes: Box[],
-): Point {
+): Point | null {
   const far = 120;
   const hits = (p: Point, more: number) => (b: Box) =>
     p.x + half.w + more > b.x0 &&
@@ -77,7 +77,7 @@ export function clearSpot(
       };
       if (!near.some(hits(p, 0))) return p;
     }
-  return at;
+  return null;
 }
 
 export const HOME = "home";

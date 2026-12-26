@@ -1,5 +1,6 @@
 import type { House } from "./data";
 import {
+  type Box,
   dice,
   hash,
   type Layout,
@@ -31,6 +32,21 @@ const BODY: Record<Shape, [number, number, number, number]> = {
   barn: [20, 10, 9, 15],
 };
 export const heightOf = (s: Shape) => BODY[s][1] + BODY[s][2];
+
+const growth = (s: Standing) => 0.86 + Math.min(1, s.uses / 90) * 0.5;
+/** All the land a drawn house may cover, with its lean-tos, sails, chimney, drifts and fence. */
+export function houseBox(h: House, s: Standing, at: Point): Box {
+  const [w, wall, gable, deep] = BODY[shapeOf(h)];
+  const x = (w + deep * 0.8) / 2;
+  const leanTos = 8 * Math.min(2, s.versions - 1);
+  const k = growth(s);
+  return {
+    x0: at.x - k * (x + Math.max(8, leanTos) + 2),
+    y0: at.y - k * (wall + gable + 13),
+    x1: at.x + k * (x + deep * 0.2 + 8),
+    y1: at.y + k * 7,
+  };
+}
 
 /** Draws with a slightly unsteady hand. The same seed gives the same line. */
 function pen(ctx: Ctx, seed: number, shake = 0.55) {
@@ -86,7 +102,7 @@ export function drawHouse(
 ) {
   const seed = hash(h.root);
   const kind = shapeOf(h);
-  const scale = grown * (0.86 + Math.min(1, s.uses / 90) * 0.5);
+  const scale = grown * growth(s);
   ctx.save();
   ctx.translate(at.x, at.y);
   ctx.scale(scale, scale);
@@ -347,7 +363,7 @@ function drawDistantHouse(
   grown: number,
 ) {
   const [w, wall, gable, deep] = BODY[shapeOf(h)];
-  const scale = grown * (0.86 + Math.min(1, s.uses / 90) * 0.5);
+  const scale = grown * growth(s);
   const x = at.x - ((w + deep) / 2) * scale;
   const wide = (w + deep) * scale;
   if (s.gone) {

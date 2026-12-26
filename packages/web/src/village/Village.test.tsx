@@ -8,8 +8,9 @@ import {
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { App } from "../App";
 import { unpack, type VillageMap, type Words } from "./data";
+import { houseBox } from "./draw";
 import { layOut } from "./layout";
-import { birdAt, placeSigns } from "./MapView";
+import { birdAt, signPlaces } from "./MapView";
 import { paletteFor } from "./palette";
 import { standing } from "./state";
 
@@ -108,6 +109,8 @@ beforeEach(() => {
   vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(900);
   vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(600);
   vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
+  // It has no layout either: what is let go is let go on the map.
+  document.elementFromPoint = () => document.querySelector(".land canvas");
   Element.prototype.scrollTo ??= () => {};
   Element.prototype.scrollIntoView ??= () => {};
   vi.stubGlobal(
@@ -555,21 +558,102 @@ test("a lane's sign covers no house or flag", () => {
     found: null,
     rise: () => 1,
   };
+  let free = 0;
   for (const z of [0.7, 1, 1.7]) {
-    placeSigns(signs, scene, { x: 0, y: 0, z }, 0, 0);
-    for (const s of signs.children) {
-      const [x = 0, y = 0] = (
-        (s as HTMLElement).style.transform.match(/-?\d+/g) ?? []
-      ).map(Number);
-      for (const p of layout.plots) {
-        // From the doorstep to the top of the flag.
-        const beside = Math.abs(x - p.x * z) >= 30 + 15 * z;
-        const below = y - 11 >= p.y * z - 1;
-        const above = y + 11 <= (p.y - 19) * z - 17;
+    for (const q of signPlaces(signs, scene, z)) {
+      if (!q.free) continue;
+      free++;
+      layout.plots.forEach((p, i) => {
+        const b = houseBox(
+          data.houses[i] as (typeof data.houses)[number],
+          scene.standings[i] as (typeof scene.standings)[number],
+          p,
+        );
+        const beside = q.x + 30 <= b.x0 * z || q.x - 30 >= b.x1 * z;
+        const below = q.y - 11 >= b.y1 * z;
+        // Clear of the flag as well.
+        const above = q.y + 11 <= (p.y - 22) * z - 17;
         expect(beside || below || above).toBe(true);
-      }
+      });
     }
   }
+  expect(free).toBeGreaterThan(0);
+  // Bigger than any gap there is, so it waits until there is room.
+  vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(9000);
+  vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(9000);
+  expect(signPlaces(signs, scene, 1).some((q) => q.free)).toBe(false);
+});
+
+test("the robin's words keep off names, and sliding the view measures no sign again", async () => {
+  const ink: unknown = new Proxy(() => ink, {
+    get: (_, key) => (key === Symbol.toPrimitive ? () => 0 : ink),
+    set: () => true,
+  });
+  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(
+    ink as null,
+  );
+  vi.stubGlobal("Path2D", class {});
+  const measured = vi
+    .spyOn(HTMLElement.prototype, "offsetWidth", "get")
+    .mockReturnValue(200);
+  vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(50);
+  // The whole of a village above her words and one name across the way.
+  localStorage.setItem(
+    "impression.village.camera",
+    JSON.stringify({ x: 0, y: 0, z: 0.5 }),
+  );
+  render(<App />);
+  const words = await screen.findByText(/Bo says this is wrong/);
+  const name = await waitFor(() => {
+    const el = document.querySelector<HTMLElement>(".village-name");
+    expect(el?.style.transform).toBeTruthy();
+    expect(words.style.transform).toBeTruthy();
+    return el as HTMLElement;
+  });
+  const spot = (el: HTMLElement) =>
+    (el.style.transform.match(/-?\d+/g) ?? []).map(Number) as [number, number];
+  const [nx, ny] = spot(name);
+  const [x, y] = spot(words);
+  expect(name.style.visibility).toBe("");
+  expect(
+    x >= nx + 100 || x + 200 <= nx - 100 || y >= ny + 25 || y + 50 <= ny - 25,
+  ).toBe(true);
+
+  const signs = () =>
+    measured.mock.contexts.filter((el) =>
+      (el as HTMLElement).matches("[data-x]"),
+    ).length;
+  const before = signs();
+  const land = screen.getByRole("application");
+  const at = { pointerId: 1, clientX: 0, clientY: 0 };
+  land.setPointerCapture = () => {};
+  fireEvent.pointerDown(land, at);
+  fireEvent.pointerMove(land, { ...at, clientX: 40 });
+  await waitFor(() => expect(spot(name)[0]).toBe(nx + 40));
+  expect(signs()).toBe(before);
+});
+
+test("a press let go on the robin's words picks nothing behind them", async () => {
+  render(<App />);
+  const land = await screen.findByRole("application");
+  land.setPointerCapture = () => {};
+  const over = { pointerId: 1, clientX: 0, clientY: 0, pointerType: "mouse" };
+  for (let x = -450; x < 450 && !land.querySelector(".caption"); x += 20)
+    for (let y = -300; y < 300 && !land.querySelector(".caption"); y += 20)
+      fireEvent.pointerMove(
+        land,
+        Object.assign(over, { clientX: x, clientY: y }),
+      );
+  const words = screen.getByText(/Bo says this is wrong/);
+  const onMap = document.elementFromPoint;
+  document.elementFromPoint = () => words;
+  fireEvent.pointerDown(land, over);
+  fireEvent.pointerUp(land, over);
+  expect(location.search).toBe("");
+  document.elementFromPoint = onMap;
+  fireEvent.pointerDown(land, over);
+  fireEvent.pointerUp(land, over);
+  expect(location.search).toContain("house=");
 });
 
 test("the panel says why the cat sleeps where it does", async () => {
@@ -577,7 +661,13 @@ test("the panel says why the cat sleeps where it does", async () => {
   if (first) first.calls = [364, 2];
   history.replaceState(null, "", "/?house=m1");
   render(<App />);
-  expect(await screen.findByText(/The cat sleeps here/)).toBeTruthy();
+  expect(await screen.findByText(/the one they used most/)).toBeTruthy();
+  cleanup();
+  if (map.houses[1]) map.houses[1].calls = [364, 2];
+  render(<App />);
+  expect(
+    await screen.findByText(/one of the most used this week/),
+  ).toBeTruthy();
 });
 
 test("with reduced motion the robin is there at once", () => {
