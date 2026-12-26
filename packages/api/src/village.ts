@@ -255,7 +255,7 @@ async function readMap(
            WHERE k = ANY(m.tags) ORDER BY n LIMIT 1) AS kind,
           m.scope, m.owner = ${me} AS mine, ${seconds("m.updated_at")} AS tended,
           m.status = 'possibly_stale' AS doubted,
-          CASE WHEN m.status = 'possibly_stale' THEN ${last("flagged", "e.principal")} END AS doubt_by,
+          CASE WHEN m.status = 'possibly_stale' THEN ${last("flagged", "CASE WHEN e.actor <> 'check' THEN e.principal END")} END AS doubt_by,
           CASE WHEN m.status = 'possibly_stale' THEN ${last("flagged", at)} END AS doubt_at,
           CASE WHEN ${objects} THEN coalesce(${last("objected", at)}, ${seconds("m.updated_at")}) END AS objects_at,
           CASE WHEN m.status = 'retired' THEN coalesce(${last("retired", at)}, ${seconds("m.updated_at")}) END AS retired_at
@@ -466,7 +466,7 @@ async function readWords(
       agent: string | null;
       at: string;
     }>(sql`
-      SELECT e.id, e.memory_id AS memory, e.kind, e.reason, e.principal, e.detail->>'agent' AS agent,
+      SELECT e.id, e.memory_id AS memory, e.kind, e.reason, CASE WHEN e.actor <> 'check' THEN e.principal END AS principal, e.detail->>'agent' AS agent,
         CASE WHEN ${REWORDED} THEN e.detail->>'before' END AS before, ${seconds("e.created_at")} AS at
       FROM memory_events e
       WHERE e.memory_id IN (${ids}) AND e.undone_by IS NULL

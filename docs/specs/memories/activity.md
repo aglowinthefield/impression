@@ -33,7 +33,7 @@ Memories change without anyone reviewing them. Extraction adds, merges and super
   - a rewrite by the staleness check, or a supersede: the older memory is active again and the newer one is retired;
   - a retire, by the check or a person: the memory is active again.
   A keep, a dream run and an undo have no undo.
-- AC7: After an undo the entry is marked undone and offers no second undo. The undo appears as its own entry.
+- AC7: After an undo the entry is marked undone and offers no second undo. The undo appears as its own entry. Undoing a replacement adds one on each memory it brings back too.
 - AC8: Undo is refused, with a message saying the memory changed since, when the memory has a later entry that isn't undone.
 - AC9: Undo is offered only to the memory's author, matching who can retire it. Others see the entry without it.
 - AC10: A filter narrows the list to one source: extraction, staleness check, dreaming, or people.

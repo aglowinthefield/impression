@@ -93,6 +93,8 @@ If the code breaks a memory that gives a reason and no commit message answers it
 
 A rewrite preserves the previous version as history.
 
+A memory without file references is never checked on its own. When a check rewrites or retires a memory, the server compares the same code with the most similar memory without any, and flags it if that code shows it wrong too. This [second look](specs/memories/second-look.md) happens once, after the CLI has its answer, and can only flag.
+
 Only references verified in this checkout advance to `HEAD`. The API records outcomes and undo data in `memory_events`.
 
 Failed checks change nothing. Conflicts with an edit or another check return 409.
