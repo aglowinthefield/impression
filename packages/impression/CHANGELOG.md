@@ -2,6 +2,26 @@
 
 What changed in each release of `@aglowinthefield/impression`, for people who use it. pi shows the new entries once, at the first session after an update.
 
+## 0.14.0
+
+### Minor Changes
+
+- In pi, the first prompt after a quiet spell no longer goes without its memories. When the server takes more than two seconds to wake, your prompt still starts on time and the memories follow while the agent works, unless you have moved on by then.
+
+### Patch Changes
+
+- Setup now tells you when an agent still needs installing instead of saying you're done, and exits with an error so a script can tell. On a server without GitHub sign-in it shows how to sign in with a token.
+- An empty session, `impression list` and the dashboard show how to save your first decision. The dashboard also shows how to sign in to your own server with a token.
+- The Memories filters and notes fit a phone screen, and a very long word no longer stretches the page.
+- In the Village, Escape returns from a house to your search results. Press it again to clear the search.
+- Undo no longer gets stuck when Impression groups memories or when you permanently delete a memory.
+- Forgetting an end user no longer gets stuck if you delete or undo a memory at the same time.
+- Search no longer uses outdated wording after a merge or when you edit a memory during import or indexing.
+- Impression is more likely to remember a correction or a lasting rule without keeping the task that prompted it.
+- A security fix, mostly for Windows: setup and update no longer run programs that a repo brings along, and a server can't start one when you sign in. Run setup and updates from outside any repo you don't trust.
+- Sign-in stops if a server sends you anywhere but GitHub's own page to enter your code.
+- If you run an Impression server, update it now for a security fix and check your GitHub projects in the self-hosting guide.
+
 ## 0.13.0
 
 ### Minor Changes
