@@ -4,7 +4,7 @@ import { createDb } from "./db/client.js";
 
 const name = process.argv[2];
 if (!name) {
-  console.error("usage: pnpm --filter @impression/api token:create <name>");
+  console.error("usage: token:create <name>");
   process.exit(1);
 }
 const { db, close } = createDb(loadConfig().databaseUrl);

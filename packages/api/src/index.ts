@@ -11,6 +11,13 @@ import { createProviders } from "./providers/index.js";
 import { UsageRecorder } from "./usage.js";
 import { Webhooks } from "./webhook-sender.js";
 
+// Node normally re-raises these signals to exit. Linux ignores that default
+// action for PID 1, so Docker would have to send SIGKILL after its timeout.
+if (process.pid === 1) {
+  process.once("SIGTERM", () => process.exit(143));
+  process.once("SIGINT", () => process.exit(130));
+}
+
 const config = loadConfig();
 // The built web UI, if present (`pnpm --filter @impression/web build`).
 const webDir =

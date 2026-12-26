@@ -8,7 +8,7 @@ Set `OPENAI_API_KEY` and `ANTHROPIC_API_KEY` in your environment, then run these
 
 ```sh
 docker compose up -d --build --wait
-docker compose exec api pnpm --filter @impression/api token:create me
+docker compose exec api admin token:create me
 ```
 
 Compose starts Postgres with pgvector and the API. The API applies migrations and serves the dashboard at [localhost:3000](http://localhost:3000).
@@ -23,6 +23,17 @@ npx @aglowinthefield/impression setup
 ```
 
 The [agent plugins](using-impression.md#agent-plugins) use the saved server and token. To work with teammates, [enable GitHub sign-in](#github-sign-in) rather than sharing your admin token. To run the API from source, follow the [development guide](development.md).
+
+### Run admin commands
+
+This guide shows commands such as `admin waitlist list` as you would run them inside the container. From your own machine, use one of these forms:
+
+```sh
+docker compose exec api admin waitlist list
+fly ssh console -C "admin waitlist list"
+```
+
+The image no longer includes pnpm. If you run from a source checkout instead, replace `admin` with `pnpm --filter @impression/api`.
 
 ## Configuration
 
@@ -62,9 +73,9 @@ EMBEDDING_MODEL=nomic-embed-text
 
 Run `docker compose up -d --build api`. This changes search only. To use Ollama for extraction too, set `LLM_PROVIDER=ollama` and `LLM_MODEL` in the API environment.
 
-If the embedding provider was unavailable, keyword search still finds memories saved without a vector. Once the provider works, run `pnpm --filter @impression/api db:reembed` in the API environment. It only fills missing vectors.
+If the embedding provider was unavailable, keyword search still finds memories saved without a vector. Once the provider works, run `admin db:reembed` in the API environment. It only fills missing vectors.
 
-Don't mix embedding models in one database. To move from local Ollama to OpenAI, restore a data-only `pg_dump` into a migrated database, excluding the `drizzle` schema. Keep `api_tokens`: sign-in uses it to refuse a name someone else has used. In the destination, set `embedding` to null on `memories` and `proposals`, then run `db:reembed` with `EMBEDDING_PROVIDER=openai`.
+Don't mix embedding models in one database. To move from local Ollama to OpenAI, restore a data-only `pg_dump` into a migrated database, excluding the `drizzle` schema. Keep `api_tokens`: sign-in uses it to refuse a name someone else has used. In the destination, set `embedding` to null on `memories` and `proposals`, then run `admin db:reembed` with `EMBEDDING_PROVIDER=openai`.
 
 </details>
 
@@ -75,7 +86,7 @@ Don't mix embedding models in one database. To move from local Ollama to OpenAI,
 
 Impression calls this process dreaming. It groups one person's project memories into concepts, leaving out practices and other people's private memories. A group keeps its ID if most members stay together and keeps its name for small changes.
 
-The **Memories** tab lists concepts and the last grouping time. Choose **Regroup** to run it now, or run `pnpm --filter @impression/api db:dream <project-key-or-name> <owner>`.
+The **Memories** tab lists concepts and the last grouping time. Choose **Regroup** to run it now, or run `admin db:dream <project-key-or-name> <owner>`.
 
 To regroup via the API, use `POST /api/dream?project=<key>`. List concepts with `GET /api/dream?project=<key>` and filter by concept with `GET /api/memories?concept=<id>`. Use `none` to find ungrouped memories.
 
@@ -114,7 +125,7 @@ Use the [Dockerfile](../Dockerfile) with a Postgres database such as [Neon](#run
 fly launch --copy-config --no-deploy --name my-impression
 fly secrets set DATABASE_URL='postgres://...neon.tech/neondb?sslmode=require' OPENAI_API_KEY=sk-... ANTHROPIC_API_KEY=sk-ant-...
 fly deploy
-fly ssh console -C "pnpm --filter @impression/api token:create me"
+fly ssh console -C "admin token:create me"
 ```
 
 Sign in with `impression login --url https://my-impression.fly.dev --token imp_...`. The [Fly configuration](../fly.toml) keeps one machine running so the session-start hook doesn't time out on a cold start.
@@ -153,12 +164,12 @@ People without access join the waitlist instead of getting a token when they sig
 Run the command you need, replacing `alice` or `bob` with a GitHub login:
 
 ```sh
-pnpm --filter @impression/api waitlist list
-pnpm --filter @impression/api waitlist approve alice
-pnpm --filter @impression/api waitlist remove bob
+admin waitlist list
+admin waitlist approve alice
+admin waitlist remove bob
 ```
 
-On Fly, wrap each command in `fly ssh console -C "..."`. The list shows waiting accounts first, oldest first. The `waitlist-waiting` [Grafana alert](../ops/grafana/alerts.json) stays active while anyone waits.
+The list shows waiting accounts first, oldest first. The `waitlist-waiting` [Grafana alert](../ops/grafana/alerts.json) stays active while anyone waits.
 
 Approval prints the public email. Impression sends no email, so contact approved users yourself.
 
@@ -225,7 +236,7 @@ Expect one row. At the next successful GitHub check (normally within ten minutes
 <details>
 <summary>Transfer ownership or process an old review queue</summary>
 
-To move memories from a token name to a GitHub login or handle a rename, run `pnpm --filter @impression/api owner:rename <old-name> <new-login>`.
+To move memories from a token name to a GitHub login or handle a rename, run `admin owner:rename <old-name> <new-login>`.
 
 Have the person sign in under the new login before you run it. If you move memories to a login first, sign-in refuses that login until you give it to their account, as below.
 
@@ -243,9 +254,9 @@ SELECT DISTINCT owner FROM (
 ) o WHERE lower(owner) = lower('<login>');
 ```
 
-Stop the API and workers and let outstanding requests finish before either procedure. Restart them when done.
+Stop the API and workers and let outstanding requests finish before either procedure. With Compose, use `docker compose run --rm api admin owner:rename ...` while the API is stopped. On Fly, run the command on a maintenance machine with the same image and database settings. Restart the API and workers when done.
 
-**Free a name** for whoever signs in with it next. Run `pnpm --filter @impression/api owner:rename --free <login>`. In one transaction it moves each spelling's data and account to a new name it checks is unused, revokes all the old tokens and moves them off the login. Keep the archive names it prints. Never reuse an archive name, even when freeing the same login again.
+**Free a name** for whoever signs in with it next. Run `admin owner:rename --free <login>`. In one transaction it moves each spelling's data and account to a new name it checks is unused, revokes all the old tokens and moves them off the login. Keep the archive names it prints. Never reuse an archive name, even when freeing the same login again.
 
 **Give a name to an account**, with everything saved under it. Only do this if the data is that person's. `<github-id>` is the `id` at `https://api.github.com/users/<login>`. If a spelling differs from the login, move it to the login with `owner:rename` too.
 
@@ -259,7 +270,7 @@ UPDATE users SET login = login || ' (archived ' || gen_random_uuid() || ')'
   WHERE lower(login) = lower('<login>') AND github_id <> <github-id>;
 ```
 
-If your server used the old review queue, preview pending proposals with `pnpm --filter @impression/api db:accept-backlog --dry-run`. Omit `--dry-run` to accept proposals at or above their owner's confidence threshold and drop those below.
+If your server used the old review queue, preview pending proposals with `admin db:accept-backlog --dry-run`. Omit `--dry-run` to accept proposals at or above their owner's confidence threshold and drop those below.
 
 `--limit N` processes the oldest N. Failed checks leave proposals pending, and three consecutive failures stop the run.
 
@@ -272,7 +283,7 @@ For an agent such as a support bot, run a separate instance.
 <details>
 <summary>Identify people, save conversations, and delete a person's data</summary>
 
-Create a token for the agent with `pnpm --filter @impression/api token:create rabbit`. Use `agent:rabbit` as its project key. Only manual tokens can use `agent:` projects or send the `X-Impression-End-User` header.
+Create a token for the agent with `admin token:create rabbit`. Use `agent:rabbit` as its project key. Only manual tokens can use `agent:` projects or send the `X-Impression-End-User` header.
 
 Send `X-Impression-End-User: 42` on every request for person `42`. The request acts as `rabbit/42` and sees only that person's memories plus team memories. Without the header the request acts as the agent itself.
 
