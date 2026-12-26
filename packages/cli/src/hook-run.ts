@@ -80,25 +80,26 @@ export async function sessionStartOutput(
   client: ApiClient,
   config: { url: string; showChanges?: boolean },
 ): Promise<string | null> {
+  let outage: string | null = null;
   const start = await sessionStart(client, hookCwd(input), {
     session: hookSessionId(input),
     agent: sessionAgent(agent),
     showChanges: showsNotice(agent) ? config.showChanges : undefined,
+    onNoAnswer: () => {
+      if (showsNotice(agent)) outage = outageNotice();
+    },
   });
   const lines = showsNotice(agent) ? acceptChanges(start?.changes) : [];
   return formatSessionStart(
     agent,
     start?.context ?? null,
     noticeOf([
-      start
-        ? sessionStartNotice(
-            start,
-            config.url,
-            !input.source || input.source === "startup",
-          )
-        : showsNotice(agent)
-          ? outageNotice()
-          : null,
+      outage,
+      sessionStartNotice(
+        start,
+        config.url,
+        !input.source || input.source === "startup",
+      ),
       ...lines,
     ]),
   );

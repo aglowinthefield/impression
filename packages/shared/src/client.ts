@@ -13,6 +13,15 @@ export interface FullApiClient extends ApiClient {
   delete(path: string): Promise<unknown>;
 }
 
+/** The server refused a request, or never answered it: then there is no `status`. */
+export class ApiError extends Error {
+  readonly status?: number;
+  constructor(message: string, opts: { status?: number; cause?: unknown }) {
+    super(message, { cause: opts.cause });
+    this.status = opts.status;
+  }
+}
+
 declare const __IMPRESSION_VERSION__: string | undefined;
 
 /**
@@ -41,19 +50,28 @@ export function createClient(
     body?: unknown,
     signal?: AbortSignal,
   ) => {
-    const res = await fetchImpl(`${root}/api${path}`, {
-      method,
-      headers: {
-        authorization: `Bearer ${token}`,
-        "content-type": "application/json",
-        "x-impression-client": from,
-      },
-      body: body === undefined ? undefined : JSON.stringify(body),
-      signal,
-    }).catch((cause) => {
-      throw new Error(`Can't reach ${root}`, { cause });
-    });
-    const text = await res.text();
+    const url = `${root}/api${path}`;
+    const headers = {
+      authorization: `Bearer ${token}`,
+      "content-type": "application/json",
+      "x-impression-client": from,
+    };
+    // Throws here for an address or token that can't be sent, which isn't the server's doing.
+    if (!/^https?:/.test(new Request(url, { headers }).url))
+      throw new Error(`Not a web address: ${root}`);
+    let res: Response;
+    let text: string;
+    try {
+      res = await fetchImpl(url, {
+        method,
+        headers,
+        body: body === undefined ? undefined : JSON.stringify(body),
+        signal,
+      });
+      text = await res.text();
+    } catch (cause) {
+      throw new ApiError(`Can't reach ${root}`, { cause });
+    }
     let json: unknown = null;
     try {
       json = JSON.parse(text);
@@ -66,7 +84,9 @@ export function createClient(
       // Every client (CLI, MCP, pi) shows this, so a refused token says how to recover.
       const fix =
         res.status === 401 ? ". Run `impression login` to sign in again." : "";
-      throw new Error(`Impression API ${res.status}: ${msg}${fix}`);
+      throw new ApiError(`Impression API ${res.status}: ${msg}${fix}`, {
+        status: res.status,
+      });
     }
     return json;
   };

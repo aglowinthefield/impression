@@ -78,8 +78,8 @@ export function claimRecheck(
       try {
         prev = Number(readFileSync(file, "utf8"));
       } catch {}
-      if (Number.isFinite(prev) && now - prev < (opts.everyMs ?? HOUR))
-        return false;
+      // A time far in the future came from a wrong clock, and doesn't hold.
+      if (Math.abs(now - prev) < (opts.everyMs ?? HOUR)) return false;
       const tmp = `${file}.${process.pid}.tmp`;
       writeFileSync(tmp, String(now));
       renameSync(tmp, file);

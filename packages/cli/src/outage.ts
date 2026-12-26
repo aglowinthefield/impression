@@ -9,10 +9,10 @@ const HOUR = 60 * 60 * 1000;
 const OUTAGE_NOTICE =
   "Impression hasn't loaded any memories for over an hour. To see why, run: npx @aglowinthefield/impression status";
 
-/** Holds when session start first failed. Gone once the server answers anything. */
+/** Holds when session start first got no answer. Gone once the server answers. */
 const sincePath = () => join(dirname(configPath()), "failing-since");
 
-/** The server answered a session start or a prompt, so the next failure starts a new hour. */
+/** The server answered, so the next failure starts a new hour. */
 export function endOutage(): void {
   try {
     rmSync(sincePath(), { force: true });
@@ -20,9 +20,9 @@ export function endOutage(): void {
 }
 
 /**
- * Call when session start got no memories from the server, in a session that can show
- * the person a line. Returns that line once this has gone on for an hour, at most once
- * a day per machine. Nobody watches a subagent, so there it does nothing. Never throws.
+ * Call when session start got no answer from the server, in a session that can show the
+ * person a line. Returns that line once this has gone on for an hour, at most once a day
+ * per machine. Nobody watches a subagent, so there it does nothing. Never throws.
  */
 export function outageNotice(): string | null {
   try {
@@ -30,12 +30,16 @@ export function outageNotice(): string | null {
     if (sessionMode() === "read" || process.env.PI_SUBAGENT_CHILD) return null;
     const now = Date.now();
     const file = sincePath();
-    mkdirSync(dirname(file), { recursive: true });
+    let since = 0;
     try {
-      writeFileSync(file, String(now), { flag: "wx" });
-      return null;
+      since = Number(readFileSync(file, "utf8"));
     } catch {}
-    const since = Number(readFileSync(file, "utf8")) || now;
+    // None yet, or not a time in the past: this is the first failure.
+    if (!(since > 0 && since <= now)) {
+      mkdirSync(dirname(file), { recursive: true });
+      writeFileSync(file, String(now));
+      return null;
+    }
     if (now - since < HOUR) return null;
     return claimRecheck("outage-notice", { now, everyMs: 24 * HOUR })
       ? OUTAGE_NOTICE

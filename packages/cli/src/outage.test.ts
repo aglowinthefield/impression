@@ -1,5 +1,5 @@
 /** The line that tells the person their agents have had no memories for a while. */
-import { mkdtempSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -17,15 +17,16 @@ const LINE = JSON.stringify({
 });
 
 const cwd = mkdtempSync(join(tmpdir(), "imp-outage-"));
-const refuse = async () => {
-  throw new Error("fetch failed");
-};
-const down: ApiClient = { get: refuse, post: refuse };
+const answers = (status: number, url = "http://imp", token = "imp_t") =>
+  createClient(url, token, async () => new Response("{}", { status }));
+const down = createClient("http://imp", "imp_t", async () => {
+  throw new TypeError("fetch failed");
+});
 const up: ApiClient = {
   get: async () => ({ items: [{ content: "Use pnpm" }] }),
   post: async () => ({ results: [] }),
 };
-const start = (client = down, agent: Agent = "claude") =>
+const start = (client: ApiClient = down, agent: Agent = "claude") =>
   sessionStartOutput(agent, { cwd }, client, { url: "http://imp" });
 const pass = (ms: number) => vi.setSystemTime(Date.now() + ms);
 
@@ -67,6 +68,35 @@ test.each<[string, () => Promise<unknown>]>([
     await start();
     pass(2 * HOUR);
     await answered();
+    expect(await start()).toBeNull();
+    pass(2 * HOUR);
+    expect(await start()).toBe(LINE);
+  },
+);
+
+test("a server error counts, and other trouble doesn't", async () => {
+  await start(answers(503));
+  pass(2 * HOUR);
+  // Local trouble: says nothing about the server, so the hour runs on.
+  expect(await start(answers(200, "imp"))).toBeNull();
+  expect(await start(answers(200, "localhost:3000"))).toBeNull();
+  expect(await start(answers(200, "http://imp", "imp\nt"))).toBeNull();
+  expect(await start(answers(503))).toBe(LINE);
+});
+
+test.each([400, 401, 429])("a %d is an answer", async (status) => {
+  await start();
+  pass(2 * HOUR);
+  expect(await start(answers(status))).toBeNull();
+  expect(await start()).toBeNull();
+});
+
+test.each(["", "garbage", "-5", "9999999999999"])(
+  "a state file holding %j is replaced",
+  async (text) => {
+    const dir = join(process.env.XDG_CONFIG_HOME as string, "impression");
+    mkdirSync(dir);
+    writeFileSync(join(dir, "failing-since"), text);
     expect(await start()).toBeNull();
     pass(2 * HOUR);
     expect(await start()).toBe(LINE);

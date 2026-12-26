@@ -24,6 +24,14 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      # Keeps trying for at least 5 minutes, so a deploy or restart isn't an outage.
-      - run: curl --fail --silent --show-error --max-time 10 --retry 10 --retry-delay 30 --retry-all-errors "$HEALTH_URL"
+      # Keeps trying for 5 minutes, so a deploy or restart isn't an outage. Only the server's own
+      # answer will do, not a redirect or someone else's page.
+      - run: |
+          for try in {1..11}; do
+            answer=$(curl --silent --show-error --max-time 10 --write-out ' %{http_code}' "$HEALTH_URL") || true
+            echo "$answer"
+            if [[ $answer == '{"ok":true'*' 200' ]]; then exit 0; fi
+            sleep 30
+          done
+          exit 1
         env: { HEALTH_URL: "${{ vars.HEALTH_URL }}" }
