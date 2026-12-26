@@ -255,7 +255,7 @@ function Shell() {
         ) : tab === "Settings" ? (
           <Settings projects={projects} />
         ) : tab === "Debug" ? (
-          <Debug project={project} filter={filter} />
+          <Debug />
         ) : (
           <Activity project={project} filter={filter} />
         )}

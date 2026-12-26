@@ -91,6 +91,8 @@ test("tab and repo live in the URL", async () => {
   render(<App />);
   fireEvent.click(await screen.findByText("Debug"));
   expect(location.pathname).toBe("/debug");
+  expect(await screen.findByText(/No requests yet/)).toBeTruthy();
+  expect(screen.queryByText("Evals")).toBeNull();
   cleanup();
   history.replaceState(null, "", "/a/z/review");
   render(<App />);

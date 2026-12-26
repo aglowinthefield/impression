@@ -187,6 +187,8 @@ Tokens from `token:create` can reach every project but can't read other people's
 
 ### Existing servers
 
+This release keeps `eval_turns` and `memory_ratings` for older servers, but a later migration will drop both tables. Back them up securely first if you want to keep those private conversations or ratings, since `impression export` does not include them.
+
 <details>
 <summary>Check GitHub projects after updating</summary>
 

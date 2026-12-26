@@ -9,8 +9,10 @@ import {
   apiTokens,
   concepts,
   dreamRuns,
+  evalTurns,
   memories,
   memoryEvents,
+  memoryRatings,
   memoryServes,
   projects,
   proposals,
@@ -598,22 +600,20 @@ describe("forget", () => {
       project: AGENT,
       session: "zqdora-2",
     });
-    await dora.call("PUT", `/evals/extraction/${extracted}`, {
-      rating: "good",
-    });
-    await dora.call("PUT", `/evals/extraction/${team}`, { rating: "junk" });
     await dora.call("PUT", "/settings", { extractionFloor: 0.5 });
-    await dora.call("POST", "/evals/turns", {
-      turns: [
-        {
-          project: { key: AGENT },
-          agentSessionId: "zqdora-turns",
-          turnIndex: 0,
-          prompt: "how is my zqdora training going",
-          reply: "zqdora is on track",
-          injected: ["Dora trains for the zqdora marathon"],
-        },
-      ],
+    // Rows saved by older servers must still be erased.
+    await t.db.insert(memoryRatings).values([
+      { owner, memoryId: extracted, rating: "good" },
+      { owner, memoryId: team, rating: "junk" },
+    ]);
+    await t.db.insert(evalTurns).values({
+      owner,
+      projectKey: AGENT,
+      agentSessionId: "zqdora-turns",
+      turnIndex: 0,
+      prompt: "how is my zqdora training going",
+      reply: "zqdora is on track",
+      injected: ["Dora trains for the zqdora marathon"],
     });
     const [p] = await t.db
       .select({ id: projects.id })

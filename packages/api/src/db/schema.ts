@@ -350,10 +350,7 @@ export const apiTokens = pgTable("api_tokens", {
   lastRejectedIp: text(),
 });
 
-/**
- * One user prompt from a pi session, with the memories injected for it. Uploaded by
- * `impression eval push`, so a person can rate whether those memories helped.
- */
+/** Legacy pi turns and ratings. Older servers still write both tables during rollout. */
 export const evalTurns = pgTable(
   "eval_turns",
   {

@@ -10,7 +10,6 @@ import { coreRoutes } from "./core.js";
 import type { Db } from "./db/client.js";
 import { dreamRoutes } from "./dream.js";
 import { endUserRoutes } from "./end-user.js";
-import { evalRoutes } from "./evals.js";
 import { createGithubClient, type GithubClient } from "./github.js";
 import { githubAuthRoutes } from "./github-auth.js";
 import { memoryRoutes } from "./memories.js";
@@ -37,24 +36,6 @@ import { Webhooks } from "./webhook-sender.js";
  * characters.
  */
 export const MAX_BODY_BYTES = 16 * 1024 * 1024;
-/**
- * The most an eval push may hold. The CLI sends 200 turns at once, each with a
- * prompt of 20,000 characters, a reply of 2,000 and usually up to five memories
- * of 3,000: 22 MB in three-byte characters.
- */
-const MAX_EVAL_PUSH_BYTES = 32 * 1024 * 1024;
-
-const limitBody = (maxSize: number) =>
-  bodyLimit({
-    maxSize,
-    onError: (c) =>
-      c.json(
-        {
-          error: `a request body can hold at most ${maxSize / 1024 / 1024} MB`,
-        },
-        413,
-      ),
-  });
 
 export function createApp(
   db: Db,
@@ -117,11 +98,27 @@ export function createApp(
   // Before auth, so rejected tokens show up in the log too.
   api.use(log.middleware());
   api.use(requireAuth(db, repoAccess));
-  // After auth, so a stranger's body is never read.
-  const limit = limitBody(MAX_BODY_BYTES);
-  const evalPushLimit = limitBody(MAX_EVAL_PUSH_BYTES);
-  api.use((c, next) =>
-    (c.req.path === "/api/evals/turns" ? evalPushLimit : limit)(c, next),
+  // Tell older CLIs before reading a batch, even one larger than the body limit.
+  api.post("/evals/turns", (c) =>
+    c.json(
+      {
+        error:
+          "impression eval push is no longer supported. This batch was not saved.",
+      },
+      410,
+    ),
+  );
+  api.use(
+    bodyLimit({
+      maxSize: MAX_BODY_BYTES,
+      onError: (c) =>
+        c.json(
+          {
+            error: `a request body can hold at most ${MAX_BODY_BYTES / 1024 / 1024} MB`,
+          },
+          413,
+        ),
+    }),
   );
   // After auth, so a stranger's request can't wake the sweeps.
   api.use(async (_c, next) => {
@@ -148,7 +145,6 @@ export function createApp(
   );
   api.route("/projects", projectRoutes(db));
   api.route("/end-user", endUserRoutes(db));
-  api.route("/evals", evalRoutes(db));
   api.route("/dream", dreamRoutes(db, providers));
   api.route("/village", villageRoutes(db));
   api.route("/activity", activityRoutes(db, providers));
