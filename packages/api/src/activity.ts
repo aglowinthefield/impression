@@ -217,7 +217,13 @@ class Refused extends Error {
 /** Puts the memories an event changed back as they were before it. Returns memories to re-embed. */
 async function reverse(
   tx: Tx,
-  e: { kind: string; memoryId: string; detail: Record<string, unknown> },
+  e: {
+    id: string;
+    kind: string;
+    memoryId: string;
+    detail: Record<string, unknown>;
+    principal: string;
+  },
 ): Promise<{ id: string; content: string }[]> {
   const now = new Date();
   const d = e.detail;
@@ -244,7 +250,7 @@ async function reverse(
     case "superseded": {
       await retire(e.memoryId);
       for (const r of (d.replaced as Replaced[] | undefined) ?? []) {
-        await tx
+        const [back] = await tx
           .update(memories)
           .set({
             status: r.status === "possibly_stale" ? "possibly_stale" : "active",
@@ -257,7 +263,19 @@ async function reverse(
               eq(memories.status, "superseded"),
               eq(memories.supersededBy, e.memoryId),
             ),
-          );
+          )
+          .returning({ id: memories.id });
+        if (!back) continue;
+        // Also on the memory put back, since deleting the replacement deletes its
+        // events. No `kind`, so webhooks hear of the undo once.
+        const undoId = await logEvent(tx, back.id, "undone", {
+          actor: "person",
+          principal: e.principal,
+        });
+        await tx
+          .update(memoryEvents)
+          .set({ undoes: e.id })
+          .where(eq(memoryEvents.id, undoId));
       }
       return [];
     }
@@ -536,9 +554,11 @@ export function activityRoutes(db: Db, providers: Providers) {
             "the memory changed since this entry; undo the later change first",
           );
         const embed = await reverse(tx, {
+          id: ev.id,
           kind: ev.kind,
           memoryId: ev.memoryId,
           detail,
+          principal,
         });
         const undoId = await logEvent(
           tx,

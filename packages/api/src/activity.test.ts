@@ -214,6 +214,12 @@ describe("entries", () => {
       supersededBy: null,
     });
     expect((await status(fresh.id))?.status).toBe("retired");
+    // Both memories say so, and the old one still does when the new one is deleted.
+    await call(alice, "DELETE", `/memories/${fresh.id}?hard=true`);
+    expect(await entryFor(old.id, "undone")).toMatchObject({
+      actor: "person",
+      principal: "alice",
+    });
   });
 
   test("edits and retires by a person, and their undos", async () => {

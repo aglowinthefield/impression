@@ -1,5 +1,13 @@
 import { and, eq } from "drizzle-orm";
-import { afterAll, beforeAll, describe, expect, test, vi } from "vitest";
+import {
+  afterAll,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  test,
+  vi,
+} from "vitest";
 import { createApp } from "./app.js";
 import { createToken } from "./auth.js";
 import { anchors, memories, memoryEvents, usageEvents } from "./db/schema.js";
@@ -1101,6 +1109,496 @@ describe("excerpts", () => {
     expect(parseRecheck('{"action":"delete"}')).toBeNull();
     expect(parseRecheck('x {"action":"retire"} y')).toEqual({
       action: "retire",
+    });
+  });
+});
+
+describe("the second look", () => {
+  const place = { key: "github.com/acme/second-look" };
+  const files: FileState[] = [
+    { path: "src/other.ts", content: "export const x = 1;" },
+    { path: "src/retry.ts", content: "export const TRIES = 9;" },
+  ];
+  const LENDER = "The upload job is tried 5 times";
+  const NOTE = "The upload job gives up after 5 times";
+  const isLook = (prompt: string) => prompt.includes("The note to look at:");
+  const answer = (extra: Record<string, unknown> = {}) =>
+    JSON.stringify({
+      kind: "fact",
+      note: "the upload job's tries",
+      code: "TRIES",
+      same: true,
+      line: "export const TRIES = 9;",
+      wrong: true,
+      ...extra,
+    });
+
+  beforeEach(async () => {
+    await t.db.delete(memories);
+    prompts.length = 0;
+  });
+
+  async function save(
+    content: string,
+    extra: Record<string, unknown> = {},
+    token = alice,
+  ) {
+    const res = await call(token, "POST", "", {
+      scope: "project",
+      project: place,
+      content,
+      dedup: false,
+      ...extra,
+    });
+    expect(res.status).toBe(201);
+    return (await res.json()).id as string;
+  }
+  const lender = (extra: Record<string, unknown> = {}) =>
+    save(LENDER, {
+      anchors: [{ path: "src/retry.ts", commitSha: OLD }],
+      ...extra,
+    });
+  const prove = async (
+    id: string,
+    first = '{"action":"retire","why":"it is 9 now"}',
+    second: string | (() => string | Promise<string>) = answer(),
+    extra: Record<string, unknown> = {},
+  ) => {
+    reply = (p) =>
+      isLook(p) ? (typeof second === "string" ? second : second()) : first;
+    return call(alice, "POST", `/${id}/recheck`, {
+      ...body(files, await allChecked(id)),
+      ...extra,
+    });
+  };
+  const looks = () => prompts.filter(isLook);
+  /** Long enough for a look that should not happen, or that should change nothing. */
+  const settle = () => new Promise((r) => setTimeout(r, 150));
+  const flagged = (id: string) =>
+    vi.waitFor(async () => {
+      const m = await row(id);
+      expect(m?.status).toBe("possibly_stale");
+      return m;
+    });
+
+  test.each([
+    ["retired", '{"action":"retire","why":"it is 9 now"}'],
+    [
+      "rewritten",
+      '{"action":"rewrite","content":"The upload job is tried 9 times"}',
+    ],
+  ])(
+    "a %s memory gets its nearest memory without files flagged",
+    async (outcome, first) => {
+      const note = await save(NOTE);
+      const far = await save("Lunch is at noon on Fridays");
+      const was = await row(note);
+      const res = await prove(await lender(), first);
+      expect((await res.json()).outcome).toBe(outcome);
+      const m = await flagged(note);
+      expect(m).toMatchObject({ content: NOTE, objection: null });
+      expect(m?.staleReason).toBe(
+        "The code in src/retry.ts seems to contradict this.",
+      );
+      // A look isn't an edit, so it doesn't count as recent.
+      expect(m?.updatedAt).toEqual(was?.updatedAt);
+      expect(await anchorsOf(note)).toEqual({});
+      expect((await row(far))?.status).toBe("active");
+      expect(looks()).toHaveLength(1);
+      expect(await events(note)).toMatchObject([
+        { kind: "flagged", principal: "alice", reason: m?.staleReason },
+      ]);
+    },
+  );
+
+  test("a line only the diff still has names the file it was removed from", async () => {
+    const note = await save(NOTE);
+    await prove(
+      await lender(),
+      '{"reason":"","answer":"","action":"retire"}',
+      answer({ line: "export const TRIES = 5;" }),
+      {
+        change: {
+          message: "Retry elsewhere",
+          diff: "--- a/src/other.ts\n+++ b/src/other.ts\n-export const y = 2;\n--- a/src/retry.ts\n+++ b/src/retry.ts\n-export const TRIES = 5;",
+        },
+      },
+    );
+    expect((await flagged(note))?.staleReason).toBe(
+      "The code in src/retry.ts seems to contradict this.",
+    );
+  });
+
+  test("a teammate who gets the flagged memory later learns nothing of the other one", async () => {
+    const note = await save(NOTE);
+    const id = await lender();
+    await prove(id);
+    await flagged(note);
+    await call(alice, "PUT", `/${note}/staleness`, { stale: false });
+    await t.db
+      .update(memories)
+      .set({ scope: "team" })
+      .where(eq(memories.id, note));
+    const res = await app.request("/api/activity", {
+      headers: { authorization: `Bearer ${bob}` },
+    });
+    const seen = await res.text();
+    expect(seen).toContain("The code in src/retry.ts seems");
+    const stored = await t.db
+      .select()
+      .from(memoryEvents)
+      .where(eq(memoryEvents.memoryId, note));
+    for (const text of [seen, JSON.stringify(stored)]) {
+      expect(text).not.toContain(LENDER);
+      expect(text).not.toContain(id);
+      // Nor any code: they may not be able to see the repo.
+      expect(text).not.toContain("TRIES");
+    }
+  });
+
+  test("a failed look logs no memory's text", async () => {
+    await save(NOTE);
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    await prove(await lender(), undefined, () => {
+      throw new Error(`HTTP 400 can't read ${prompts.at(-1)}`);
+    });
+    await vi.waitFor(() => expect(log).toHaveBeenCalled());
+    const said = JSON.stringify(log.mock.calls);
+    log.mockRestore();
+    expect(said).toContain("HTTP 400");
+    expect(said).not.toContain(LENDER);
+    expect(said).not.toContain(NOTE);
+  });
+
+  test("the rewrite of a memory whose only file is gone isn't looked at", async () => {
+    const res = await prove(
+      await lender(),
+      '{"reason":"","answer":"","action":"rewrite","content":"The upload job is tried 9 times"}',
+      answer({ line: "export const TRIES = 5;" }),
+      {
+        files: [{ path: "src/retry.ts", content: null }],
+        change: {
+          message: "Retry elsewhere",
+          diff: "--- a/src/retry.ts\n+++ /dev/null\n-export const TRIES = 5;",
+        },
+      },
+    );
+    const { replacement } = await res.json();
+    expect(await anchorsOf(replacement.id)).toEqual({});
+    await settle();
+    expect(looks()).toEqual([]);
+    expect((await row(replacement.id))?.status).toBe("active");
+  });
+
+  test("the look is about the code, and secrets in the change don't reach the model", async () => {
+    await save(NOTE);
+    const token = `ghp_${"a1B2".repeat(9)}`;
+    await prove(
+      await lender(),
+      '{"reason":"","answer":"","action":"retire"}',
+      answer({ wrong: false }),
+      { change: { message: `Use ${token}`, diff: `-const t = "${token}";` } },
+    );
+    await vi.waitFor(() => expect(looks()).toHaveLength(1));
+    expect(looks()[0]).toContain("export const TRIES = 9;");
+    expect(looks()[0]).toContain(LENDER);
+    expect(looks()[0]).toContain(NOTE);
+    expect(looks()[0]).not.toContain(token);
+  });
+
+  test.each([
+    ["it has nothing to say", answer({ wrong: false })],
+    ["the note is about something else", answer({ same: false })],
+    ["the note is a rule", answer({ kind: "rule" })],
+    ["the quoted line is nowhere", answer({ line: "TRIES = 12" })],
+    ["only part of a line is quoted", answer({ line: "TRIES = 9" })],
+    ["a single character is quoted", answer({ line: "9" })],
+    ["no line is quoted", answer({ line: " " })],
+    ["the reply isn't usable", "I think it is wrong."],
+    ["the reply is of another shape", '{"action":"retire","why":"x"}'],
+    [
+      "the model fails",
+      () => {
+        throw new Error("model down");
+      },
+    ],
+  ])("changes and stores nothing when %s", async (_, second) => {
+    const note = await save(NOTE);
+    const was = await row(note);
+    const id = await lender();
+    const res = await prove(id, undefined, second);
+    expect(res.status).toBe(200);
+    await vi.waitFor(() => expect(looks()).toHaveLength(1));
+    await settle();
+    expect(await row(note)).toEqual(was);
+    expect(await events(note)).toEqual([]);
+    expect((await row(id))?.status).toBe("retired");
+  });
+
+  test.each(["src/queue.ts", "queue.ts", "lib/retry.ts", "old/src/retry.ts"])(
+    "a memory that names %s, which isn't shown, isn't asked about",
+    async (path) => {
+      await save(`The upload job in ${path} gives up after 5 times`);
+      await prove(await lender());
+      await settle();
+      expect(looks()).toEqual([]);
+    },
+  );
+
+  test.each([
+    "retry.ts",
+    "./retry.ts",
+    "src/retry.ts",
+    "`./src/retry.ts`",
+    "(src/retry.ts)",
+  ])("a memory that names %s is asked about", async (path) => {
+    const note = await save(`The upload job in ${path} stops after 5 times`);
+    await prove(await lender());
+    expect((await flagged(note))?.content).toContain(path);
+  });
+
+  test("a line with nothing but punctuation proves nothing", async () => {
+    const note = await save(NOTE);
+    await prove(await lender(), undefined, answer({ line: "}" }), {
+      files: [{ path: "src/retry.ts", content: "export const f = {\n}" }],
+    });
+    await vi.waitFor(() => expect(looks()).toHaveLength(1));
+    await settle();
+    expect((await row(note))?.status).toBe("active");
+  });
+
+  test("a list item may be quoted whole, dash and all", async () => {
+    const note = await save(NOTE);
+    await prove(await lender(), undefined, answer({ line: "- tries: 9" }), {
+      files: [{ path: "src/retry.ts", content: "steps:\n  - tries: 9" }],
+    });
+    expect((await flagged(note))?.staleReason).toMatch(/^The code in /);
+  });
+
+  test("a removed line may be quoted with the diff's minus sign", async () => {
+    const note = await save(NOTE);
+    await prove(
+      await lender(),
+      '{"reason":"","answer":"","action":"retire"}',
+      answer({ line: "-export const TRIES = 5;" }),
+      {
+        change: {
+          message: "Fewer knobs",
+          diff: "--- a/src/retry.ts\n+++ b/src/retry.ts\n-export const TRIES = 5;",
+        },
+      },
+    );
+    expect((await flagged(note))?.staleReason).toMatch(
+      /^The code in src\/retry\.ts/,
+    );
+  });
+
+  test("the first check answers before the look is done", async () => {
+    const note = await save(NOTE);
+    const g = gate(answer());
+    const res = await prove(await lender(), undefined, g.reply);
+    expect((await res.json()).outcome).toBe("retired");
+    expect((await row(note))?.status).toBe("active");
+    g.open();
+    await flagged(note);
+  });
+
+  test("a check that proves nothing wrong looks at nothing else", async () => {
+    await save(NOTE);
+    await prove(await lender(), '{"action":"keep"}');
+    await prove(
+      await lender(),
+      '{"reason":"5 times","answer":"","action":"object","why":"It said 5."}',
+      answer(),
+      { change: { message: "More tries", diff: "-5\n+9" } },
+    );
+    await prove(await lender(), "nonsense");
+    await settle();
+    expect(looks()).toEqual([]);
+  });
+
+  test("with every file gone and no diff there is no code to look at", async () => {
+    await save(NOTE);
+    await prove(await lender(), undefined, answer(), {
+      files: [{ path: "src/retry.ts", content: null }],
+    });
+    await settle();
+    expect(looks()).toEqual([]);
+  });
+
+  test("only looks at the owner's own memories in the same project and folder", async () => {
+    await save(NOTE, {}, bob);
+    await save(NOTE, { project: { key: "github.com/acme/elsewhere" } });
+    await save(NOTE, { scope: "user", project: undefined, tags: ["practice"] });
+    const shared = await save(NOTE);
+    await t.db
+      .update(memories)
+      .set({ scope: "team" })
+      .where(eq(memories.id, shared));
+    await save(NOTE, { pathPrefix: "west" });
+    await save(NOTE, { anchors: [{ path: "src/z.ts", commitSha: OLD }] });
+    await save("Lunch is at noon on Fridays");
+    await prove(await lender());
+    await settle();
+    expect(looks()).toEqual([]);
+    const west = await save("The upload job stops after 5 times", {
+      pathPrefix: "east",
+    });
+    await prove(await lender({ pathPrefix: "east" }));
+    await flagged(west);
+  });
+
+  test("skips a memory that is flagged, objects or is history", async () => {
+    for (const set of [
+      { status: "possibly_stale" as const },
+      { objection: "The code is wrong." },
+      { status: "retired" as const },
+      { status: "superseded" as const },
+    ]) {
+      const id = await save(NOTE);
+      await t.db.update(memories).set(set).where(eq(memories.id, id));
+    }
+    await prove(await lender());
+    await settle();
+    expect(looks()).toEqual([]);
+  });
+
+  const activity = async (id: string, kind: string) => {
+    const [e] = await t.db
+      .select()
+      .from(memoryEvents)
+      .where(
+        and(
+          eq(memoryEvents.memoryId, id),
+          eq(memoryEvents.kind, kind as "retired"),
+        ),
+      );
+    const res = await app.request(`/api/activity/${e?.id}/undo`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${alice}` },
+    });
+    expect(res.status).toBe(200);
+  };
+  test.each<[string, (id: string) => Promise<unknown>]>([
+    [
+      "cleared",
+      async (id) => {
+        await prove(await lender());
+        await flagged(id);
+        const res = await call(alice, "PUT", `/${id}/staleness`, {
+          stale: false,
+        });
+        expect(await res.json()).toMatchObject({
+          status: "active",
+          staleReason: null,
+        });
+      },
+    ],
+    [
+      "corrected while it was flagged",
+      async (id) => {
+        await call(alice, "PUT", `/${id}/staleness`, {
+          stale: true,
+          reason: "x",
+        });
+        await call(alice, "PATCH", `/${id}`, { content: `${NOTE} or so` });
+      },
+    ],
+    [
+      "brought back from retirement",
+      async (id) => {
+        await call(alice, "DELETE", `/${id}`);
+        await activity(id, "retired");
+      },
+    ],
+    [
+      "brought back by undoing what replaced it",
+      async (id) => {
+        const by = await save("The upload job never stops");
+        await t.db
+          .update(memories)
+          .set({ status: "superseded", supersededBy: by })
+          .where(eq(memories.id, id));
+        await t.db.insert(memoryEvents).values({
+          memoryId: by,
+          kind: "superseded",
+          actor: "extraction",
+          detail: { replaced: [{ id, content: NOTE, status: "active" }] },
+        });
+        expect((await row(id))?.status).toBe("superseded");
+        await activity(by, "superseded");
+        // Its events go with it.
+        expect((await call(alice, "DELETE", `/${by}?hard=true`)).status).toBe(
+          204,
+        );
+      },
+    ],
+  ])("a memory someone %s isn't asked about again", async (_, restore) => {
+    const id = await save(NOTE);
+    await restore(id);
+    expect((await row(id))?.status).toBe("active");
+    prompts.length = 0;
+    await prove(await lender());
+    await settle();
+    expect(looks()).toEqual([]);
+    expect((await row(id))?.status).toBe("active");
+  });
+
+  test.each<[string, (id: string, from: string) => Promise<unknown>]>([
+    [
+      "is edited",
+      async (id) =>
+        call(alice, "PATCH", `/${id}`, { content: "It is tried 9 times" }),
+    ],
+    [
+      "is flagged and cleared",
+      async (id) => {
+        await call(alice, "PUT", `/${id}/staleness`, {
+          stale: true,
+          reason: "x",
+        });
+        await call(alice, "PUT", `/${id}/staleness`, { stale: false });
+      },
+    ],
+    [
+      "is shared with the team",
+      (id) =>
+        t.db.update(memories).set({ scope: "team" }).where(eq(memories.id, id)),
+    ],
+    [
+      "loses its reason to be looked at",
+      (_, from) => activity(from, "retired"),
+    ],
+  ])("doesn't flag a memory that %s during the look", async (_, meanwhile) => {
+    const note = await save(NOTE);
+    const from = await lender();
+    const g = gate(answer());
+    await prove(from, undefined, g.reply);
+    await vi.waitFor(() => expect(looks()).toHaveLength(1));
+    await meanwhile(note, from);
+    const was = await row(note);
+    g.open();
+    await settle();
+    expect(await row(note)).toEqual(was);
+    expect(await events(note)).toEqual([]);
+  });
+
+  test("the look's model call counts as the owner's staleness check", async () => {
+    await save(NOTE);
+    await usage.flush();
+    await t.db.delete(usageEvents);
+    await prove(await lender());
+    await vi.waitFor(async () => {
+      await usage.flush();
+      const rows = await t.db.select().from(usageEvents);
+      expect(
+        rows
+          .filter((r) => r.kind === "completion")
+          .map((r) => [r.operation, r.principal]),
+      ).toEqual([
+        ["recheck", "alice"],
+        ["recheck", "alice"],
+      ]);
     });
   });
 });

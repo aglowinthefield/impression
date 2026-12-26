@@ -238,6 +238,24 @@ test("says who doubts a memory and why one was retired", async () => {
   expect((await read(alice, "retired")).retired?.reason).toBe("Gone.");
 });
 
+test("a flag from the staleness check isn't put on a person", async () => {
+  const [e] = await t.db
+    .insert(memoryEvents)
+    .values({
+      memoryId: ids.doubted as string,
+      kind: "flagged",
+      actor: "check",
+      principal: "alice",
+    })
+    .returning();
+  const v = await village(alice);
+  expect(v.houses.find((x) => x.id === ids.doubted)?.doubt?.by).toBeNull();
+  expect((await read(alice, "doubted")).doubt).toMatchObject({ by: null });
+  await t.db
+    .delete(memoryEvents)
+    .where(eq(memoryEvents.id, (e as { id: string }).id));
+});
+
 test("visits are only your own sessions, one stop for each house", async () => {
   const v = await village(alice);
   const house = (name: string) => v.houses.findIndex((h) => h.id === ids[name]);
