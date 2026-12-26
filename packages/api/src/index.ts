@@ -4,7 +4,7 @@ import { serve } from "@hono/node-server";
 import { createApp } from "./app.js";
 import { loadConfig } from "./config.js";
 import { createDb } from "./db/client.js";
-import { DREAM_EVERY, startDreamSchedule } from "./dream-schedule.js";
+import { startDreamSchedule } from "./dream-schedule.js";
 import { createGithubClient } from "./github.js";
 import { RepoAccess } from "./repo-access.js";
 import { createProviders } from "./providers/index.js";
@@ -38,11 +38,7 @@ const sweeps = [
   webhooks?.start(),
   process.env.DREAM_SCHEDULE === "off"
     ? undefined
-    : startDreamSchedule(
-        db,
-        providers.dreamLlm,
-        Number(process.env.DREAM_EVERY ?? DREAM_EVERY),
-      ),
+    : startDreamSchedule(db, providers.dreamLlm),
 ];
 serve({
   fetch: createApp(db, providers, {

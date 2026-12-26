@@ -238,7 +238,7 @@
               },
               {
                 "color": "orange",
-                "value": 93600
+                "value": 108000
               }
             ]
           }
@@ -252,7 +252,7 @@
         "graphMode": "none",
         "textMode": "value"
       },
-      "description": "The schedule runs at least daily when anything changed; over 26h with changes means it stalled."
+      "description": "The schedule runs at least daily when anything changed; over 30h with changes means it stalled."
     },
     {
       "id": 5,

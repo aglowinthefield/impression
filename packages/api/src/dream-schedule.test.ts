@@ -81,27 +81,30 @@ const ran = (hours: number, error: string | null = null, owner = "alice") =>
     error,
   });
 
-const due = async (every = 20) =>
-  (await dueDreams(t.db, every)).map((d) => [d.owner, d.trigger]);
+const due = async () => (await dueDreams(t.db)).map((d) => d.owner);
 
 test("a person needs enough memories before a first run", async () => {
   await add(7);
   expect(await due()).toEqual([]);
   await add(1);
-  expect(await due()).toEqual([["alice", "daily"]]);
+  expect(await due()).toEqual(["alice"]);
 });
 
-test("enough changes since the last run make it due now, fewer wait a day", async () => {
-  await add(10);
-  await t.db.update(memories).set({ updatedAt: ago(3) });
-  await ran(2);
+test("changes wait until a day after the last run, however many there are", async () => {
+  await add(30);
+  await ran(23);
   expect(await due()).toEqual([]);
-  await add(5);
-  expect(await due(6)).toEqual([]);
-  await add(1);
-  expect(await due(6)).toEqual([["alice", "count"]]);
   await t.db.update(dreamRuns).set({ startedAt: ago(25) });
-  expect(await due()).toEqual([["alice", "daily"]]);
+  expect(await due()).toEqual(["alice"]);
+});
+
+test("a manual run counts as the day's run", async () => {
+  await add(10);
+  await ran(25);
+  expect(await due()).toEqual(["alice"]);
+  await runDream(t.db, llm, projectId, "alice", "manual");
+  await add(1);
+  expect(await due()).toEqual([]);
 });
 
 test("nothing changed means no run, however old the last one", async () => {
@@ -114,53 +117,23 @@ test("nothing changed means no run, however old the last one", async () => {
     .update(memories)
     .set({ status: "retired", updatedAt: sql`now()` })
     .where(eq(memories.content, "alice memory 0"));
-  expect(await due()).toEqual([["alice", "daily"]]);
+  expect(await due()).toEqual(["alice"]);
 });
 
-test("a failed run holds off retries for an hour but doesn't count as done", async () => {
+test("a failed or killed run waits a day too, but doesn't count as done", async () => {
   await add(10);
-  await ran(0.5, "boom");
-  expect(await due()).toEqual([]);
-  await t.db.update(dreamRuns).set({ startedAt: ago(2) });
-  expect(await due()).toEqual([["alice", "daily"]]);
-});
-
-test("each failure in a row doubles the wait up to a day, and a success resets it", async () => {
-  await add(10);
-  const waits: number[] = [];
-  for (let failures = 1; failures <= 7; failures++) {
+  await t.db.update(memories).set({ updatedAt: ago(40) });
+  for (const end of [
+    { error: "boom" },
+    { finishedAt: null }, // The server stopped during the run.
+  ]) {
     await t.db.delete(dreamRuns);
-    // A success before the failures doesn't shorten the wait.
-    await ran(500);
-    for (let i = 0; i < failures; i++) await ran(100 + i, "boom");
-    const last = sql`(select max(started_at) from dream_runs)`;
-    for (const hours of [1, 2, 4, 8, 16, 24]) {
-      await t.db
-        .update(dreamRuns)
-        .set({ startedAt: ago(hours + 0.1) })
-        .where(eq(dreamRuns.startedAt, last));
-      if ((await due()).length) {
-        waits.push(hours);
-        break;
-      }
-    }
+    await ran(23);
+    await t.db.update(dreamRuns).set(end);
+    expect(await due()).toEqual([]);
+    await t.db.update(dreamRuns).set({ startedAt: ago(25) });
+    expect(await due()).toEqual(["alice"]);
   }
-  expect(waits).toEqual([1, 2, 4, 8, 16, 24, 24]);
-
-  await t.db.update(memories).set({ updatedAt: ago(1) });
-  await ran(1.1);
-  expect(await due(5)).toEqual([["alice", "count"]]);
-});
-
-test("a run killed before it finished counts as a failure", async () => {
-  await add(10);
-  await ran(5, "boom");
-  await ran(1.5);
-  await t.db
-    .update(dreamRuns)
-    .set({ finishedAt: null })
-    .where(sql`${dreamRuns.error} is null`);
-  expect(await due()).toEqual([]);
 });
 
 test("practices don't count, and team memories count for everyone", async () => {
@@ -168,11 +141,7 @@ test("practices don't count, and team memories count for everyone", async () => 
   await add(1, "bob");
   expect(await due()).toEqual([]);
   await add(8, "carol", { scope: "team" });
-  expect((await due()).sort()).toEqual([
-    ["alice", "daily"],
-    ["bob", "daily"],
-    ["carol", "daily"],
-  ]);
+  expect((await due()).sort()).toEqual(["alice", "bob", "carol"]);
 });
 
 test("runDream records what it did and what it cost", async () => {
@@ -197,7 +166,7 @@ test("a failed run is recorded with its error", async () => {
   await add(3);
   reply = () => "not json";
   await expect(
-    runDream(t.db, llm, projectId, "alice", "count"),
+    runDream(t.db, llm, projectId, "alice", "daily"),
   ).rejects.toThrow();
   const [row] = await t.db.select().from(dreamRuns);
   expect(row?.error).toBeTruthy();
@@ -253,7 +222,7 @@ test("retiring a memory regroups its owner and removes a concept left empty", as
     .set({ status: "retired", updatedAt: sql`now()` })
     .where(eq(memories.content, "alice memory 0"));
   await t.db.update(dreamRuns).set({ startedAt: ago(25), finishedAt: ago(25) });
-  expect(await due()).toEqual([["alice", "daily"]]);
+  expect(await due()).toEqual(["alice"]);
 
   reply = () => "";
   expect(await sweepDreams(t.db, llm)).toBe(1);
