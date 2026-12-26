@@ -2,6 +2,27 @@
 
 What changed in each release of `@aglowinthefield/impression`, for people who use it. pi shows the new entries once, at the first session after an update.
 
+## 0.15.0
+
+### Minor Changes
+
+- When the Impression server hasn't answered for over an hour, you now see a line about it when you start a session in pi, Claude Code or Codex, at most once a day. Until now it stayed quiet and your agents worked without memories.
+- `pi -p` always prints its answer now. When memories arrived late it could print nothing, and when the server never answered it could hang.
+- The server now clears the text of your conversations after 30 days, at the next daily cleanup, whether or not it learned any memories from them. It used to keep them for good. Your memories stay. The exception is a past conversation you sent with `impression backfill` that hasn't been processed yet, for example because the budget ran out. It keeps its text until it has been, even past 30 days. Prompts and replies you once uploaded with `impression eval push` are deleted too, 30 days after you first uploaded them.
+- If you run your own server, updating it clears every transcript older than 30 days, except those unfinished backfills, and that can't be undone. To keep a copy, follow the first step of the [self-hosting guide](https://github.com/aglowinthefield/impression/blob/main/docs/self-hosting.md#run-with-docker) before you update.
+- When your code proves a memory wrong, Impression now also looks at the most similar one that doesn't say which files it's about. Nothing checked those before. If the same code shows it's wrong too, it gets flagged as possibly stale, with the file that gave it away. If it's right after all, clear the flag and it won't be asked about this way again.
+- When you undo a replacement in Activity, the memory it brings back now shows that too.
+- The Village is warmer and brighter at night. Houses your agents used this week light the snow around them, so you can see from the whole valley which projects are busy.
+- Lane signs, village names and the robin's words no longer cover a red flag, and signs keep clear of houses. A sign with no room waits until you zoom in, and so do the robin's words. Houses behind the robin's words no longer react to the mouse.
+- A cat sleeps by the memory your agents used most this week.
+
+### Patch Changes
+
+- The Docker image is smaller and runs the server directly with Node.js. Inside the container, use `admin` instead of `pnpm --filter @impression/api`, for example `admin token:create me`.
+- Impression now groups your memories by topic at most once a day in each project, which costs less if you run your own server. It used to do it again after every 20 changes. A new project still gets its first groups as soon as it has eight memories, a project that doubles in size gets new ones without waiting, and **Regroup** still runs at once. The `DREAM_EVERY` setting is gone.
+- Grouping memories by topic works again for projects with several hundred of them. It used to run out of room and fail, over and over.
+- Removed `impression eval push` and the Evals panel in Debug. If you run the command with an older CLI, the server tells you it no longer accepts pi logs for rating.
+
 ## 0.14.0
 
 ### Minor Changes
