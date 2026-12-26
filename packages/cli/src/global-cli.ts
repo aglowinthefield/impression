@@ -46,10 +46,12 @@ export function installEnv(
   const out: NodeJS.ProcessEnv = { ...env };
   for (const [key, value] of Object.entries(env))
     if (windows ? key.toUpperCase() === "PATH" : key === "PATH")
-      out[key] = value
-        ?.split(sep)
-        .filter((dir) => safe(windows ? dir.replaceAll('"', "") : dir))
-        .join(sep);
+      // An empty PATH would mean the working directory.
+      out[key] =
+        value
+          ?.split(sep)
+          .filter((dir) => safe(windows ? dir.replaceAll('"', "") : dir))
+          .join(sep) || (windows ? "" : "/usr/bin:/bin");
   if (windows) out.NoDefaultCurrentDirectoryInExePath = "1";
   return out;
 }

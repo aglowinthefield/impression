@@ -73,7 +73,7 @@ function onPath(name: string): string {
     .split(windows ? ";" : ":")
     .map((d) => (windows ? d.replaceAll('"', "") : d))
     .filter(
-      (d) => isAbsolute(d) && !/[\\/]node_modules[\\/]\.bin[\\/]*$/.test(d),
+      (d) => isAbsolute(d) && !/[\\/]node_modules[\\/]\.bin[\\/]*$/i.test(d),
     )
     .map((d) => join(d, file))
     .find((f) => existsSync(f));

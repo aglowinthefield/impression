@@ -18,6 +18,9 @@ describe("runCommand", () => {
         false,
       ),
     ).toEqual({ PATH: "/usr/bin", HOME: "/h" });
+    expect(installEnv({ PATH: ".:bin" }, false)).toEqual({
+      PATH: "/usr/bin:/bin",
+    });
     expect(
       installEnv(
         { Path: 'C:\\r\\node_modules\\.bin\\;.;"C:\\Program Files\\nodejs"' },
