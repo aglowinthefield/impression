@@ -1198,7 +1198,7 @@ describe("the second look", () => {
       const m = await flagged(note);
       expect(m).toMatchObject({ content: NOTE, objection: null });
       expect(m?.staleReason).toBe(
-        "src/retry.ts contradicts this. It has the line: export const TRIES = 9;",
+        "The code in src/retry.ts seems to contradict this.",
       );
       // A look isn't an edit, so it doesn't count as recent.
       expect(m?.updatedAt).toEqual(was?.updatedAt);
@@ -1225,7 +1225,7 @@ describe("the second look", () => {
       },
     );
     expect((await flagged(note))?.staleReason).toBe(
-      "src/retry.ts contradicts this. It no longer has the line: export const TRIES = 5;",
+      "The code in src/retry.ts seems to contradict this.",
     );
   });
 
@@ -1243,7 +1243,7 @@ describe("the second look", () => {
       headers: { authorization: `Bearer ${bob}` },
     });
     const seen = await res.text();
-    expect(seen).toContain("src/retry.ts contradicts this");
+    expect(seen).toContain("The code in src/retry.ts seems");
     const stored = await t.db
       .select()
       .from(memoryEvents)
@@ -1251,6 +1251,8 @@ describe("the second look", () => {
     for (const text of [seen, JSON.stringify(stored)]) {
       expect(text).not.toContain(LENDER);
       expect(text).not.toContain(id);
+      // Nor any code: they may not be able to see the repo.
+      expect(text).not.toContain("TRIES");
     }
   });
 
@@ -1370,7 +1372,7 @@ describe("the second look", () => {
     await prove(await lender(), undefined, answer({ line: "- tries: 9" }), {
       files: [{ path: "src/retry.ts", content: "steps:\n  - tries: 9" }],
     });
-    expect((await flagged(note))?.staleReason).toMatch(/: - tries: 9$/);
+    expect((await flagged(note))?.staleReason).toMatch(/^The code in /);
   });
 
   test("a removed line may be quoted with the diff's minus sign", async () => {
@@ -1386,7 +1388,9 @@ describe("the second look", () => {
         },
       },
     );
-    expect((await flagged(note))?.staleReason).toMatch(/^src\/retry\.ts/);
+    expect((await flagged(note))?.staleReason).toMatch(
+      /^The code in src\/retry\.ts/,
+    );
   });
 
   test("the first check answers before the look is done", async () => {

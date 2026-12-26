@@ -293,40 +293,30 @@ function namesOtherFile(memory: string, files: FileState[]): boolean {
   return named.length > 0 && !named.some(isShown);
 }
 
-/** A line of the code shown that proves a memory wrong. */
-interface Proof {
-  path: string;
-  line: string;
-  /** The change took the line out. */
-  removed: boolean;
-}
-
-/** The whole line `quoted` copies, from the files or else from what the diff removed. Null when there is none. */
+/** The file with the whole line `quoted` copies, or that the diff removed it from. Null when there is none. */
 function proofOf(
   quoted: string,
   files: FileState[],
   diff: string,
-): Proof | null {
+): string | null {
   // A removed line is often copied with the diff's sign.
   const copies = [plain(quoted), plain(quoted.trim().replace(/^[-+]/, ""))];
   const isCopied = (line: string) =>
     /[\p{L}\p{N}]/u.test(line) && copies.includes(plain(line));
   for (const f of files) {
-    const line = f.content?.split("\n").find(isCopied);
-    if (line) return { path: f.path, line: line.trim(), removed: false };
+    if (f.content?.split("\n").some(isCopied)) return f.path;
   }
   let path = files[0]?.path;
   for (const d of diff.split("\n")) {
     const next = files.find((f) => d === `--- a/${f.path}`);
     if (next) path = next.path;
-    else if (path && d.startsWith("-") && isCopied(d.slice(1)))
-      return { path, line: d.slice(1).trim(), removed: true };
+    else if (path && d.startsWith("-") && isCopied(d.slice(1))) return path;
   }
   return null;
 }
 
 /**
- * The line that proves `memory` wrong, or null: it isn't, it is a rule, a wish or
+ * The file that proves `memory` wrong, or null: it isn't, it is a rule, a wish or
  * about something else, or the reply isn't usable. Throws on a provider error.
  * A memory that names a file it isn't shown is about that one, so it isn't asked about.
  */
@@ -336,7 +326,7 @@ export async function askSecondLook(
   similar: string,
   files: FileState[],
   change?: Change,
-): Promise<Proof | null> {
+): Promise<string | null> {
   if (namesOtherFile(memory, files)) return null;
   const nonce = newNonce();
   const reply = await llm.complete({
@@ -475,19 +465,17 @@ async function secondLook(
       ORDER BY 1 - (m.embedding <=> l.embedding) DESC, m.id
       LIMIT 1`);
     if (!near) return;
-    const proof = await askSecondLook(
+    const path = await askSecondLook(
       llm,
       near.content,
       wrong.content,
       files,
       change,
     );
-    if (!proof) return;
-    // Says nothing of the memory that proved wrong: this one may be shared later, with people who can't see that.
-    const { path, line, removed } = proof;
-    const reason = scrub(
-      `${path} contradicts this. It ${removed ? "no longer has" : "has"} the line: ${line.length > 300 ? `${line.slice(0, 300)}…` : line}`,
-    ).text;
+    if (!path) return;
+    // Names the file only. This memory may be shared later with people who can't see
+    // that code or the memory that proved wrong.
+    const reason = scrub(`The code in ${path} seems to contradict this.`).text;
     await db.transaction(async (tx) => {
       // Locked first, so the update below sees what anyone did to it during the look.
       await tx.execute(
@@ -513,7 +501,7 @@ async function secondLook(
     // A provider's message can repeat the prompt, and with it both memories.
     const e = err instanceof Error ? err : new Error();
     console.error(
-      `second look after memory ${wrong.id} failed:`,
+      "second look at a memory failed:",
       e.name,
       /HTTP \d+/.exec(e.message)?.[0] ?? "",
     );
