@@ -1,5 +1,6 @@
 import { type ApiClient, resolveProject } from "@impression/shared";
 import { openChanges, type PendingChanges } from "./changes.js";
+import { endOutage } from "./outage.js";
 
 /** Who is being served, so the server can log which memories reached which session. */
 export interface ServeOptions {
@@ -36,16 +37,30 @@ export interface SessionStart {
 }
 
 /**
- * Fetches the core memories for session start. Null when the API is unreachable.
+ * How long a request for memories may take, for session start with the git before it.
+ * Less than the 10 seconds after which Claude Code and Codex stop the session-start
+ * hook, so it can still say it failed. Without a limit, `pi -p` stays open until a
+ * server that never answers does.
+ */
+const REQUEST_LIMIT_MS = 8_000;
+
+/**
+ * Fetches the core memories for session start. Null when the API is unreachable or
+ * slower than REQUEST_LIMIT_MS.
  * A hook must never break the session, so every failure ends in null.
  */
 export async function sessionStart(
   client: ApiClient,
   cwd: string,
-  opts: ServeOptions & { budget?: number } = {},
+  opts: ServeOptions & {
+    budget?: number;
+    /** When git work before the request stops, in epoch ms. */
+    deadline?: number;
+  } = {},
 ): Promise<SessionStart | null> {
+  const end = Date.now() + REQUEST_LIMIT_MS;
   try {
-    const p = resolveProject(cwd);
+    const p = resolveProject(cwd, opts.deadline ?? end);
     const qs = new URLSearchParams({
       project: p.key,
       budget: String(opts.budget ?? 800),
@@ -55,7 +70,11 @@ export async function sessionStart(
     if (opts.agent) qs.set("agent", opts.agent);
     const changes = openChanges(p.key, opts.showChanges);
     if (changes) qs.set("changesSince", changes.since);
-    const core = (await client.get(`/core?${qs}`)) as Core;
+    const core = (await client.get(
+      `/core?${qs}`,
+      AbortSignal.timeout(Math.max(0, end - Date.now())),
+    )) as Core;
+    endOutage();
     const items = core.items ?? [];
     const practices = items.filter((i) => i.tags?.includes("practice"));
     const facts = items.filter((i) => !i.tags?.includes("practice"));
@@ -159,7 +178,7 @@ export async function promptSearch(
     if (!query) return null;
     const p = resolveProject(cwd, opts.deadline);
     const changes = openChanges(p.key, opts.showChanges);
-    const r = (await client.post("/search", {
+    const body = {
       query,
       project: p.key,
       limit: opts.limit ?? 5,
@@ -169,7 +188,13 @@ export async function promptSearch(
       ...(opts.session ? { session: opts.session } : {}),
       ...(opts.agent ? { agent: opts.agent } : {}),
       ...(changes ? { changesSince: changes.since } : {}),
-    })) as { results?: { content: string }[]; changes?: unknown };
+    };
+    const signal = AbortSignal.timeout(REQUEST_LIMIT_MS);
+    const r = (await client.post("/search", body, signal)) as {
+      results?: { content: string }[];
+      changes?: unknown;
+    };
+    endOutage();
     const context = r.results?.length
       ? [
           "Memories from Impression that match this prompt:",

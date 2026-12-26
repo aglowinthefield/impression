@@ -46,6 +46,7 @@ const throttleDir = (env: NodeJS.ProcessEnv) =>
  * sessions opened together don't all start a check. Each project has its own
  * timestamp file, written under a lock and replaced by rename, so concurrent
  * sessions can't both claim or lose another project's time. Any error means false.
+ * The outage notice claims its day here too, under a name no project has.
  */
 export function claimRecheck(
   projectKey: string,

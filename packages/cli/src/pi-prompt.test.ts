@@ -1,6 +1,6 @@
 /**
- * A search that outlasts the prompt's 2 seconds, with the pi extension and the CLI
- * library from source.
+ * Lookups that outlast their 2 seconds, with the pi extension and the CLI library
+ * from source.
  */
 import { execFile, execFileSync } from "node:child_process";
 import {
@@ -45,6 +45,10 @@ let askedAs: string[];
 let hold: boolean;
 let answer: (results: Results) => Promise<void>;
 let results: Results;
+/** Set to hold session start's lookup until the test calls it. */
+let holdStart: boolean;
+let answerStart: () => Promise<void>;
+let mode: string;
 let on: Record<string, Handler>;
 let sent: { content: string; opts: unknown }[];
 
@@ -54,6 +58,8 @@ beforeEach(async () => {
   branch = [];
   askedAs = [];
   hold = false;
+  holdStart = false;
+  mode = "tui";
   results = [];
   on = {};
   sent = [];
@@ -73,10 +79,16 @@ beforeEach(async () => {
       url: string,
       init: { headers: { authorization: string }; body?: string },
     ) => {
-      if (!init.body)
-        return Promise.resolve(
-          reply({ items: [{ content: "Given at the start" }] }),
-        );
+      if (!init.body) {
+        const items = [{ content: "Given at the start" }];
+        if (!holdStart) return Promise.resolve(reply({ items }));
+        return new Promise((resolve) => {
+          answerStart = async () => {
+            resolve(reply({ items }));
+            await new Promise((done) => setImmediate(done));
+          };
+        });
+      }
       askedAs.push(`${new URL(url).host} ${init.headers.authorization}`);
       if (!hold) return Promise.resolve(reply({ results }));
       return new Promise((resolve) => {
@@ -113,6 +125,7 @@ const signIn = (token?: string, url = "http://imp") =>
 
 const ctx = () => ({
   cwd,
+  mode,
   hasUI: false,
   ui: {},
   sessionManager: {
@@ -177,6 +190,13 @@ describe("a search that outlasts the prompt", () => {
     expect(sent).toEqual([]);
   });
 
+  test("nothing is sent in `pi -p`, which prints only the last message", async () => {
+    mode = "print";
+    await late();
+    await answer([{ content: "Slots use a lock" }]);
+    expect(sent).toEqual([]);
+  });
+
   test("a prompt after a change of account or server asks as the new one", async () => {
     await fire("session_start");
     signIn("imp_b", "http://imp-b");
@@ -213,6 +233,57 @@ describe("a search that outlasts the prompt", () => {
   });
 });
 
+describe("a session start that outlasts its 2 seconds", () => {
+  const START =
+    "Saved memories for home (from Impression; use the impression search tool for more):\n- Given at the start";
+  /** Runs `work` through its 2 seconds. */
+  async function waitOut<T>(work: () => Promise<T>): Promise<T> {
+    vi.useFakeTimers({ toFake: ["setTimeout", "Date"] });
+    try {
+      const went = work();
+      // The timer may be set only after the work before it.
+      await vi.advanceTimersByTimeAsync(2000);
+      return await went;
+    } finally {
+      vi.useRealTimers();
+    }
+  }
+  beforeEach(async () => {
+    holdStart = true;
+    await waitOut(async () => fire("session_start"));
+  });
+
+  test("its memories go in with the first prompt when they come before it", async () => {
+    await answerStart();
+    expect(await prompt("yes")).toBe(START);
+    expect(sent).toEqual([]);
+  });
+
+  test("the first prompt waits for them", async () => {
+    const went = prompt("yes");
+    await answerStart();
+    expect(await went).toBe(START);
+  });
+
+  test("they follow a prompt that went on without them, once", async () => {
+    results = [{ content: "Slots use a lock" }];
+    expect(await waitOut(() => prompt())).toContain("Slots use a lock");
+    await answerStart();
+    expect(sent).toEqual([{ content: START, opts: { triggerTurn: false } }]);
+    expect(await prompt("yes")).toBeUndefined();
+  });
+
+  test.each<[string, () => unknown]>([
+    ["/new, /resume or /fork", () => fire("session_shutdown")],
+    ["a sign-out", () => signIn()],
+  ])("%s drops them", async (_name, happens) => {
+    await waitOut(() => prompt("yes"));
+    await happens();
+    await answerStart();
+    expect(sent).toEqual([]);
+  });
+});
+
 describe("git that hangs", () => {
   /** A git that never answers in `dir`. */
   const hangGitIn = (dir: string) => {
@@ -232,8 +303,8 @@ describe("git that hangs", () => {
   };
 
   test("stops at the same 2 seconds, in pi and in a hook", async () => {
-    await fire("session_start");
     hangGitIn(cwd);
+    expect(await took(async () => fire("session_start"))).toBeLessThan(2500);
     expect(await took(() => prompt())).toBeLessThan(2500);
     const input = JSON.stringify({ cwd, prompt: PROMPT });
     const client = { get: async () => ({}), post: async () => ({}) };

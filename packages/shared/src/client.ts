@@ -1,14 +1,14 @@
 import { hostname } from "node:os";
 
 export interface ApiClient {
-  get(path: string): Promise<unknown>;
-  post(path: string, body: unknown): Promise<unknown>;
+  /** `signal` aborts the request, for a caller that can't wait. */
+  get(path: string, signal?: AbortSignal): Promise<unknown>;
+  post(path: string, body: unknown, signal?: AbortSignal): Promise<unknown>;
 }
 
 /** Adds the write verbs the review commands need. */
 export interface FullApiClient extends ApiClient {
   patch(path: string, body: unknown): Promise<unknown>;
-  /** `signal` aborts the request, for a caller that can't wait. */
   put(path: string, body: unknown, signal?: AbortSignal): Promise<unknown>;
   delete(path: string): Promise<unknown>;
 }
@@ -50,6 +50,8 @@ export function createClient(
       },
       body: body === undefined ? undefined : JSON.stringify(body),
       signal,
+    }).catch((cause) => {
+      throw new Error(`Can't reach ${root}`, { cause });
     });
     const text = await res.text();
     let json: unknown = null;
@@ -69,8 +71,8 @@ export function createClient(
     return json;
   };
   return {
-    get: (path) => send("GET", path),
-    post: (path, body) => send("POST", path, body),
+    get: (path, signal) => send("GET", path, undefined, signal),
+    post: (path, body, signal) => send("POST", path, body, signal),
     patch: (path, body) => send("PATCH", path, body),
     put: (path, body, signal) => send("PUT", path, body, signal),
     delete: (path) => send("DELETE", path),

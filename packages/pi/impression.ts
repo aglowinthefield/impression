@@ -135,8 +135,18 @@ const CHUNK_CHARS = 3000;
 /** Prompts shorter than this ("yes", "continue") carry nothing to search on. */
 const MIN_PROMPT_CHARS = 15;
 
-/** How long a prompt waits for its memories. */
-const PROMPT_LIMIT_MS = 2_000;
+/** How long session start, and then each prompt, waits for its memories. */
+const WAIT_MS = 2_000;
+
+const LATE = Symbol();
+/** What `p` gives, or LATE once `deadline` passes first. `p` runs on. */
+const by = <T>(deadline: number, p: Promise<T>): Promise<T | typeof LATE> =>
+  Promise.race([
+    p,
+    new Promise<typeof LATE>((r) =>
+      setTimeout(r, Math.max(0, deadline - Date.now()), LATE).unref(),
+    ),
+  ]);
 
 const FOUND_HEADER = "Memories from Impression that match this prompt:";
 /** The agent may be done by then, so the text says which prompt it is about. */
@@ -214,6 +224,8 @@ export default function (pi: ExtensionAPI, deps: Deps = { loadCli }) {
       );
   };
   let injected = false;
+  /** Settles once session start's lookup has filled `context`, or failed. */
+  let starting: Promise<void> = Promise.resolve();
   const seen = new Set<string>();
   /**
    * Goes up with every prompt and every change of session or branch. A search that
@@ -345,6 +357,28 @@ export default function (pi: ExtensionAPI, deps: Deps = { loadCli }) {
     });
   };
 
+  /** Session start's memories, the first time they are asked for after they came. */
+  const startMemories = (): string | null => {
+    if (injected || !context) return null;
+    injected = true;
+    // Fetched when the session opened: not for someone who signed in or out since.
+    if (connect(loaded)?.account === lib?.account) return context;
+    given = 0;
+    return null;
+  };
+
+  /**
+   * Memories that came after their prompt went on. pi adds them once the running tools
+   * are done, without making the agent take another step.
+   */
+  const sendLate = (content: string | null) => {
+    if (content)
+      pi.sendMessage(
+        { customType: "impression", content, display: false },
+        { triggerTurn: false },
+      );
+  };
+
   /** What a search found that this session wasn't given yet, as text for the agent. */
   const unseen = (
     ctx: Parameters<typeof showGiven>[0],
@@ -366,6 +400,7 @@ export default function (pi: ExtensionAPI, deps: Deps = { loadCli }) {
   pi.on("session_start", async (_event, ctx) => {
     moveOn();
     injected = false;
+    context = "";
     seen.clear();
     // A resumed or forked session brings the memories its branch was given along.
     const { sessionManager: sm } = ctx;
@@ -395,41 +430,45 @@ export default function (pi: ExtensionAPI, deps: Deps = { loadCli }) {
       session: sessionId(ctx),
       agent: "pi",
       showChanges: showChanges(ctx),
+      deadline: Date.now() + WAIT_MS,
     };
     if (!lib) {
-      context = "";
       // Installed but nobody signed in: say so, or it looks like it works.
       if (cli?.NOT_SIGNED_IN)
         notices.push({ text: cli.NOT_SIGNED_IN, warn: true });
       notifyAll(ctx, notices);
       return;
     }
-    // Older bundles have only sessionStartContext.
-    if (!lib.cli.sessionStart) {
-      context =
-        (await lib.cli.sessionStartContext(lib.client, ctx.cwd, opts)) ?? "";
-      for (const l of memoryLines(context)) seen.add(l);
-      notifyAll(ctx, notices);
-      return;
-    }
-    const start = await lib.cli.sessionStart(lib.client, ctx.cwd, opts);
-    context = start?.context ?? "";
-    for (const l of memoryLines(context)) seen.add(l);
-    given = start?.count ?? 0;
-    if (given > 0) {
-      // Memories went in: a footer count, updated as prompts find more.
-      showGiven(ctx);
-    } else {
-      // Nothing yet: one line saying this repo can't be saved, or memories are on their way.
-      const notice = ctx.hasUI
-        ? lib.cli.sessionStartNotice(start, lib.cli.loadConfig().url)
-        : null;
-      if (notice)
-        notices.push({ text: notice, warn: start?.reachable === false });
-    }
-    for (const line of changeLines(ctx, start?.changes))
-      notices.push({ text: line });
-    notifyAll(ctx, notices);
+    const asker = lib;
+    starting = asker.cli
+      .sessionStart(asker.client, ctx.cwd, opts)
+      // biome-ignore lint/suspicious/noExplicitAny: the library is loaded at runtime
+      .then((start: any) => {
+        // Another session started, or this one ended, while it was on its way.
+        if (lib !== asker) return;
+        context = start?.context ?? "";
+        for (const l of memoryLines(context)) seen.add(l);
+        given += start?.count ?? 0;
+        if (start?.count) {
+          // Memories went in: a footer count, updated as prompts find more.
+          showGiven(ctx);
+        } else if (ctx.hasUI) {
+          // One line: no answer for a while, a repo that can't be saved, or memories are on their way.
+          const notice = start
+            ? asker.cli.sessionStartNotice(start, asker.cli.loadConfig().url)
+            : asker.cli.outageNotice();
+          if (notice)
+            notices.push({
+              text: notice,
+              warn: !start || start.reachable === false,
+            });
+        }
+        for (const line of changeLines(ctx, start?.changes))
+          notices.push({ text: line });
+        notifyAll(ctx, notices);
+      })
+      .catch(() => {});
+    await by(opts.deadline, starting);
   });
 
   pi.on("before_agent_start", async (event, ctx) => {
@@ -439,16 +478,9 @@ export default function (pi: ExtensionAPI, deps: Deps = { loadCli }) {
     if (e.messageType !== undefined && e.messageType !== "user") return;
     if (e.reason === "revive") return;
     // Everything from here to the search's answer shares this limit (agents/I2).
-    const deadline = Date.now() + PROMPT_LIMIT_MS;
+    const deadline = Date.now() + WAIT_MS;
     moveOn();
     clearIfOff(ctx);
-    const parts: string[] = [];
-    if (!injected && context) {
-      injected = true;
-      // Fetched when the session opened: not for someone who signed in or out since.
-      if (connect(loaded)?.account === lib?.account) parts.push(context);
-      else given = 0;
-    }
     // Search on each substantial prompt, skipping memories already shown this session.
     // Change notices ride on the same request; a short prompt makes none, so its
     // changes wait for the next prompt that searches.
@@ -459,6 +491,9 @@ export default function (pi: ExtensionAPI, deps: Deps = { loadCli }) {
       showChanges: showChanges(ctx),
       deadline,
     };
+    // omp would take another step for a late message, and `pi -p` prints nothing when
+    // one comes after the agent's answer.
+    const takesLate = !process.versions.bun && ctx.mode !== "print";
     // Older bundles have only promptContext.
     const search = (l: NonNullable<ReturnType<typeof connect>>) =>
       l.cli.promptSearch
@@ -474,29 +509,29 @@ export default function (pi: ExtensionAPI, deps: Deps = { loadCli }) {
       const asked = moment;
       const sameAccount = () => connect(loaded)?.account === asker.account;
       const answer: Promise<Found> = search(asker);
-      const late = Symbol();
-      const first = await Promise.race([
-        answer,
-        new Promise<typeof late>((r) =>
-          setTimeout(r, Math.max(0, deadline - Date.now()), late).unref(),
-        ),
-      ]);
-      if (first !== late) result = sameAccount() ? first : null;
-      // The server was asleep. The prompt goes on, and pi adds the answer once the running
-      // tools are done, without making the agent take another step. omp would, so not there.
-      else if (!process.versions.bun)
+      const first = await by(deadline, answer);
+      if (first !== LATE) result = sameAccount() ? first : null;
+      // The server was asleep. The prompt goes on without the answer.
+      else if (takesLate)
         void answer
           .then((r) => {
             if (asked !== moment || !sameAccount()) return;
-            const content = unseen(ctx, LATE_HEADER, r?.context);
-            if (content)
-              pi.sendMessage(
-                { customType: "impression", content, display: false },
-                { triggerTurn: false },
-              );
+            sendLate(unseen(ctx, LATE_HEADER, r?.context));
           })
           .catch(() => {});
     }
+    // Session start may still be waiting for its own answer. Where a late one can't be
+    // sent, it goes in with the next prompt.
+    const opened = lib;
+    if ((await by(deadline, starting)) === LATE && takesLate)
+      void starting
+        .then(() => {
+          if (lib === opened) sendLate(startMemories());
+        })
+        .catch(() => {});
+    const parts: string[] = [];
+    const start = startMemories();
+    if (start) parts.push(start);
     // A late answer shows no changes and leaves the cursor, so they show next time.
     notifyAll(
       ctx,
@@ -548,6 +583,7 @@ export default function (pi: ExtensionAPI, deps: Deps = { loadCli }) {
 
   pi.on("session_shutdown", async (event, ctx) => {
     moveOn();
+    lib = null;
     if ((event as { reason?: string }).reason === "reload") return;
     flush(ctx, 1, true);
   });

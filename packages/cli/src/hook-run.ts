@@ -36,6 +36,7 @@ import {
   sessionMode,
   showsNotice,
 } from "./hook-io.js";
+import { outageNotice } from "./outage.js";
 import { recheckProject, startRecheck } from "./recheck.js";
 import { sendSession } from "./session-end.js";
 import { writeOut } from "./write-out.js";
@@ -89,11 +90,15 @@ export async function sessionStartOutput(
     agent,
     start?.context ?? null,
     noticeOf([
-      sessionStartNotice(
-        start,
-        config.url,
-        !input.source || input.source === "startup",
-      ),
+      start
+        ? sessionStartNotice(
+            start,
+            config.url,
+            !input.source || input.source === "startup",
+          )
+        : showsNotice(agent)
+          ? outageNotice()
+          : null,
       ...lines,
     ]),
   );
