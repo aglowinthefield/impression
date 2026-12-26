@@ -79,7 +79,7 @@ The **Memories** tab lists concepts and the last grouping time. Choose **Regroup
 
 To regroup via the API, use `POST /api/dream?project=<key>`. List concepts with `GET /api/dream?project=<key>` and filter by concept with `GET /api/memories?concept=<id>`. Use `none` to find ungrouped memories.
 
-Scheduled runs happen at most once a day per person and project, and only if a memory changed. A new project gets its first run once it has eight memories. Manual and failed runs count as that day's run. If a project has at least twice as many memories as its last successful run grouped, say after an import, it runs again without waiting, unless a run has failed since. **Regroup** always runs at once.
+Scheduled runs happen at most once a day per person and project, for anyone who has saved a memory there, and only if a memory changed. If you only see teammates' memories, use **Regroup**. A new project gets its first run once it has eight memories. A run handles up to 1,500 memories; scheduled runs skip a larger project, and **Regroup** says why it can't run. Manual and failed runs count as that day's run. If a project has at least twice as many memories as its last successful run grouped, say after an import, it runs again without waiting, unless a run has failed since. **Regroup** never waits.
 
 `dream_runs` records changes and costs. Set `DREAM_SCHEDULE=off` to stop scheduled runs.
 

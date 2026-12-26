@@ -1,7 +1,9 @@
 import { eq, sql } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, expect, test } from "vitest";
+import { createDb } from "./db/client.js";
 import { concepts, dreamRuns, memories, projects } from "./db/schema.js";
 import { dueDreams, runDream, sweepDreams } from "./dream-schedule.js";
+import { MAX_DREAM_MEMORIES } from "./dream.js";
 import type { LlmProvider } from "./providers/index.js";
 import { createTestDb } from "./test-db.js";
 import { UsageRecorder } from "./usage.js";
@@ -218,6 +220,62 @@ test("a sweep runs what's due and keeps going past a failure", async () => {
   expect(runs.map((r) => r.error === null).sort()).toEqual([false, true]);
   // Both just ran, so nothing is due.
   expect(await due()).toEqual([]);
+});
+
+test("a sweep skips a project someone regrouped while it waited its turn", async () => {
+  await add(8, "alice");
+  await add(8, "bob");
+  let release = () => {};
+  const held = new Promise<void>((r) => {
+    release = r;
+  });
+  let started = () => {};
+  const running = new Promise<void>((r) => {
+    started = r;
+  });
+  const slow: LlmProvider = {
+    ...llm,
+    async complete(req) {
+      started();
+      await held;
+      return llm.complete(req);
+    },
+  };
+  const sweep = sweepDreams(t.db, slow);
+  await running;
+  const [first] = await t.db.select().from(dreamRuns);
+  const waiting = first?.owner === "alice" ? "bob" : "alice";
+  await runDream(t.db, llm, projectId, waiting, "manual");
+  release();
+  expect(await sweep).toBe(1);
+  expect(await t.db.select().from(dreamRuns)).toHaveLength(2);
+});
+
+test("two servers sweeping at once run each due project once", async () => {
+  const owners = Array.from({ length: 10 }, (_, i) => `p${i}`);
+  for (const o of owners) await add(8, o);
+  const other = createDb(t.url);
+  try {
+    await other.db.execute(sql`select 1`); // Connect first, so they overlap.
+    const ran = await Promise.all([
+      sweepDreams(t.db, llm),
+      sweepDreams(other.db, llm),
+    ]);
+    expect((ran[0] ?? 0) + (ran[1] ?? 0)).toBe(10);
+  } finally {
+    await other.close();
+  }
+  expect(await t.db.select().from(dreamRuns)).toHaveLength(10);
+});
+
+test("a project too large for a run is left to Regroup, which says why", async () => {
+  await add(MAX_DREAM_MEMORIES);
+  expect(await due()).toEqual(["alice"]);
+  await add(1);
+  expect(await due()).toEqual([]);
+  await expect(
+    runDream(t.db, llm, projectId, "alice", "manual"),
+  ).rejects.toThrow("1501 memories is more than one run handles (1500)");
 });
 
 test("retiring a memory regroups its owner and removes a concept left empty", async () => {
