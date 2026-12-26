@@ -1,0 +1,11 @@
+#!/bin/sh
+case "$1" in
+  token:create) cli=token ;;
+  waitlist) cli=waitlist ;;
+  db:migrate) cli=db/migrate ;;
+  owner:rename) cli=owner-rename ;;
+  db:dream|db:reembed|db:accept-backlog) cli=${1#db:} ;;
+  *) echo 'usage: admin {token:create|waitlist|owner:rename|db:migrate|db:dream|db:reembed|db:accept-backlog} ...' >&2; exit 1 ;;
+esac
+shift
+exec node "/app/packages/api/dist/${cli}-cli.js" "$@"

@@ -113,7 +113,7 @@ const describe = (e: WaitlistEntry) =>
   ].join("\n");
 
 export const WAITLIST_USAGE =
-  "usage: pnpm --filter @impression/api waitlist list | approve <login> | remove <login>";
+  "usage: waitlist list | approve <login> | remove <login>";
 
 /** The operator's `waitlist` command. Returns what to print; throws WaitlistError on a bad login. */
 export async function waitlistCommand(db: Db, args: string[]): Promise<string> {

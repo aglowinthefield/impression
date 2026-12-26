@@ -180,7 +180,7 @@
         "severity": "warning"
       },
       "annotations": {
-        "summary": "At least one person is waiting on the waitlist. List them with `fly ssh console -C \"pnpm --filter @impression/api waitlist list\"`, then approve or remove each by login."
+        "summary": "At least one person is waiting on the waitlist. List them with `fly ssh console -C \"admin waitlist list\"`, then approve or remove each by login."
       },
       "data": [
         {
