@@ -1,7 +1,14 @@
+import { createServer, type ServerResponse } from "node:http";
+import type { AddressInfo } from "node:net";
 import { describe, expect, test } from "vitest";
 import { EMBEDDING_DIM } from "../db/schema.js";
 import { anthropicLlm } from "./anthropic.js";
-import { createProviders, type Fetch, ProviderError } from "./index.js";
+import {
+  createProviders,
+  type Fetch,
+  type LlmProvider,
+  ProviderError,
+} from "./index.js";
 import { ollamaEmbeddings, ollamaLlm } from "./ollama.js";
 import { openaiEmbeddings } from "./openai.js";
 
@@ -182,6 +189,88 @@ describe("a streamed anthropic reply", () => {
       usage: [[11, 1]],
     });
   });
+});
+
+describe("a stream that stays open", () => {
+  /** A server that answers with `events`, then pings until the caller hangs up. */
+  const open = async (
+    events: { type: string }[],
+    run: (llm: LlmProvider, usage: number[][]) => Promise<void>,
+  ) => {
+    let hungUp: () => void;
+    const closed = new Promise<void>((ok) => {
+      hungUp = ok;
+    });
+    const send = (res: ServerResponse, e: { type: string }) =>
+      res.write(`event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`);
+    const server = createServer((_req, res) => {
+      for (const e of events) send(res, e);
+      const pings = setInterval(() => send(res, { type: "ping" }), 5);
+      res.on("close", () => {
+        clearInterval(pings);
+        hungUp();
+      });
+    });
+    await new Promise<void>((ok) => {
+      server.listen(0, "127.0.0.1", ok);
+    });
+    try {
+      const usage: number[][] = [];
+      const { port } = server.address() as AddressInfo;
+      await run(
+        anthropicLlm({
+          apiKey: "k",
+          baseUrl: `http://127.0.0.1:${port}`,
+          onUsage: (u) => usage.push([u.inputTokens, u.outputTokens]),
+        }),
+        usage,
+      );
+      await closed;
+    } finally {
+      server.closeAllConnections();
+      server.close();
+    }
+  };
+  const start = {
+    type: "message_start",
+    message: { usage: { input_tokens: 11, output_tokens: 1 } },
+  };
+
+  test("ends at message_stop", { timeout: 2000 }, () =>
+    open(
+      [
+        start,
+        {
+          type: "content_block_delta",
+          delta: { type: "text_delta", text: "hi" },
+        } as { type: string },
+        { type: "message_stop" },
+      ],
+      async (llm) => {
+        expect(await llm.complete({ prompt: "p", maxTokens: 64_000 })).toBe(
+          "hi",
+        );
+      },
+    ),
+  );
+
+  test(
+    "ends at the caller's deadline, and still counts what it used",
+    {
+      timeout: 2000,
+    },
+    () =>
+      open([start], async (llm, usage) => {
+        await expect(
+          llm.complete({
+            prompt: "p",
+            maxTokens: 64_000,
+            signal: AbortSignal.timeout(100),
+          }),
+        ).rejects.toThrow("timeout");
+        expect(usage).toEqual([[11, 1]]);
+      }),
+  );
 });
 
 test("each provider says when a reply was cut off, and only then", async () => {

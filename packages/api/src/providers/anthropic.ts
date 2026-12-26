@@ -39,7 +39,7 @@ interface StreamEvent {
 
 /**
  * Collects a streamed reply into the message an unstreamed call returns. If the
- * stream breaks, `failure` says why and the usage reported so far is kept, so
+ * stream breaks or is aborted, `failure` says why and the usage reported so far is kept, so
  * the call is still counted.
  */
 async function readStream(
@@ -72,6 +72,8 @@ async function readStream(
       for (const line of lines) {
         if (line.startsWith("data:")) take(JSON.parse(line.slice(5)));
       }
+      // The connection may stay open after the reply is complete.
+      if (done) break;
     }
     if (!done)
       failure = new ProviderError("anthropic", "the reply stopped midway");

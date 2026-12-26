@@ -16,12 +16,14 @@ import {
   usageEvents,
 } from "./db/schema.js";
 import {
+  askDream,
   buildDreamPrompt,
   type DreamPlan,
   type ExistingConcept,
   parseDream,
   resolvePlan,
 } from "./dream.js";
+import type { LlmProvider } from "./providers/index.js";
 import { createTestDb } from "./test-db.js";
 import { fakeProviders } from "./test-providers.js";
 import { UsageRecorder } from "./usage.js";
@@ -60,6 +62,8 @@ describe("resolvePlan", () => {
     ["m2", "id2"],
     ["m3", "id3"],
     ["m4", "id4"],
+    ["m5", "id5"],
+    ["m6", "id6"],
   ]);
   const c = (
     ref: string,
@@ -202,9 +206,70 @@ describe("resolvePlan", () => {
       ]);
     });
 
+    test("the ref doesn't name a concept whose members don't match", () => {
+      // c3 holds Auth's memories, so the c2 beside it can't be Auth as well.
+      expect(() =>
+        resolve([bare("c3", ["m1", "m2"]), bare("c2", ["m5"])]),
+      ).toThrow("no name for concept c2");
+      expect(resolve([{ ...bare("c2", ["m5"]), name: "Deploys" }])).toEqual([
+        [null, "Deploys", ""],
+      ]);
+      // The same name isn't enough to keep a summary of other memories.
+      expect(resolve([{ ...bare("c2", ["m5"]), name: "Auth" }])).toEqual([
+        ["old-a", "Auth", ""],
+      ]);
+      // An area whose ref is taken by the concept with its members.
+      expect(() =>
+        resolve([
+          bare("c3", ["m1", "m2"]),
+          bare("c2", []),
+          bare("n1", ["m5"], "c2"),
+        ]),
+      ).toThrow("no name for concept c2");
+    });
+
+    test("a topic that grew a lot keeps its own when its ref and half its members agree", () => {
+      const grown = ["m1", "m3", "m5", "m6"];
+      expect(resolve([bare("c2", grown)])).toEqual([
+        ["old-a", "Auth", "About Auth"],
+      ]);
+      // The ref points elsewhere, to nothing, or to a topic already claimed.
+      const lonely = ["m5", "m6"];
+      expect(() => resolve([bare("c3", ["m1", ...lonely])])).toThrow("no name");
+      expect(() => resolve([bare("n1", grown)])).toThrow("no name");
+      expect(() =>
+        resolve([bare("c3", ["m1", "m2"]), bare("c2", ["m2", ...lonely])]),
+      ).toThrow("no name for concept c2");
+      // An area without members of its own can't vouch for new ones.
+      expect(() => resolve([bare("c1", lonely)])).toThrow("no name");
+    });
+
+    test("less than half of the old members isn't enough", () => {
+      expect(() =>
+        resolvePlan(
+          { concepts: [bare("c1", ["m4"])], links: [] },
+          refs,
+          [old("old-b", "Hooks", ["id4", "id5", "id6"])],
+          new Map([["c1", "old-b"]]),
+        ),
+      ).toThrow("no name for concept c1");
+    });
+
+    test("retired members don't count against a match", () => {
+      const r = resolvePlan(
+        { concepts: [bare("c1", ["m1"])], links: [] },
+        refs,
+        [old("old-a", "Auth", ["id1", "gone1", "gone2", "gone3"])],
+        new Map([["c1", "old-a"]]),
+      );
+      expect(r.concepts.map((x) => [x.id, x.name])).toEqual([
+        ["old-a", "Auth"],
+      ]);
+    });
+
     test("a new concept without a name is an error, without a summary it has none", () => {
       expect(() => resolve([bare("n1", ["m1", "m3"])])).toThrow(
-        "no name for new concept n1",
+        "no name for concept n1",
       );
       expect(resolve([{ ...bare("n1", ["m1", "m3"]), name: "Login" }])).toEqual(
         [[null, "Login", ""]],
@@ -494,6 +559,34 @@ describe("POST /api/dream", () => {
     const res = await dreamCall();
     expect(res.status).toBe(502);
     expect(await conceptsOf("alice")).toEqual(before);
+  });
+
+  test("a plan that would leave no concepts fails and changes nothing", async () => {
+    const before = await conceptsOf("alice");
+    expect(before).not.toEqual([]);
+    for (const plan of [
+      { concepts: [{ ref: "c1", memories: ["m99999"] }] },
+      { concepts: [] },
+    ]) {
+      reply = () => JSON.stringify(plan);
+      const res = await dreamCall();
+      expect(res.status).toBe(502);
+      expect((await res.json()).error).toContain("no concepts");
+      expect(await conceptsOf("alice")).toEqual(before);
+    }
+  });
+
+  test("a model that never finishes hits the deadline with its own error", async () => {
+    const stuck: LlmProvider = {
+      model: "fake",
+      complete: ({ signal }) =>
+        new Promise((_, fail) => {
+          signal?.addEventListener("abort", () => fail(signal.reason));
+        }),
+    };
+    await expect(askDream(stuck, "p", 20)).rejects.toThrow(
+      "the model didn't finish its reply within",
+    );
   });
 
   test("a cut-off reply says so and changes nothing, even when it reads as a plan", async () => {
