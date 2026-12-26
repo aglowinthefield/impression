@@ -1,4 +1,4 @@
-import { and, eq, isNull } from "drizzle-orm";
+import { and, eq, isNotNull, isNull } from "drizzle-orm";
 import type { Db } from "./db/client.js";
 import { memories, proposals } from "./db/schema.js";
 import type { Providers } from "./providers/index.js";
@@ -6,8 +6,9 @@ import type { Providers } from "./providers/index.js";
 const BATCH = 32;
 
 /**
- * Embeds every memory and proposal that has no vector, e.g. after a change of
- * embedding model or dimension. Safe to re-run: it only touches rows without one.
+ * Embeds every memory that has no vector, and every proposal a person rejected,
+ * the only ones compared, e.g. after a change of embedding model or dimension.
+ * Safe to re-run: it only touches rows without one.
  */
 export async function reembed(
   db: Db,
@@ -45,7 +46,13 @@ export async function reembed(
   const props = await db
     .select({ id: proposals.id, content: proposals.content })
     .from(proposals)
-    .where(isNull(proposals.embedding));
+    .where(
+      and(
+        isNull(proposals.embedding),
+        eq(proposals.status, "rejected"),
+        isNotNull(proposals.reviewedAt),
+      ),
+    );
   for (let i = 0; i < props.length; i += BATCH) {
     const batch = props.slice(i, i + BATCH);
     const vecs = await providers.embeddings.embed(batch.map((p) => p.content));

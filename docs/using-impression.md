@@ -72,6 +72,8 @@ Set `IMPRESSION_SESSION` when you launch an agent to change what runs in that se
 
 Neither setting excludes a transcript from a later [backfill](#learn-from-past-sessions).
 
+The server clears the text of a transcript after 30 days, at the next daily cleanup, whether or not any memories were learned from it. Your memories stay, and so does a record of the session: its repo, agent, commit, times, and the files it touched in other repos. A backfill piece that hasn't been processed yet, for example because the budget ran out, keeps its text until it is, even past 30 days.
+
 <details>
 <summary>Send project instructions to avoid saving rules twice</summary>
 
@@ -235,6 +237,6 @@ Even an admin token can't export another person's private memories. To move a wh
 - **"Impression hasn't loaded any memories for over an hour."** The server is down or you're offline. Your agents keep working without memories. This shows at most once a day.
 - **401 invalid token.** Check the server URL and any environment overrides. Run `impression login --github` or ask your server operator for a replacement token.
 - **Search reports keyword results only.** The embedding provider failed. The [server operator](self-hosting.md#local-embeddings) can fill in missing embeddings after restoring the provider.
-- **Extraction returns 502.** Check the server's model credentials and retry extraction. The server may already have the transcript.
+- **Extraction returns 502.** Check the server's model credentials and retry extraction. The server may already have the transcript, which it keeps for about 30 days.
 
 </details>

@@ -668,7 +668,6 @@ async function prepareItems(
           scope: p.practice ? "user" : "project",
           tags: p.practice ? [PRACTICE_TAG] : [],
           confidence: p.confidence,
-          embedding: p.vec,
           anchors: p.anchors,
         })
         .returning();

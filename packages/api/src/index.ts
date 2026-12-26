@@ -5,6 +5,7 @@ import { createApp } from "./app.js";
 import { loadConfig } from "./config.js";
 import { createDb } from "./db/client.js";
 import { startDreamSchedule } from "./dream-schedule.js";
+import { forgetDaily } from "./forget.js";
 import { createGithubClient } from "./github.js";
 import { RepoAccess } from "./repo-access.js";
 import { createProviders } from "./providers/index.js";
@@ -47,6 +48,7 @@ const sweeps = [
     ? undefined
     : startDreamSchedule(db, providers.dreamLlm),
 ];
+const forget = forgetDaily(db);
 serve({
   fetch: createApp(db, providers, {
     github: config.github,
@@ -55,6 +57,7 @@ serve({
     webhooks,
     onRequest: () => {
       for (const s of sweeps) s?.wake();
+      forget();
     },
     backfillBudgetUsd: config.backfillBudgetUsd,
     webDir: existsSync(webDir) ? webDir : undefined,
