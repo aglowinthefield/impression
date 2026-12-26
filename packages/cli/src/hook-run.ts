@@ -100,8 +100,8 @@ export async function sessionStartOutput(
 }
 
 /**
- * The prompt hook's output. The search, and the change notices that ride on it,
- * get PROMPT_TIMEOUT_MS; a late answer shows nothing and leaves the cursor alone.
+ * The prompt hook's output. The search with the git work before it, and the change
+ * notices that ride on it, get PROMPT_TIMEOUT_MS; a late answer shows nothing and leaves the cursor alone.
  */
 export async function promptOutput(
   agent: Agent,
@@ -110,6 +110,7 @@ export async function promptOutput(
   config: { showChanges?: boolean },
   timeoutMs = PROMPT_TIMEOUT_MS,
 ): Promise<string | null> {
+  const deadline = Date.now() + timeoutMs;
   // pi pipes the prompt text itself; the other agents send their hook JSON.
   const input = agent === "pi" ? {} : parseHookInput(stdin);
   const prompt = agent === "pi" ? stdin : (input.prompt ?? "");
@@ -118,8 +119,9 @@ export async function promptOutput(
       session: hookSessionId(input),
       agent: sessionAgent(agent),
       showChanges: showsNotice(agent) ? config.showChanges : undefined,
+      deadline,
     }),
-    timeoutMs,
+    Math.max(0, deadline - Date.now()),
   );
   const ctx = r?.context ?? null;
   const lines = showsNotice(agent) ? acceptChanges(r?.changes) : [];

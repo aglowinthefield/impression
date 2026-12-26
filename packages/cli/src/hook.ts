@@ -148,12 +148,16 @@ export async function promptSearch(
   client: ApiClient,
   cwd: string,
   prompt: string,
-  opts: ServeOptions & { limit?: number } = {},
+  opts: ServeOptions & {
+    limit?: number;
+    /** When the prompt goes on, in epoch ms. Git work before the search stops there too. */
+    deadline?: number;
+  } = {},
 ): Promise<PromptSearch | null> {
   try {
     const query = prompt.trim().slice(0, 2000);
     if (!query) return null;
-    const p = resolveProject(cwd);
+    const p = resolveProject(cwd, opts.deadline);
     const changes = openChanges(p.key, opts.showChanges);
     const r = (await client.post("/search", {
       query,

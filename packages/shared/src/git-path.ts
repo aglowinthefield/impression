@@ -105,6 +105,11 @@ export function gitCommand([command, ...args]: string[]) {
 
 /** Raw output, including any trailing newline, or null if git couldn't answer. */
 export function gitOutput(cwd: string, ...args: string[]): string | null {
+  return runGit(cwd, args);
+}
+
+/** With `timeout` it throws when git is cut off, so that isn't taken for "no repo here". */
+function runGit(cwd: string, args: string[], timeout?: number): string | null {
   try {
     const command = gitCommand(args);
     return execFileSync(command.file, command.args, {
@@ -114,12 +119,25 @@ export function gitOutput(cwd: string, ...args: string[]): string | null {
       stdio: ["ignore", "pipe", "ignore"],
       windowsHide: true,
       maxBuffer: 64 * 1024 * 1024,
+      ...(timeout ? { timeout, killSignal: "SIGKILL" as const } : {}),
     });
-  } catch {
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ETIMEDOUT") throw err;
     return null;
   }
 }
 
 export function gitLine(cwd: string, ...args: string[]): string | null {
   return gitOutput(cwd, ...args)?.trim() ?? null;
+}
+
+/** `gitLine` for work someone waits on: throws once `deadline`, in epoch ms, has passed. */
+export function gitLineBy(
+  deadline: number,
+  cwd: string,
+  ...args: string[]
+): string | null {
+  const left = deadline - Date.now();
+  if (left <= 0) throw new Error("no time left for git");
+  return runGit(cwd, args, Math.ceil(left))?.trim() ?? null;
 }

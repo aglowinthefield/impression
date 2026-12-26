@@ -24,9 +24,15 @@ What this domain refuses. Each id is written in full as `retrieval/I1` elsewhere
 | I6 | The session-start set fits its token budget: 800 by default, 50 to 20,000. It sits in every session's context. Practices take at most a quarter of it while other memories want the room, and only those learned in this project; the rest goes by confidence, then newest. | [core.ts:16](https://github.com/aglowinthefield/impression/blob/main/packages/api/src/core.ts#L16)<br>[core.ts:70](https://github.com/aglowinthefield/impression/blob/main/packages/api/src/core.ts#L70)<br>[core.ts:83](https://github.com/aglowinthefield/impression/blob/main/packages/api/src/core.ts#L83) |
 | I7 | A memory narrowed to a path reaches only sessions working in that path or below it. At the repo root, session start leaves path-narrowed memories out. | [core.ts:97](https://github.com/aglowinthefield/impression/blob/main/packages/api/src/core.ts#L97)<br>[search.ts:97](https://github.com/aglowinthefield/impression/blob/main/packages/api/src/search.ts#L97) |
 
+## Where agents differ
+
+Only pi gets an answer that comes after the prompt's 2 seconds. Its extension lives as long as the session, so it keeps the one search it made and drops the answer when the person sends another prompt, changes session or branch, or signs out. A hook ends with its prompt. Handing its answer on would take a file holding prompts or memories, or a process that outlives it, and nothing would tell either that the person moved on. omp is left out because adding a message there would start a turn.
+
+An idea for hook agents, not built or tried: the server finishes a search its hook gave up on, so it could keep that answer in memory for a minute under the account, session and prompt, and the hook that runs after an edit could collect it. That needs no file, no lasting process and no second search, but it costs a request per edit, and a newer prompt has to clear the answer.
+
 ## Proposed invariants
 
-- A memory enters a pi session's context at most once. The extension's `seen` set holds only per-prompt lines ([impression.ts:288](https://github.com/aglowinthefield/impression/blob/main/packages/pi/impression.ts#L288)), not the session-start set ([impression.ts:271](https://github.com/aglowinthefield/impression/blob/main/packages/pi/impression.ts#L271)).
+- A memory enters a pi session's context at most once. The extension's `seen` set holds the session-start set, what each prompt found and what a resumed branch already had. After a move in `/tree` it still counts what the branch left behind was given.
   - Breaks when: a prompt matches a memory that session start already gave. The Claude Code and Codex hooks keep no `seen` set at all, so they repeat a memory on every matching prompt.
   - To confirm: count repeated memories across turns of a few pi session logs with `parseSession` in `packages/shared/src/pi-session.ts`.
 
@@ -48,7 +54,7 @@ Search makes one embedding call (OpenAI, 768 dimensions) and no other model call
 - `packages/api/src/session-start.ts`: the concept map version of session start, used by its eval.
 - `packages/cli/src/hook.ts`: builds the session-start and per-prompt text, and the notice the person sees.
 - `packages/pi/impression.ts`: per-session dedupe and the in-session count in pi's footer.
-- `packages/api/src/eval/`: the retrieval, latency and session-start evals.
+- `packages/api/src/eval/`: the first-prompt, retrieval, latency and session-start evals.
 
 ## Recent decisions
 
@@ -59,4 +65,4 @@ The decision log lives in the vault: `Impression/Decisions.md`.
 
 ## How to run things here
 
-`pnpm lint && pnpm typecheck && pnpm test` from the root; API tests start the compose Postgres, so Docker must be running. From `packages/api`, with `OPENAI_API_KEY` set: `pnpm eval` sweeps the similarity floor for hit@3, MRR and off-topic hits, `pnpm eval:latency [sizes...]` splits per-prompt latency into the embedding call and the database, and `pnpm eval:session-start` compares the concept map against the top-N set.
+`pnpm lint && pnpm typecheck && pnpm test` from the root; API tests start the compose Postgres, so Docker must be running. From `packages/api`, with `OPENAI_API_KEY` set: `pnpm eval` sweeps the similarity floor for hit@3, MRR and off-topic hits, `pnpm eval:latency [sizes...]` splits per-prompt latency into the embedding call and the database, and `pnpm eval:session-start` compares the concept map against the top-N set. After `pnpm build`, `pnpm eval:first-prompt` sends invented prompts through the real pi extension and reports how often the right memory arrives, what comes with it and the wait. It takes any embedding provider; run it with production's before setting a floor for practice triggers.

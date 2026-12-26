@@ -205,7 +205,7 @@ describe("Claude Code and Codex hooks", () => {
   test("a timed-out request shows nothing, gives up at 2 s, and its change shows next time", async () => {
     await prompt();
     server.save("Use pnpm");
-    vi.useFakeTimers({ toFake: ["setTimeout"] });
+    vi.useFakeTimers({ toFake: ["setTimeout", "Date"] });
     const release = server.hold();
     const late = prompt();
     await server.arrived(2);
@@ -338,7 +338,7 @@ describe("pi extension", () => {
     const fakeCli = {
       ...lib,
       loadConfig: () => ({ url: "http://imp", token: "imp_t", ...config }),
-      createSavedClient: () => server.client(),
+      createClient: () => server.client(),
       startRecheck: () => {},
     };
     const mod = await import(/* @vite-ignore */ PI);
@@ -428,7 +428,7 @@ describe("pi extension", () => {
     const a = await session();
     await a.start();
     server.save("Use pnpm");
-    vi.useFakeTimers({ toFake: ["setTimeout"] });
+    vi.useFakeTimers({ toFake: ["setTimeout", "Date"] });
     const release = server.hold();
     const late = a.prompt();
     await server.arrived(2);
