@@ -53,11 +53,19 @@ flowchart TD
 - AC3: A practice with no stored trigger behaves as it does today.
 - AC4: On the realistic-prompt eval with the production embedding model, off-topic hits per prompt rise by at most 0.1 and hit@3 doesn't fall.
 
-## Decisions for Tom
+## Decisions
 
-1. Where the trigger comes from. Recommended: extraction writes it with the practice, since the model already has the context. A regular expression costs nothing but misses practices that don't open with "When" or "Before".
-2. Practices already stored. Recommended: fill in their triggers once with the backfill model. The other choice is to leave them out until they are next edited.
-3. The floor. It needs one run of the realistic-prompt eval with the production embedding model, which costs a small amount.
+1. Extraction writes the trigger with the practice, since the model already has the context. A regular expression costs nothing but misses practices that don't open with "When" or "Before".
+2. Practices already stored get their triggers once, from the backfill model.
+3. The floor comes from one run of the realistic-prompt eval with the production embedding model, before this is approved.
+
+## Setup note
+
+AC1 to AC3 run in API tests with the fake embedder and made-up practices from two projects. AC4 is the eval, run by hand before the change lands.
+
+## Surfaces touched
+
+- API
 
 ## Cost and scale
 
