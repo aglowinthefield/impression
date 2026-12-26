@@ -22,7 +22,7 @@ import {
   Vacant,
   VillagePanel,
 } from "./Panel";
-import { evening, standing } from "./state";
+import { catHouse, evening, standing } from "./state";
 import { useAnswer } from "./useAnswer";
 
 type Seen =
@@ -327,6 +327,7 @@ function Standing({
     }
     return null;
   }, [data, calm]);
+  const cat = useMemo(() => catHouse(data.houses, settled), [data, settled]);
   const doubt = robin === null ? null : data.houses[robin]?.doubt;
   const robinSays =
     robin === null || selected === robin
@@ -381,6 +382,7 @@ function Standing({
     t: settled,
     live: at === null,
     covering: palette.covering,
+    cat,
     open,
     reads,
     reload,
@@ -418,6 +420,7 @@ function Standing({
           found={useMemo(() => (found ? new Set(found.houses) : null), [found])}
           robin={robin}
           robinSays={robinSays}
+          cat={cat}
           loudVisit={loud}
           start={start}
           arrive={project !== ""}

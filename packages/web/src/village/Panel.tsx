@@ -15,6 +15,8 @@ export interface Place {
   t: number;
   live: boolean;
   covering: Palette["covering"];
+  /** The house the cat sleeps at. */
+  cat: number | null;
   open: (house: number) => void;
   /** Changes when the map has been read again, and then so are the panel's words. */
   reads: number;
@@ -596,6 +598,8 @@ export function HousePanel({ place, index }: { place: Place; index: number }) {
           : `Your agents have been given it ${s.uses === 1 ? "once" : `${s.uses} times`}, last ${last === undefined ? "" : since(last, t)}.`}
         {h.fenced && " Only you can see it."}
         {h.project === null && " It goes with you into every project."}
+        {index === place.cat &&
+          " The cat sleeps here, because it's the one they used most this week."}
       </p>
       {retired && (
         <p className="facts">

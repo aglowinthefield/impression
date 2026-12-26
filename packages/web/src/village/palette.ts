@@ -8,6 +8,8 @@ export interface Palette {
   ink: string;
   soft: string;
   wall: string;
+  /** A wall with a lamp on inside. The same as `wall` by day. */
+  hearth: string;
   side: string;
   lane: string;
   water: string;
@@ -20,7 +22,7 @@ export interface Palette {
   roofs: string[];
 }
 
-type Look = Omit<Palette, "night" | "covering" | "roofs">;
+type Look = Omit<Palette, "night" | "covering" | "roofs" | "hearth">;
 
 const winterDay: Look = {
   ground: "#efeee8",
@@ -40,21 +42,21 @@ const winterDay: Look = {
   alarm: "#b8342c",
 };
 const winterNight: Look = {
-  ground: "#2b3548",
-  hollow: "#232c3d",
-  cover: "#a3b4c9",
+  ground: "#334160",
+  hollow: "#283450",
+  cover: "#c6d1e4",
   ink: "#0f141c",
-  soft: "#56667f",
-  wall: "#5b6780",
-  side: "#465169",
-  lane: "#374359",
-  water: "#1a2434",
-  print: "#9fb2c8",
-  tree: "#4b675c",
+  soft: "#6b7a9a",
+  wall: "#76809c",
+  side: "#565f7d",
+  lane: "#475778",
+  water: "#22365a",
+  print: "#9aa9c6",
+  tree: "#56796a",
   lit: "#ffcb5c",
-  dark: "#1a202b",
-  pen: "#a5b1f2",
-  alarm: "#ff8a78",
+  dark: "#1f2638",
+  pen: "#b9c3ff",
+  alarm: "#ff7a63",
 };
 const summerDay: Look = {
   ...winterDay,
@@ -67,12 +69,12 @@ const summerDay: Look = {
 };
 const summerNight: Look = {
   ...winterNight,
-  ground: "#222c2b",
-  hollow: "#1c2524",
-  cover: "#4d7257",
-  lane: "#2f3835",
+  ground: "#2c3d40",
+  hollow: "#223134",
+  cover: "#6b9a70",
+  lane: "#43504f",
   print: "#c2ab80",
-  tree: "#2f4b3a",
+  tree: "#41684f",
 };
 const autumnDay: Look = {
   ...summerDay,
@@ -83,9 +85,11 @@ const autumnDay: Look = {
 };
 const autumnNight: Look = {
   ...summerNight,
-  ground: "#2a2a2d",
-  cover: "#7f643f",
-  tree: "#59482f",
+  ground: "#3b3844",
+  hollow: "#2e2b36",
+  cover: "#a8824f",
+  lane: "#504b57",
+  tree: "#7d6540",
 };
 
 const ROOFS = [
@@ -149,7 +153,8 @@ export function paletteFor(t: number, night: boolean): Palette {
   return {
     ...look,
     night,
+    hearth: night ? mix(look.wall, "#ffc98a", 0.5) : look.wall,
     covering: day < 75 || day > 327 ? "snow" : "ivy",
-    roofs: night ? ROOFS.map((r) => mix(r, "#1a2130", 0.22)) : ROOFS,
+    roofs: night ? ROOFS.map((r) => mix(r, "#1a2130", 0.08)) : ROOFS,
   };
 }

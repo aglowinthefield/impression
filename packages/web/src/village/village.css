@@ -73,6 +73,10 @@
   overflow: hidden;
   pointer-events: none;
 }
+/* The flags, smoke and robin, drawn over the signs. */
+.signs + canvas {
+  pointer-events: none;
+}
 .signs > * {
   position: absolute;
   top: 0;
@@ -151,7 +155,6 @@
   border: 1.5px solid var(--pen);
   border-radius: 14px 16px 15px 3px;
   padding: 7px 11px 8px;
-  margin: -34px 0 0 12px;
   width: max-content;
   max-width: 13rem;
   overflow-wrap: anywhere;
@@ -159,9 +162,7 @@
   text-align: left;
   z-index: 1;
 }
-/* From high up she sits just under a village's name, so her words go below her. */
-.signs[data-height="high"] .robin-says {
-  margin-top: 40px;
+.robin-says[data-under] {
   border-radius: 3px 16px 15px 14px;
 }
 .robin-says[hidden] {

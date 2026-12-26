@@ -7,8 +7,11 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { App } from "../App";
-import type { VillageMap, Words } from "./data";
-import { birdAt } from "./MapView";
+import { unpack, type VillageMap, type Words } from "./data";
+import { layOut } from "./layout";
+import { birdAt, placeSigns } from "./MapView";
+import { paletteFor } from "./palette";
+import { standing } from "./state";
 
 const now = Math.floor(Date.now() / 1000);
 const HOUR = 3600;
@@ -499,6 +502,82 @@ test("a match that leaves the map leaves the results, and no other takes its pla
   await comeBack();
   await screen.findByText("Nothing about “deploy”");
   expect(document.querySelector(".indoors .rows")?.childElementCount).toBe(0);
+});
+
+test("what is behind the robin's words doesn't answer the mouse", async () => {
+  render(<App />);
+  const land = await screen.findByRole("application");
+  const caption = () => land.querySelector(".caption");
+  let over = { clientX: 0, clientY: 0, pointerType: "mouse" };
+  for (let x = -450; x < 450 && !caption(); x += 20)
+    for (let y = -300; y < 300 && !caption(); y += 20) {
+      over = { ...over, clientX: x, clientY: y };
+      fireEvent.pointerMove(land, over);
+    }
+  expect(caption()).toBeTruthy();
+  fireEvent.pointerMove(screen.getByText(/Bo says this is wrong/), over);
+  expect(caption()).toBeNull();
+  fireEvent.pointerMove(land, over);
+  expect(caption()).toBeTruthy();
+});
+
+test("a lane's sign covers no house or flag", () => {
+  const house = map.houses[0] as VillageMap["houses"][number];
+  map.houses = Array.from({ length: 40 }, (_, i) => ({
+    ...house,
+    id: `h${i}`,
+    root: `h${i}`,
+    concept: i % 4,
+  }));
+  map.concepts = [0, 1, 2, 3].map((i) => ({
+    id: `c${i}`,
+    project: 0,
+    name: "Alerts",
+    at: 0,
+  }));
+  const data = unpack(map, now * 1000);
+  const layout = layOut(data);
+  const signs = document.createElement("div");
+  const lanes = layout.hamlets.flatMap((v) => v.lanes);
+  for (const l of lanes) {
+    const s = document.createElement("button");
+    Object.assign(s.dataset, { x: l.sign.x, y: l.sign.y, turn: 0 });
+    signs.append(s);
+  }
+  vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(60);
+  vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(22);
+  const scene = {
+    layout,
+    houses: data.houses,
+    standings: data.houses.map((h) => standing(h, data.now)),
+    trails: [],
+    palette: paletteFor(data.now, true),
+    found: null,
+    rise: () => 1,
+  };
+  for (const z of [0.7, 1, 1.7]) {
+    placeSigns(signs, scene, { x: 0, y: 0, z }, 0, 0);
+    for (const s of signs.children) {
+      const [x = 0, y = 0] = (
+        (s as HTMLElement).style.transform.match(/-?\d+/g) ?? []
+      ).map(Number);
+      for (const p of layout.plots) {
+        // From the doorstep to the top of the flag.
+        const beside = Math.abs(x - p.x * z) >= 30 + 15 * z;
+        const below = y - 11 >= p.y * z - 1;
+        const above = y + 11 <= (p.y - 19) * z - 17;
+        expect(beside || below || above).toBe(true);
+      }
+    }
+  }
+});
+
+test("the panel says why the cat sleeps where it does", async () => {
+  const [first] = map.houses;
+  if (first) first.calls = [364, 2];
+  history.replaceState(null, "", "/?house=m1");
+  render(<App />);
+  expect(await screen.findByText(/The cat sleeps here/)).toBeTruthy();
 });
 
 test("with reduced motion the robin is there at once", () => {

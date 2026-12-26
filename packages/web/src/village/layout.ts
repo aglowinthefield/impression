@@ -48,6 +48,38 @@ export interface Layout {
   bounds: { x0: number; y0: number; x1: number; y1: number };
 }
 
+/** Something a label must not cover. */
+export interface Box {
+  x0: number;
+  y0: number;
+  x1: number;
+  y1: number;
+}
+/** The nearest place to `at` where a label covers nothing in the way, looking first towards `turn`. */
+export function clearSpot(
+  at: Point,
+  turn: number,
+  half: { w: number; h: number },
+  boxes: Box[],
+): Point {
+  const far = 120;
+  const hits = (p: Point, more: number) => (b: Box) =>
+    p.x + half.w + more > b.x0 &&
+    p.x - half.w - more < b.x1 &&
+    p.y + half.h + more > b.y0 &&
+    p.y - half.h - more < b.y1;
+  const near = boxes.filter(hits(at, far));
+  for (let d = 0; d <= far; d += 6)
+    for (const a of [0, 0.8, -0.8, 1.6, -1.6, 2.4, -2.4, Math.PI]) {
+      const p = {
+        x: at.x + Math.cos(turn + a) * d,
+        y: at.y + Math.sin(turn + a) * d,
+      };
+      if (!near.some(hits(p, 0))) return p;
+    }
+  return at;
+}
+
 export const HOME = "home";
 /** The land is seen from above and to the south, so north-south is squashed. */
 const TILT = 0.66;
