@@ -180,14 +180,15 @@ describe("a search that outlasts the prompt", () => {
   test("a prompt after a change of account or server asks as the new one", async () => {
     await fire("session_start");
     signIn("imp_b", "http://imp-b");
-    await prompt();
+    // Nor does the first prompt carry what the last account was given.
+    expect(await prompt()).toBeUndefined();
     expect(askedAs).toEqual(["imp-b Bearer imp_b"]);
   });
 
   test("a prompt after a sign-out asks nothing", async () => {
     await fire("session_start");
     signIn();
-    await prompt();
+    expect(await prompt()).toBeUndefined();
     expect(askedAs).toEqual([]);
   });
 

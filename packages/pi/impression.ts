@@ -426,7 +426,9 @@ export default function (pi: ExtensionAPI, deps: Deps = { loadCli }) {
     const parts: string[] = [];
     if (!injected && context) {
       injected = true;
-      parts.push(context);
+      // Fetched when the session opened: not for someone who signed in or out since.
+      if (connect(loaded)?.account === lib?.account) parts.push(context);
+      else given = 0;
     }
     // Search on each substantial prompt, skipping memories already shown this session.
     // Change notices ride on the same request; a short prompt makes none, so its
