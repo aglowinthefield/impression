@@ -1,6 +1,6 @@
 ---
 domain: memories
-status: approved
+status: built
 issues:
   - https://github.com/aglowinthefield/impression/issues/111
 surfaces:
