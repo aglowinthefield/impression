@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { win32 } from "node:path";
 
 const GITHUB = "github.com/";
 
@@ -19,14 +20,31 @@ export function openCommand(
   platform: NodeJS.Platform = process.platform,
 ): [string, string[]] {
   if (platform === "darwin") return ["open", [url]];
-  // The empty string is start's window title; without it a quoted URL becomes the title.
-  if (platform === "win32") return ["cmd", ["/c", "start", "", url]];
+  // Not cmd's start, which runs whatever follows an & in the URL. The full path, as
+  // Windows looks for a bare name in the working directory first.
+  if (platform === "win32")
+    return [
+      win32.join(
+        process.env.SystemRoot ?? "C:\\Windows",
+        "System32",
+        "rundll32.exe",
+      ),
+      ["url.dll,FileProtocolHandler", url],
+    ];
   return ["xdg-open", [url]];
 }
 
-/** Opens a URL in the browser without waiting. Fails quietly: callers print the URL too. */
+/** The URL as a browser may be given it, or null. An opener would run a file or program. */
+export function webUrl(url: string): string | null {
+  const u = URL.canParse(url) ? new URL(url) : null;
+  return u && /^https?:$/.test(u.protocol) ? u.href : null;
+}
+
+/** Opens a web URL in the browser without waiting. Fails quietly: callers print the URL too. */
 export function openUrl(url: string): void {
-  const [cmd, args] = openCommand(url);
+  const safe = webUrl(url);
+  if (!safe) return;
+  const [cmd, args] = openCommand(safe);
   try {
     const child = spawn(cmd, args, { detached: true, stdio: "ignore" });
     child.on("error", () => {});

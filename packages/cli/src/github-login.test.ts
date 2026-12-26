@@ -64,3 +64,16 @@ test("explains a server without GitHub sign-in", async () => {
   const h = harness([], reply(404, {}));
   await expect(h.run()).rejects.toThrow(/turned on.*--token/);
 });
+
+test("stops when the server names another page for the code", async () => {
+  for (const verificationUri of [
+    "https://github.com.evil.test/login/device",
+    "https://github.com/login/device&calc.exe",
+    "calc.exe",
+  ]) {
+    const h = harness([], reply(200, { ...device, verificationUri }));
+    await expect(h.run()).rejects.toThrow("sign-in stopped");
+    expect(h.opened).toEqual([]);
+    expect(h.lines).toEqual([]);
+  }
+});

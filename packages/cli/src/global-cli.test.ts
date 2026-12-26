@@ -8,6 +8,16 @@ import {
 } from "./global-cli.js";
 
 describe("runCommand", () => {
+  it("keeps cmd.exe from running a program out of the working directory", () => {
+    const r = runCommand(
+      "echo",
+      ["$NoDefaultCurrentDirectoryInExePath"],
+      {},
+      true,
+    );
+    expect(r.stdout.trim()).toBe("1");
+  });
+
   it("runs the line through the shell on Windows, where npm is a .cmd shim", () => {
     const r = runCommand("echo", ["a", "b"], {}, true);
     expect(r.error).toBeUndefined();

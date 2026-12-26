@@ -43,7 +43,15 @@ export function runCommand(
 ) {
   const o = { ...opts, encoding: "utf8" as const };
   return windows
-    ? spawnSync([command, ...args].join(" "), { ...o, shell: true })
+    ? spawnSync([command, ...args].join(" "), {
+        ...o,
+        shell: true,
+        // cmd.exe looks in the working directory first, where a repo could keep a claude.cmd.
+        env: {
+          ...(o.env ?? process.env),
+          NoDefaultCurrentDirectoryInExePath: "1",
+        },
+      })
     : spawnSync(command, args, o);
 }
 

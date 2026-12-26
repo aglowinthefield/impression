@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { dashboardUrl, openCommand } from "./browser.js";
+import { dashboardUrl, openCommand, webUrl } from "./browser.js";
 
 describe("dashboardUrl", () => {
   test("puts GitHub projects in the path", () => {
@@ -21,5 +21,25 @@ describe("dashboardUrl", () => {
 test("openCommand picks the platform's opener", () => {
   expect(openCommand("u", "darwin")).toEqual(["open", ["u"]]);
   expect(openCommand("u", "linux")).toEqual(["xdg-open", ["u"]]);
-  expect(openCommand("u", "win32")).toEqual(["cmd", ["/c", "start", "", "u"]]);
+  // Never cmd.exe: it would run what follows an & in the URL.
+  const [file, args] = openCommand("https://h/?a=1&calc.exe", "win32");
+  expect(file).toMatch(/^[A-Z]:\\.*\\System32\\rundll32\.exe$/i);
+  expect(args).toEqual([
+    "url.dll,FileProtocolHandler",
+    "https://h/?a=1&calc.exe",
+  ]);
+});
+
+test("only web addresses are opened", () => {
+  expect(webUrl("https://h/a b")).toBe("https://h/a%20b");
+  expect(webUrl("http://localhost:3000/")).toBe("http://localhost:3000/");
+  for (const url of [
+    "C:\\Windows\\System32\\calc.exe",
+    "calc.exe",
+    "\\\\host\\share\\x.exe",
+    "file:///C:/x.exe",
+    "ms-settings:",
+    "--help",
+  ])
+    expect(webUrl(url)).toBeNull();
 });
