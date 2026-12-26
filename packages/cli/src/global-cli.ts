@@ -3,7 +3,7 @@ import {
   spawnSync,
 } from "node:child_process";
 import { existsSync } from "node:fs";
-import { delimiter, join } from "node:path";
+import { delimiter, join, posix, win32 } from "node:path";
 import { PACKAGE } from "./update-check.js";
 
 /**
@@ -31,6 +31,32 @@ export function cliOnPath(
 }
 
 /**
+ * The environment for an install command, without the places a repo could keep its own
+ * npm or claude: relative folders on PATH, the node_modules/.bin folders npx puts first,
+ * and on Windows the working directory, where cmd.exe looks before PATH.
+ */
+export function installEnv(
+  env: NodeJS.ProcessEnv,
+  windows = process.platform === "win32",
+): NodeJS.ProcessEnv {
+  const { isAbsolute } = windows ? win32 : posix;
+  const sep = windows ? ";" : ":";
+  const safe = (dir: string) =>
+    isAbsolute(dir) && !/[\\/]node_modules[\\/]\.bin[\\/]*$/i.test(dir);
+  const out: NodeJS.ProcessEnv = { ...env };
+  for (const [key, value] of Object.entries(env))
+    if (windows ? key.toUpperCase() === "PATH" : key === "PATH")
+      // An empty PATH would mean the working directory.
+      out[key] =
+        value
+          ?.split(sep)
+          .filter((dir) => safe(windows ? dir.replaceAll('"', "") : dir))
+          .join(sep) || (windows ? "" : "/usr/bin:/bin");
+  if (windows) out.NoDefaultCurrentDirectoryInExePath = "1";
+  return out;
+}
+
+/**
  * Runs an install command. On Windows npm, claude, codex, pi and omp are `.cmd`
  * shims, which spawn can't start without a shell (ENOENT), so the line goes through
  * cmd.exe there. Callers pass fixed arguments that need no quoting.
@@ -41,7 +67,8 @@ export function runCommand(
   opts: Omit<SpawnSyncOptionsWithStringEncoding, "encoding">,
   windows = process.platform === "win32",
 ) {
-  const o = { ...opts, encoding: "utf8" as const };
+  const env = installEnv(opts.env ?? process.env);
+  const o = { ...opts, env, encoding: "utf8" as const };
   return windows
     ? spawnSync([command, ...args].join(" "), { ...o, shell: true })
     : spawnSync(command, args, o);

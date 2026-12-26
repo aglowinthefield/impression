@@ -1,13 +1,53 @@
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   CLI_INSTALL,
   cliOnPath,
+  installEnv,
   offerGlobalCli,
   runCommand,
 } from "./global-cli.js";
 
 describe("runCommand", () => {
+  it("doesn't look for programs where a repo could keep its own", () => {
+    expect(
+      installEnv(
+        { PATH: "/r/node_modules/.bin:.::bin:/usr/bin", HOME: "/h" },
+        false,
+      ),
+    ).toEqual({ PATH: "/usr/bin", HOME: "/h" });
+    expect(installEnv({ PATH: ".:bin" }, false)).toEqual({
+      PATH: "/usr/bin:/bin",
+    });
+    expect(
+      installEnv(
+        { Path: 'C:\\r\\node_modules\\.bin\\;.;"C:\\Program Files\\nodejs"' },
+        true,
+      ),
+    ).toEqual({
+      Path: '"C:\\Program Files\\nodejs"',
+      NoDefaultCurrentDirectoryInExePath: "1",
+    });
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "skips a repo's own program when npx put it first",
+    () => {
+      const bin = join(
+        mkdtempSync(join(tmpdir(), "imp-bin-")),
+        "node_modules",
+        ".bin",
+      );
+      mkdirSync(bin, { recursive: true });
+      writeFileSync(join(bin, "sh"), "#!/bin/sh\necho fake", { mode: 0o755 });
+      const env = { PATH: `${bin}:${process.env.PATH}` };
+      const r = runCommand("sh", ["-c", "echo real"], { env });
+      expect(r.stdout.trim()).toBe("real");
+    },
+  );
+
   it("runs the line through the shell on Windows, where npm is a .cmd shim", () => {
     const r = runCommand("echo", ["a", "b"], {}, true);
     expect(r.error).toBeUndefined();

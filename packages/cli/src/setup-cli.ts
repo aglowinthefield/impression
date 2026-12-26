@@ -76,6 +76,7 @@ export async function runSetup(
       p.outro(
         "No supported agent found. Open Claude Code, Codex, pi or oh-my-pi once, then run setup again.",
       );
+      if (!dryRun) process.exitCode = 1;
       return;
     }
     if (interactive) {

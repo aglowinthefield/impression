@@ -1,3 +1,5 @@
+const GITHUB_DEVICE_PAGE = "https://github.com/login/device";
+
 interface DeviceStart {
   deviceCode: string;
   userCode: string;
@@ -51,6 +53,11 @@ export async function githubDeviceLogin(
     );
   }
   const device = start.json as unknown as DeviceStart;
+  // The server names the page, so make sure the code is only ever typed at GitHub.
+  if (device.verificationUri !== GITHUB_DEVICE_PAGE)
+    throw new Error(
+      `This server sent a sign-in page that isn't ${GITHUB_DEVICE_PAGE}, so sign-in stopped.`,
+    );
   print(`Open ${device.verificationUri} and enter the code ${device.userCode}`);
   deps.open?.(device.verificationUri);
 

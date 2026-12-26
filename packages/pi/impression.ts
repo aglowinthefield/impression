@@ -16,7 +16,7 @@
 import { execFile, spawn } from "node:child_process";
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
@@ -60,17 +60,36 @@ const SCRIPT =
   local("../dist/impression.js", "../cli/dist/bin.js");
 
 /** pi runs on node, so its own binary runs the CLI. omp runs on Bun, or as a compiled binary, so it uses node from PATH. */
-const NODE = process.versions.bun ? "node" : process.execPath;
+const NODE = process.versions.bun ? onPath("node") : process.execPath;
+
+/**
+ * A program's full path. Started by its bare name it could come from the repo: Windows
+ * looks in the working directory first, and PATH can hold a repo's own programs.
+ */
+function onPath(name: string): string {
+  const windows = process.platform === "win32";
+  const file = windows ? `${name}.exe` : name;
+  const found = (process.env.PATH ?? "")
+    .split(windows ? ";" : ":")
+    .map((d) => (windows ? d.replaceAll('"', "") : d))
+    .filter(
+      (d) => isAbsolute(d) && !/[\\/]node_modules[\\/]\.bin[\\/]*$/i.test(d),
+    )
+    .map((d) => join(d, file))
+    .find((f) => existsSync(f));
+  // Not there: a path that doesn't exist fails quietly, as a missing program would.
+  return found ?? fileURLToPath(new URL(file, import.meta.url));
+}
 
 /**
  * Runs the CLI in a detached node process that outlives this one, then deletes `dir`.
  * For the last chunk at shutdown: omp gives shutdown handlers 2 seconds, and
  * extraction takes longer.
  */
-const HAND_OFF = `const [cli, dir, input, ...args] = process.argv.slice(1);
+const HAND_OFF = `const [cli, bare, dir, input, ...args] = process.argv.slice(1);
 const { execFileSync } = require("node:child_process");
 try {
-  execFileSync(cli ? process.execPath : "impression", cli ? [cli, ...args] : args,
+  execFileSync(cli ? process.execPath : bare, cli ? [cli, ...args] : args,
     { input, stdio: ["pipe", "ignore", "ignore"], timeout: 35000, windowsHide: true });
 } catch {}
 require("node:fs").rmSync(dir, { recursive: true, force: true });`;
@@ -79,7 +98,7 @@ function handOff(args: string[], cwd: string, input: string, dir: string) {
   try {
     const child = spawn(
       NODE,
-      ["-e", HAND_OFF, SCRIPT ?? "", dir, input, ...args],
+      ["-e", HAND_OFF, SCRIPT ?? "", onPath("impression"), dir, input, ...args],
       { cwd, detached: true, stdio: "ignore" },
     );
     child.on("error", () => rmSync(dir, { recursive: true, force: true }));
@@ -97,7 +116,7 @@ function run(
   return new Promise((resolve) => {
     const [cmd, argv] = SCRIPT
       ? [NODE, [SCRIPT, ...args]]
-      : ["impression", args];
+      : [onPath("impression"), args];
     const child = execFile(
       cmd,
       argv,
