@@ -27,7 +27,6 @@ import {
 } from "./commands.js";
 import { loadConfig, saveConfig } from "./config.js";
 import { dejaVu } from "./deja-vu.js";
-import { pushEvalTurns } from "./eval-push.js";
 import { runCommand } from "./global-cli.js";
 import { HIDDEN, help } from "./help.js";
 import { runHook } from "./hook-run.js";
@@ -184,21 +183,6 @@ if (cmd === "hook") {
     console.error((e as Error).message);
     process.exit(1);
   }
-} else if (cmd === "eval" && sub === "push") {
-  if (!token) {
-    console.error("Not signed in. Run: impression login --github");
-    process.exit(1);
-  }
-  const match =
-    process.argv[4] && !process.argv[4].startsWith("--")
-      ? process.argv[4]
-      : undefined;
-  try {
-    console.log(await pushEvalTurns(createClient(url, token), { match }));
-  } catch (e) {
-    console.error((e as Error).message);
-    process.exit(1);
-  }
 } else if (
   cmd &&
   ["search", "add", "list", "status", "retire", "edit", "keep"].includes(cmd)
@@ -261,7 +245,4 @@ if (cmd === "hook") {
     console.error((e as Error).message);
     process.exit(1);
   }
-} else {
-  console.error("Usage: impression eval push [PATH_SUBSTRING]");
-  process.exit(2);
 }

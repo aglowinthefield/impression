@@ -136,17 +136,6 @@ Neither returned off-topic results at those thresholds. The duplicate check send
 
 ## Evaluate memories
 
-Run `impression eval push [path-substring]` to upload prompts from matching logs under `~/.pi/agent/sessions` along with the memories shown for each prompt. The server removes secrets it recognizes and keeps ratings private. Repeating the upload preserves your ratings.
+Run `pnpm --filter @impression/api eval:sessions [project] [--turns]` to inspect local pi logs alongside the server's active memories. This does not upload the logs.
 
-<details>
-<summary>Rate memories in the dashboard or check extraction in the terminal</summary>
-
-In the dashboard's **Evals** tab:
-
-- **Sessions** shows each prompt and its memories. Rate each memory Useful, Irrelevant, or Wrong. A Wrong rating offers to retire it.
-- **Memories** shows how often agents received each memory, your ratings, and which memories never appeared.
-- **Extraction** lets you mark memories Good or Junk. For junk, **Copy eval case** creates a case from the source transcript for [the extraction fixture](../packages/api/src/eval/extraction-fixture.ts).
-
-For a terminal check, run `pnpm --filter @impression/api eval:extract` to test the model against fixture transcripts. This uses `LLM_PROVIDER` and can incur charges. To inspect local logs without dashboard ratings, run `pnpm --filter @impression/api eval:sessions [project] [--turns]`.
-
-</details>
+Run `pnpm --filter @impression/api eval:extract` to test the model against [fixture transcripts](../packages/api/src/eval/extraction-fixture.ts). This uses `LLM_PROVIDER` and can incur charges.

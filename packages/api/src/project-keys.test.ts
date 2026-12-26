@@ -540,37 +540,6 @@ describe("a GitHub repo is one project whatever case its key is sent in", () => 
   });
 });
 
-describe("AC8: eval turns make no project", () => {
-  test("turns for a new key are stored and listed, and the project waits for a memory", async () => {
-    const key = "github.com/acme/eval-only";
-    const pushed = await call("POST", "/evals/turns", {
-      turns: [
-        {
-          project: { key },
-          agentSessionId: "eval-ac8",
-          turnIndex: 0,
-          prompt: "p",
-          reply: "r",
-          injected: ["x"],
-        },
-      ],
-    });
-    expect(pushed.body).toEqual({ stored: 1 });
-    expect(await projectRow(key)).toBeUndefined();
-    const turns = async () =>
-      (await call("GET", `/evals/turns?project=${encodeURIComponent(key)}`))
-        .body.items as unknown[];
-    expect(await turns()).toHaveLength(1);
-    await call("POST", "/memories", {
-      scope: "project",
-      project: { key },
-      content: "Now the project exists",
-    });
-    expect(await projectRow(key)).toBeDefined();
-    expect(await turns()).toHaveLength(1);
-  });
-});
-
 describe("AC7: the migration", () => {
   test("keeps sessions and proposals under their key and deletes projects that held no memory", async () => {
     // Migrate a fresh database to just before 0023, add data in the old shape,

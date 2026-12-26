@@ -3,8 +3,8 @@ import { c, type CliHelp, paint } from "./cli-help.js";
 // Every command `impression` lists, and its help. Adding a command means adding an entry here;
 // help.test.ts checks that bin.ts routes exactly these, plus the internal ones in HIDDEN.
 
-/** Routed by bin.ts but left out of help: agents and evals call them, people don't. */
-export const HIDDEN = ["hook", "eval"];
+/** Routed by bin.ts but left out of help: agents call them, people don't. */
+export const HIDDEN = ["hook"];
 
 const ID = "the id `impression list` prints, or enough of it to be unique";
 
