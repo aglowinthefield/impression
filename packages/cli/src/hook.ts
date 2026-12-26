@@ -13,6 +13,8 @@ export interface ServeOptions {
    * it out where nobody would see the lines.
    */
   showChanges?: boolean;
+  /** Stops the request, for a caller that can't wait for it. */
+  signal?: AbortSignal;
 }
 
 interface Core {
@@ -37,11 +39,26 @@ export interface SessionStart {
 }
 
 /**
- * How long a request for memories may take. Claude Code and Codex stop the session-start
- * hook after 10 seconds, so this leaves it time to say that it failed. Without a limit,
- * a server that never answers keeps pi from starting, and `pi -p` from exiting.
+ * What a request for memories gives, noting what it says about the server: JSON or a 4xx
+ * ends an outage, and `onNoAnswer` is called for no answer or a 5xx. Trouble on this
+ * machine, or a page that isn't JSON (null here), says nothing.
  */
-const REQUEST_LIMIT_MS = 8_000;
+async function ask(
+  request: Promise<unknown>,
+  onNoAnswer?: () => void,
+): Promise<unknown> {
+  try {
+    const answer = await request;
+    if (answer) endOutage();
+    return answer;
+  } catch (e) {
+    if (e instanceof ApiError) {
+      if (e.status && e.status < 500) endOutage();
+      else onNoAnswer?.();
+    }
+    throw e;
+  }
+}
 
 /**
  * Fetches the core memories for session start. Null when the API is unreachable.
@@ -67,10 +84,11 @@ export async function sessionStart(
     if (opts.agent) qs.set("agent", opts.agent);
     const changes = openChanges(p.key, opts.showChanges);
     if (changes) qs.set("changesSince", changes.since);
-    const signal = AbortSignal.timeout(REQUEST_LIMIT_MS);
-    const core = (await client.get(`/core?${qs}`, signal)) as Core;
+    const core = (await ask(
+      client.get(`/core?${qs}`, opts.signal),
+      opts.onNoAnswer,
+    )) as Core;
     const items = core.items ?? [];
-    endOutage();
     const practices = items.filter((i) => i.tags?.includes("practice"));
     const facts = items.filter((i) => !i.tags?.includes("practice"));
     const context = items.length
@@ -99,11 +117,7 @@ export async function sessionStart(
         ? { changes: { ...changes.pending, value: core.changes } }
         : {}),
     };
-  } catch (e) {
-    if (e instanceof ApiError) {
-      if (e.status && e.status < 500) endOutage();
-      else opts.onNoAnswer?.();
-    }
+  } catch {
     return null;
   }
 }
@@ -188,8 +202,7 @@ export async function promptSearch(
       ...(opts.agent ? { agent: opts.agent } : {}),
       ...(changes ? { changesSince: changes.since } : {}),
     };
-    const signal = AbortSignal.timeout(REQUEST_LIMIT_MS);
-    const r = (await client.post("/search", body, signal)) as {
+    const r = (await ask(client.post("/search", body, opts.signal))) as {
       results?: { content: string }[];
       changes?: unknown;
     };
@@ -199,7 +212,6 @@ export async function promptSearch(
           ...r.results.map((m) => `- ${m.content}`),
         ].join("\n")
       : null;
-    endOutage();
     return {
       context,
       ...(changes ? { changes: { ...changes.pending, value: r.changes } } : {}),

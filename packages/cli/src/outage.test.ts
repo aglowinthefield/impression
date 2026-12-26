@@ -1,7 +1,5 @@
 /** The line that tells the person their agents have had no memories for a while. */
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
-import { createServer } from "node:http";
-import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type ApiClient, createClient } from "@impression/shared";
@@ -40,7 +38,6 @@ beforeEach(() => {
 afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllEnvs();
-  vi.restoreAllMocks();
 });
 
 test("shown once a day, after an hour of failed session starts, and only to the person", async () => {
@@ -56,23 +53,24 @@ test("shown once a day, after an hour of failed session starts, and only to the 
   expect(await start(down, "codex")).toBe(LINE);
 });
 
+const prompt = (client: ApiClient) =>
+  promptOutput("gemini", JSON.stringify({ cwd, prompt: "x" }), client, {});
+
 test.each<[string, () => Promise<unknown>]>([
-  ["session start", () => start(up)],
-  [
-    "prompt",
-    () => promptOutput("gemini", JSON.stringify({ cwd, prompt: "x" }), up, {}),
-  ],
-])(
-  "a %s that gets an answer starts the hour again",
-  async (_name, answered) => {
-    await start();
-    pass(2 * HOUR);
-    await answered();
-    expect(await start()).toBeNull();
-    pass(2 * HOUR);
-    expect(await start()).toBe(LINE);
-  },
-);
+  ["a session start with an answer", () => start(up)],
+  ["a prompt with an answer", () => prompt(up)],
+  ...[400, 401, 429].flatMap((status): [string, () => Promise<unknown>][] => [
+    [`a session start refused with ${status}`, () => start(answers(status))],
+    [`a prompt refused with ${status}`, () => prompt(answers(status))],
+  ]),
+])("%s starts the hour again", async (_name, answered) => {
+  await start();
+  pass(2 * HOUR);
+  await answered();
+  expect(await start()).toBeNull();
+  pass(2 * HOUR);
+  expect(await start()).toBe(LINE);
+});
 
 test("a server error counts, and other trouble doesn't", async () => {
   await start(answers(503));
@@ -82,13 +80,6 @@ test("a server error counts, and other trouble doesn't", async () => {
   expect(await start(answers(200, "localhost:3000"))).toBeNull();
   expect(await start(answers(200, "http://imp", "imp\nt"))).toBeNull();
   expect(await start(answers(503))).toBe(LINE);
-});
-
-test.each([400, 401, 429])("a %d is an answer", async (status) => {
-  await start();
-  pass(2 * HOUR);
-  expect(await start(answers(status))).toBeNull();
-  expect(await start()).toBeNull();
 });
 
 test.each(["", "garbage", "-5", "9999999999999"])(
@@ -118,19 +109,3 @@ test.each<[string, Agent, Record<string, string>]>([
     expect(await start()).toBe(LINE);
   },
 );
-
-test("a server that never answers counts as down, before the agent stops the hook", async () => {
-  const server = createServer(() => {}).listen(0, "127.0.0.1");
-  await new Promise((r) => server.once("listening", r));
-  const short = AbortSignal.timeout(50);
-  const limit = vi.spyOn(AbortSignal, "timeout").mockReturnValue(short);
-  const { port } = server.address() as AddressInfo;
-  const silent = createClient(`http://127.0.0.1:${port}`, "imp_t");
-  expect(await start(silent)).toBeNull();
-  // Claude Code and Codex stop the hook after 10 seconds.
-  expect(limit.mock.calls[0]?.[0]).toBeLessThan(9000);
-  pass(2 * HOUR);
-  expect(await start(silent)).toBe(LINE);
-  server.closeAllConnections();
-  server.close();
-});

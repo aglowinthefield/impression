@@ -28,9 +28,9 @@ jobs:
       # answer will do, not a redirect or someone else's page.
       - run: |
           for try in {1..11}; do
-            answer=$(curl --silent --show-error --max-time 10 --write-out ' %{http_code}' "$HEALTH_URL") || true
+            if answer=$(curl --silent --show-error --max-time 10 --write-out ' %{http_code}' "$HEALTH_URL") &&
+              [ "$answer" = '{"ok":true} 200' ]; then exit 0; fi
             echo "$answer"
-            if [[ $answer == '{"ok":true'*' 200' ]]; then exit 0; fi
             sleep 30
           done
           exit 1

@@ -41,6 +41,8 @@ let entries: unknown[];
 let branch: unknown[];
 /** The server and token each search was sent with. */
 let askedAs: string[];
+/** Whether each request, session start's too, would stop on its own. */
+let limited: boolean[];
 /** Set to hold every search until the test calls `answer`. */
 let hold: boolean;
 let answer: (results: Results) => Promise<void>;
@@ -54,6 +56,7 @@ beforeEach(async () => {
   entries = [];
   branch = [];
   askedAs = [];
+  limited = [];
   hold = false;
   mode = "json";
   results = [];
@@ -73,8 +76,13 @@ beforeEach(async () => {
     "fetch",
     (
       url: string,
-      init: { headers: { authorization: string }; body?: string },
+      init: {
+        headers: { authorization: string };
+        body?: string;
+        signal?: AbortSignal;
+      },
     ) => {
+      limited.push(!!init.signal);
       if (!init.body)
         return Promise.resolve(
           reply({ items: [{ content: "Given at the start" }] }),
@@ -224,6 +232,16 @@ describe("a search that outlasts the prompt", () => {
     results = [{ content: "Slots use a lock" }];
     expect(await prompt()).not.toContain("Slots use a lock");
   });
+});
+
+test.each([
+  ["print", true],
+  ["json", false],
+])("in mode %s, requests that stop on their own: %s", async (m, stop) => {
+  mode = m;
+  await fire("session_start");
+  await prompt();
+  expect(limited).toEqual([stop, stop]);
 });
 
 describe("git that hangs", () => {
