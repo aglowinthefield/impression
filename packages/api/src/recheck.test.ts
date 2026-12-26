@@ -19,13 +19,13 @@ import {
 } from "./recheck.js";
 import { createTestDb } from "./test-db.js";
 import { fakeProviders } from "./test-providers.js";
-import { UsageRecorder } from "./usage.js";
+import * as usageModule from "./usage.js";
 
 let t: Awaited<ReturnType<typeof createTestDb>>;
 let app: ReturnType<typeof createApp>;
 let alice: string;
 let bob: string;
-let usage: UsageRecorder;
+let usage: usageModule.UsageRecorder;
 /** What the fake model answers next. A function lets a test throw or capture the prompt. */
 let reply: (prompt: string) => string | Promise<string> = () => "";
 const prompts: string[] = [];
@@ -36,7 +36,7 @@ const project = { key: "github.com/acme/recheck" };
 
 beforeAll(async () => {
   t = await createTestDb();
-  usage = new UsageRecorder(t.db);
+  usage = new usageModule.UsageRecorder(t.db);
   const providers = fakeProviders();
   providers.llm = {
     model: "fake",
@@ -1133,9 +1133,17 @@ describe("the second look", () => {
       ...extra,
     });
 
+  let settle: () => Promise<void>;
   beforeEach(async () => {
     await t.db.delete(memories);
     prompts.length = 0;
+    // The route starts the second look in a usage context before it responds.
+    // Wait for all this test's calls, including first checks that may reject.
+    const jobs = vi.spyOn(usageModule, "withUsageContext");
+    settle = async () => {
+      await Promise.allSettled(jobs.mock.results.map((r) => r.value));
+    };
+    return () => jobs.mockRestore();
   });
 
   async function save(
@@ -1172,14 +1180,12 @@ describe("the second look", () => {
     });
   };
   const looks = () => prompts.filter(isLook);
-  /** Long enough for a look that should not happen, or that should change nothing. */
-  const settle = () => new Promise((r) => setTimeout(r, 150));
-  const flagged = (id: string) =>
-    vi.waitFor(async () => {
-      const m = await row(id);
-      expect(m?.status).toBe("possibly_stale");
-      return m;
-    });
+  const flagged = async (id: string) => {
+    await settle();
+    const m = await row(id);
+    expect(m?.status).toBe("possibly_stale");
+    return m;
+  };
 
   test.each([
     ["retired", '{"action":"retire","why":"it is 9 now"}'],
@@ -1262,7 +1268,8 @@ describe("the second look", () => {
     await prove(await lender(), undefined, () => {
       throw new Error(`HTTP 400 can't read ${prompts.at(-1)}`);
     });
-    await vi.waitFor(() => expect(log).toHaveBeenCalled());
+    await settle();
+    expect(log).toHaveBeenCalled();
     const said = JSON.stringify(log.mock.calls);
     log.mockRestore();
     expect(said).toContain("HTTP 400");
@@ -1299,7 +1306,8 @@ describe("the second look", () => {
       answer({ wrong: false }),
       { change: { message: `Use ${token}`, diff: `-const t = "${token}";` } },
     );
-    await vi.waitFor(() => expect(looks()).toHaveLength(1));
+    await settle();
+    expect(looks()).toHaveLength(1);
     expect(looks()[0]).toContain("export const TRIES = 9;");
     expect(looks()[0]).toContain(LENDER);
     expect(looks()[0]).toContain(NOTE);
@@ -1328,8 +1336,8 @@ describe("the second look", () => {
     const id = await lender();
     const res = await prove(id, undefined, second);
     expect(res.status).toBe(200);
-    await vi.waitFor(() => expect(looks()).toHaveLength(1));
     await settle();
+    expect(looks()).toHaveLength(1);
     expect(await row(note)).toEqual(was);
     expect(await events(note)).toEqual([]);
     expect((await row(id))?.status).toBe("retired");
@@ -1362,8 +1370,8 @@ describe("the second look", () => {
     await prove(await lender(), undefined, answer({ line: "}" }), {
       files: [{ path: "src/retry.ts", content: "export const f = {\n}" }],
     });
-    await vi.waitFor(() => expect(looks()).toHaveLength(1));
     await settle();
+    expect(looks()).toHaveLength(1);
     expect((await row(note))?.status).toBe("active");
   });
 
@@ -1588,17 +1596,16 @@ describe("the second look", () => {
     await usage.flush();
     await t.db.delete(usageEvents);
     await prove(await lender());
-    await vi.waitFor(async () => {
-      await usage.flush();
-      const rows = await t.db.select().from(usageEvents);
-      expect(
-        rows
-          .filter((r) => r.kind === "completion")
-          .map((r) => [r.operation, r.principal]),
-      ).toEqual([
-        ["recheck", "alice"],
-        ["recheck", "alice"],
-      ]);
-    });
+    await settle();
+    await usage.flush();
+    const rows = await t.db.select().from(usageEvents);
+    expect(
+      rows
+        .filter((r) => r.kind === "completion")
+        .map((r) => [r.operation, r.principal]),
+    ).toEqual([
+      ["recheck", "alice"],
+      ["recheck", "alice"],
+    ]);
   });
 });
