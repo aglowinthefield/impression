@@ -267,6 +267,24 @@ describe("resolvePlan", () => {
       ]);
     });
 
+    test("the ref decides between concepts that match equally well", () => {
+      const r = resolvePlan(
+        { concepts: [bare("c2", ["m1", "m2"])], links: [] },
+        refs,
+        [
+          old("old-a", "Auth", ["id1", "id2", "gone1", "gone2", "gone3"]),
+          old("old-b", "Hooks", ["id1", "id2"]),
+        ],
+        new Map([
+          ["c1", "old-a"],
+          ["c2", "old-b"],
+        ]),
+      );
+      expect(r.concepts.map((x) => [x.id, x.name])).toEqual([
+        ["old-b", "Hooks"],
+      ]);
+    });
+
     test("a new concept without a name is an error, without a summary it has none", () => {
       expect(() => resolve([bare("n1", ["m1", "m3"])])).toThrow(
         "no name for concept n1",

@@ -173,9 +173,10 @@ export const SAME_NAME = 0.6;
 /**
  * Gives each planned concept the id of the existing concept whose members it
  * shares most, best pairs first. Models misplace refs, so membership decides
- * identity, not the ref. A concept that barely changed keeps its old name, so
- * the sidebar doesn't shift on rewording alone. A name or summary the model left
- * out comes from the concept matched here; `refs` maps the refs it was shown to ids.
+ * identity, and the ref only settles a tie. A concept that barely changed keeps
+ * its old name, so the sidebar doesn't shift on rewording alone. A name or
+ * summary the model left out comes from the concept matched here; `refs` maps
+ * the refs it was shown to ids.
  */
 function matchExisting(
   list: ResolvedConcept[],
@@ -196,7 +197,9 @@ function matchExisting(
       if (score >= SAME_CONCEPT) pairs.push({ c, e, score });
     }
   }
-  pairs.sort((x, y) => y.score - x.score);
+  const refAgrees = (p: { c: ResolvedConcept; e: ExistingConcept }) =>
+    Number(refs.get(p.c.ref) === p.e.id);
+  pairs.sort((x, y) => y.score - x.score || refAgrees(y) - refAgrees(x));
   for (const { c, e, score } of pairs) {
     if (c.id || used.has(e.id)) continue;
     take(c, e);
