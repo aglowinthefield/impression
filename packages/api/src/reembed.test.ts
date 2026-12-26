@@ -1,6 +1,6 @@
 import { eq, isNull } from "drizzle-orm";
 import { afterAll, beforeAll, expect, test } from "vitest";
-import { memories } from "./db/schema.js";
+import { memories, proposals } from "./db/schema.js";
 import { reembed } from "./reembed.js";
 import { createTestDb } from "./test-db.js";
 import { fakeProviders } from "./test-providers.js";
@@ -38,6 +38,25 @@ test("embeds only rows that have no vector", async () => {
   expect(await reembed(t.db, p)).toEqual({ memories: 0, proposals: 0 });
   expect(p.embedCalls).toEqual([]);
   expect(b).toBeDefined();
+});
+
+test("embeds only the proposals a person rejected", async () => {
+  const add = (content: string, more: object) => ({
+    content,
+    confidence: 0.9,
+    ...more,
+  });
+  await t.db
+    .insert(proposals)
+    .values([
+      add("kept as a memory", { status: "accepted" }),
+      add("still waiting", { status: "pending" }),
+      add("below the floor", { status: "rejected" }),
+      add("turned down", { status: "rejected", reviewedAt: new Date() }),
+    ]);
+  const p = fakeProviders();
+  expect(await reembed(t.db, p)).toEqual({ memories: 0, proposals: 1 });
+  expect(p.embedCalls).toEqual([["turned down"]]);
 });
 
 test("an edit during reembed leaves the new text available for a retry", async () => {

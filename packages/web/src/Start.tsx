@@ -197,6 +197,13 @@ export function Start({ signedIn }: { signedIn: boolean }) {
           search. Only you can see your memories in Impression. The server's
           operator can read stored transcripts.
         </p>
+        <p>
+          The server clears the text of a transcript after 30 days, at the next
+          daily cleanup, whether or not any memories were learned from it. Your
+          memories stay. The exception is a past conversation sent with
+          backfill: it keeps its text until it has been processed, even past 30
+          days.
+        </p>
 
         <h2>Remove Impression</h2>
         <p>Remove the plugin with your agent's own command:</p>

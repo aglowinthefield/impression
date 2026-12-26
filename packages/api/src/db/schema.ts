@@ -204,6 +204,7 @@ export const sessions = pgTable(
     owner: text().notNull(),
     agent: text(),
     commitSha: text(),
+    /** Blank once `forgetOld` cleared it, 30 days after upload. */
     transcript: text().notNull(),
     /**
      * Other repos the session's tool calls touched, from the client:
@@ -263,7 +264,7 @@ export const proposals = pgTable(
     scope: scopeEnum().notNull().default("project"),
     tags: text().array().notNull().default([]),
     confidence: real().notNull(),
-    /** Used to recognise a re-proposal of something a person rejected. */
+    /** Used to recognise a re-proposal of something a person rejected. No longer written, except by `reembed`. */
     embedding: vector({ dimensions: EMBEDDING_DIM }),
     /** Proposed anchors: [{ path, symbol?, commitSha }]. */
     anchors: jsonb().notNull().default([]),

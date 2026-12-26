@@ -2,6 +2,18 @@
 
 ## Run with Docker
 
+**Updating a server you already run?** Versions from before the [30-day limit](#old-transcripts) kept transcripts for good. After the update, the first signed-in request clears the text of every transcript older than 30 days, except backfills still waiting to be processed. It can't be undone. To keep a copy, run this **before** you update:
+
+```sh
+copy=~/impression-transcripts-$(date +%Y%m%d-%H%M%S).sql
+(umask 077; docker compose exec -T postgres pg_dump -U impression -t sessions -t eval_turns impression > "$copy") &&
+  test -s "$copy" && echo "Saved $copy"
+```
+
+**If it doesn't print `Saved`, don't update yet.** The copy failed. Without Compose, replace `docker compose … impression` with `pg_dump "$DATABASE_URL" -t sessions -t eval_turns`.
+
+The copy holds private conversations. Only your account can read it, and it's outside the repo so it can't be committed or built into an image. To read it, load it into an empty database with `psql`. Delete it when you no longer need it.
+
 By default, Impression uses paid services: OpenAI for search and Anthropic to extract and check memories. For local models, see [Ollama settings](#local-embeddings).
 
 Set `OPENAI_API_KEY` and `ANTHROPIC_API_KEY` in your environment, then run these commands from the repo root:
@@ -204,9 +216,19 @@ Tokens from `token:create` can reach every project but can't read other people's
 
 </details>
 
+### Old transcripts
+
+Once a transcript is 30 days old, counted from its upload, the next daily cleanup clears its text. There is no setting to change that. This applies whether or not extraction ran or succeeded. Memories stay, and so does the session's row. The exception is anything uploaded with `"source":"backfill"`, which includes every agent conversation: it keeps its text until its extraction has finished, even past 30 days.
+
+`GET /api/sessions/:id` still returns a cleared session, with `transcriptChars` at 0. Extracting it returns 410, except for an already extracted backfill piece: that returns the memories it saved, as they are now.
+
+Prompts and replies uploaded for rating with `impression eval push`, a command that no longer exists, are deleted on the same schedule. Their 30 days run from the first upload, even if a later push replaced the text.
+
+The cleanup runs at most once a day, after a signed-in request, so a server nobody uses keeps old text until somebody does. Your database backups and history also keep the deleted text until they expire.
+
 ### Existing servers
 
-This release keeps `eval_turns` and `memory_ratings` for older servers, but a later migration will drop both tables. Back them up securely first if you want to keep those private conversations or ratings, since `impression export` does not include them.
+This release keeps the `eval_turns` and `memory_ratings` tables for older servers, but [deletes turns older than 30 days](#old-transcripts), and a later migration will drop both tables. Back them up securely before you update if you want to keep those private conversations or ratings, since `impression export` does not include them.
 
 <details>
 <summary>Check GitHub projects after updating</summary>
@@ -314,7 +336,7 @@ curl -X POST "$URL/api/sessions/$SESSION_ID/extract" -H "Authorization: Bearer $
 
 Uploads with the header or an `agent:` project require `"source":"backfill"` or return 400. Repeating the upload returns the stored copy. `extractedAt` stays null until extraction finishes.
 
-Retry failed extractions or ones that stalled for more than 15 minutes. Repeating a completed extraction returns the original result.
+Retry failed extractions or ones that stalled for more than 15 minutes. Repeating a completed extraction returns the memories it saved, as they are now.
 
 The extractor looks for lasting preferences, plans, circumstances, and corrections the person shared. It returns `memories: [{ id, content, confidence, replaces }]`. `replaces` identifies the previous memory or is null for a new one.
 

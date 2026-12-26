@@ -40,6 +40,8 @@ By default, the plugin sends your prompts to the server to find matching memorie
 
 The hosted server uses Anthropic to extract memories and OpenAI for search. It removes secrets it recognizes before storing transcripts. The server operator can read stored transcripts.
 
+The server clears the text of a transcript after 30 days, at the next daily cleanup, whether or not any memories were learned from it. Your memories stay. The exception is a past conversation sent with backfill: it keeps its text until it has been processed, even past 30 days.
+
 Memories are private by default. You can share individual memories with teammates who have repo access. Sharing a memory doesn't share the transcript.
 
 ## Guides

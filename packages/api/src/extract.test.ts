@@ -106,6 +106,8 @@ test("accepts scrubbed candidates with anchors at the session commit", async () 
     { path: "Makefile", symbol: "db-migrate", commitSha: "abc1234" },
   ]);
   expect(first?.status).toBe("accepted");
+  // Only a rejected proposal's vector is ever compared.
+  expect(rows.map((r) => r.embedding)).toEqual([null, null]);
   const mem = (await (
     await call("GET", `/memories/${first?.memoryId}`)
   ).json()) as { content: string; agent: string; anchors: unknown[] };

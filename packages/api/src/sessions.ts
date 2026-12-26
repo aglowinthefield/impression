@@ -22,6 +22,7 @@ import {
   MAX_PROMPT_CHARS,
   type SessionCandidate,
 } from "./extract.js";
+import { TRANSCRIPT_GONE } from "./forget.js";
 import type { ModelUsage, Providers } from "./providers/index.js";
 import { scrub } from "./scrub.js";
 import { costMicros, withUsageContext } from "./usage.js";
@@ -289,6 +290,8 @@ export function sessionRoutes(
         ),
       );
     if (!s) return c.json({ error: "not found" }, 404);
+    // An extracted backfill piece still answers with what it saved.
+    if (!s.transcript && !s.extractedAt) return c.json(TRANSCRIPT_GONE, 410);
     const parsed = extractBody.safeParse(await c.req.json().catch(() => ({})));
     if (!parsed.success) return c.json({ error: "bad request" }, 400);
     // Scrub like the transcript: instruction files can hold paths or keys.
