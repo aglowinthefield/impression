@@ -1,5 +1,6 @@
-import { type ApiClient, resolveProject } from "@impression/shared";
+import { type ApiClient, ApiError, resolveProject } from "@impression/shared";
 import { openChanges, type PendingChanges } from "./changes.js";
+import { endOutage } from "./outage.js";
 
 /** Who is being served, so the server can log which memories reached which session. */
 export interface ServeOptions {
@@ -12,6 +13,8 @@ export interface ServeOptions {
    * it out where nobody would see the lines.
    */
   showChanges?: boolean;
+  /** Stops the request, for a caller that can't wait for it. */
+  signal?: AbortSignal;
 }
 
 interface Core {
@@ -36,13 +39,39 @@ export interface SessionStart {
 }
 
 /**
+ * What a request for memories gives, noting what it says about the server: JSON or a 4xx
+ * ends an outage, and `onNoAnswer` is called for no answer or a 5xx. Trouble on this
+ * machine, or a page that isn't JSON (null here), says nothing.
+ */
+async function ask(
+  request: Promise<unknown>,
+  onNoAnswer?: () => void,
+): Promise<unknown> {
+  try {
+    const answer = await request;
+    if (answer) endOutage();
+    return answer;
+  } catch (e) {
+    if (e instanceof ApiError) {
+      if (e.status && e.status < 500) endOutage();
+      else onNoAnswer?.();
+    }
+    throw e;
+  }
+}
+
+/**
  * Fetches the core memories for session start. Null when the API is unreachable.
  * A hook must never break the session, so every failure ends in null.
  */
 export async function sessionStart(
   client: ApiClient,
   cwd: string,
-  opts: ServeOptions & { budget?: number } = {},
+  opts: ServeOptions & {
+    budget?: number;
+    /** Called when the server didn't answer, or answered 5xx. */
+    onNoAnswer?: () => void;
+  } = {},
 ): Promise<SessionStart | null> {
   try {
     const p = resolveProject(cwd);
@@ -55,7 +84,10 @@ export async function sessionStart(
     if (opts.agent) qs.set("agent", opts.agent);
     const changes = openChanges(p.key, opts.showChanges);
     if (changes) qs.set("changesSince", changes.since);
-    const core = (await client.get(`/core?${qs}`)) as Core;
+    const core = (await ask(
+      client.get(`/core?${qs}`, opts.signal),
+      opts.onNoAnswer,
+    )) as Core;
     const items = core.items ?? [];
     const practices = items.filter((i) => i.tags?.includes("practice"));
     const facts = items.filter((i) => !i.tags?.includes("practice"));
@@ -159,7 +191,7 @@ export async function promptSearch(
     if (!query) return null;
     const p = resolveProject(cwd, opts.deadline);
     const changes = openChanges(p.key, opts.showChanges);
-    const r = (await client.post("/search", {
+    const body = {
       query,
       project: p.key,
       limit: opts.limit ?? 5,
@@ -169,7 +201,11 @@ export async function promptSearch(
       ...(opts.session ? { session: opts.session } : {}),
       ...(opts.agent ? { agent: opts.agent } : {}),
       ...(changes ? { changesSince: changes.since } : {}),
-    })) as { results?: { content: string }[]; changes?: unknown };
+    };
+    const r = (await ask(client.post("/search", body, opts.signal))) as {
+      results?: { content: string }[];
+      changes?: unknown;
+    };
     const context = r.results?.length
       ? [
           "Memories from Impression that match this prompt:",

@@ -46,6 +46,7 @@ const throttleDir = (env: NodeJS.ProcessEnv) =>
  * sessions opened together don't all start a check. Each project has its own
  * timestamp file, written under a lock and replaced by rename, so concurrent
  * sessions can't both claim or lose another project's time. Any error means false.
+ * The outage notice claims its day here too, under a name no project has.
  */
 export function claimRecheck(
   projectKey: string,
@@ -77,8 +78,8 @@ export function claimRecheck(
       try {
         prev = Number(readFileSync(file, "utf8"));
       } catch {}
-      if (Number.isFinite(prev) && now - prev < (opts.everyMs ?? HOUR))
-        return false;
+      // A time far in the future came from a wrong clock, and doesn't hold.
+      if (Math.abs(now - prev) < (opts.everyMs ?? HOUR)) return false;
       const tmp = `${file}.${process.pid}.tmp`;
       writeFileSync(tmp, String(now));
       renameSync(tmp, file);

@@ -36,6 +36,7 @@ import {
   sessionMode,
   showsNotice,
 } from "./hook-io.js";
+import { outageNotice } from "./outage.js";
 import { recheckProject, startRecheck } from "./recheck.js";
 import { sendSession } from "./session-end.js";
 import { writeOut } from "./write-out.js";
@@ -79,16 +80,21 @@ export async function sessionStartOutput(
   client: ApiClient,
   config: { url: string; showChanges?: boolean },
 ): Promise<string | null> {
+  let outage: string | null = null;
   const start = await sessionStart(client, hookCwd(input), {
     session: hookSessionId(input),
     agent: sessionAgent(agent),
     showChanges: showsNotice(agent) ? config.showChanges : undefined,
+    onNoAnswer: () => {
+      if (showsNotice(agent)) outage = outageNotice();
+    },
   });
   const lines = showsNotice(agent) ? acceptChanges(start?.changes) : [];
   return formatSessionStart(
     agent,
     start?.context ?? null,
     noticeOf([
+      outage,
       sessionStartNotice(
         start,
         config.url,

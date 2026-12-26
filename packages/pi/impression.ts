@@ -138,6 +138,18 @@ const MIN_PROMPT_CHARS = 15;
 /** How long a prompt waits for its memories. */
 const PROMPT_LIMIT_MS = 2_000;
 
+/**
+ * How long `pi -p` waits for a request. It stays open while one runs, so without this a
+ * server that never answers would hang it.
+ */
+const PRINT_LIMIT_MS = 8_000;
+
+/** `pi -p`. Older pi has no `mode`, so there it's any session without a UI. */
+const isPrint = (ctx: { hasUI: boolean; mode?: string }) =>
+  !ctx.hasUI && ctx.mode !== "json";
+const printLimit = (ctx: Parameters<typeof isPrint>[0]) =>
+  isPrint(ctx) ? AbortSignal.timeout(PRINT_LIMIT_MS) : undefined;
+
 const FOUND_HEADER = "Memories from Impression that match this prompt:";
 /** The agent may be done by then, so the text says which prompt it is about. */
 const LATE_HEADER =
@@ -395,6 +407,7 @@ export default function (pi: ExtensionAPI, deps: Deps = { loadCli }) {
       session: sessionId(ctx),
       agent: "pi",
       showChanges: showChanges(ctx),
+      signal: printLimit(ctx),
     };
     if (!lib) {
       context = "";
@@ -412,7 +425,13 @@ export default function (pi: ExtensionAPI, deps: Deps = { loadCli }) {
       notifyAll(ctx, notices);
       return;
     }
-    const start = await lib.cli.sessionStart(lib.client, ctx.cwd, opts);
+    const start = await lib.cli.sessionStart(lib.client, ctx.cwd, {
+      ...opts,
+      onNoAnswer: () => {
+        const text = ctx.hasUI ? cli.outageNotice() : null;
+        if (text) notices.push({ text, warn: true });
+      },
+    });
     context = start?.context ?? "";
     for (const l of memoryLines(context)) seen.add(l);
     given = start?.count ?? 0;
@@ -458,6 +477,7 @@ export default function (pi: ExtensionAPI, deps: Deps = { loadCli }) {
       agent: "pi",
       showChanges: showChanges(ctx),
       deadline,
+      signal: printLimit(ctx),
     };
     // Older bundles have only promptContext.
     const search = (l: NonNullable<ReturnType<typeof connect>>) =>
@@ -484,7 +504,8 @@ export default function (pi: ExtensionAPI, deps: Deps = { loadCli }) {
       if (first !== late) result = sameAccount() ? first : null;
       // The server was asleep. The prompt goes on, and pi adds the answer once the running
       // tools are done, without making the agent take another step. omp would, so not there.
-      else if (!process.versions.bun)
+      // Nor in `pi -p`, which prints nothing when this comes after the agent's last message.
+      else if (!process.versions.bun && !isPrint(ctx))
         void answer
           .then((r) => {
             if (asked !== moment || !sameAccount()) return;

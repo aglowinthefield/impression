@@ -455,8 +455,12 @@ const signedOut = (more: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv => {
 };
 beforeEach(() => {
   config = mkdtempSync(join(tmpdir(), "deja-vu-config-"));
+  vi.stubEnv("XDG_CONFIG_HOME", config);
 });
-afterEach(() => rmSync(config, { recursive: true, force: true }));
+afterEach(() => {
+  vi.unstubAllEnvs();
+  rmSync(config, { recursive: true, force: true });
+});
 
 describe("after an agent's edit", () => {
   // Generous where time isn't the point: other tests share the machine.

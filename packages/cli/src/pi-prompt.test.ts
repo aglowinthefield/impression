@@ -41,10 +41,13 @@ let entries: unknown[];
 let branch: unknown[];
 /** The server and token each search was sent with. */
 let askedAs: string[];
+/** Whether each request, session start's too, would stop on its own. */
+let limited: boolean[];
 /** Set to hold every search until the test calls `answer`. */
 let hold: boolean;
 let answer: (results: Results) => Promise<void>;
 let results: Results;
+let mode: string | undefined;
 let on: Record<string, Handler>;
 let sent: { content: string; opts: unknown }[];
 
@@ -53,7 +56,9 @@ beforeEach(async () => {
   entries = [];
   branch = [];
   askedAs = [];
+  limited = [];
   hold = false;
+  mode = "json";
   results = [];
   on = {};
   sent = [];
@@ -71,8 +76,13 @@ beforeEach(async () => {
     "fetch",
     (
       url: string,
-      init: { headers: { authorization: string }; body?: string },
+      init: {
+        headers: { authorization: string };
+        body?: string;
+        signal?: AbortSignal;
+      },
     ) => {
+      limited.push(!!init.signal);
       if (!init.body)
         return Promise.resolve(
           reply({ items: [{ content: "Given at the start" }] }),
@@ -113,6 +123,7 @@ const signIn = (token?: string, url = "http://imp") =>
 
 const ctx = () => ({
   cwd,
+  mode,
   hasUI: false,
   ui: {},
   sessionManager: {
@@ -177,6 +188,16 @@ describe("a search that outlasts the prompt", () => {
     expect(sent).toEqual([]);
   });
 
+  test.each([
+    ["`pi -p`", "print"],
+    ["pi too old to say its mode", undefined],
+  ])("%s drops it, or it would print no answer", async (_name, running) => {
+    mode = running;
+    await late();
+    await answer([{ content: "Slots use a lock" }]);
+    expect(sent).toEqual([]);
+  });
+
   test("a prompt after a change of account or server asks as the new one", async () => {
     await fire("session_start");
     signIn("imp_b", "http://imp-b");
@@ -211,6 +232,16 @@ describe("a search that outlasts the prompt", () => {
     results = [{ content: "Slots use a lock" }];
     expect(await prompt()).not.toContain("Slots use a lock");
   });
+});
+
+test.each([
+  ["print", true],
+  ["json", false],
+])("in mode %s, requests that stop on their own: %s", async (m, stop) => {
+  mode = m;
+  await fire("session_start");
+  await prompt();
+  expect(limited).toEqual([stop, stop]);
 });
 
 describe("git that hangs", () => {

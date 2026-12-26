@@ -1,0 +1,37 @@
+# Emails the operator when the server is down: GitHub sends a failed scheduled run to whoever last
+# changed the `cron` line below, if their notification settings include failed workflows.
+#
+# It does nothing until the repo has the variable HEALTH_URL, such as
+# https://impression.example/health. Forks don't get this repo's variables.
+#
+# /health doesn't ask the database, so this doesn't keep a sleeping one awake. It catches a server
+# that is stopped or can't start, as when the database refuses its migrations. A server that is up
+# but has lost its database still passes.
+#
+# GitHub turns schedules off after 60 days without activity in a public repo.
+name: status
+
+on:
+  schedule:
+    - cron: "17 * * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  health:
+    if: vars.HEALTH_URL != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      # Keeps trying for 5 minutes, so a deploy or restart isn't an outage. Only the server's own
+      # answer will do, not a redirect or someone else's page.
+      - run: |
+          for try in {1..11}; do
+            if answer=$(curl --silent --show-error --max-time 10 --write-out ' %{http_code}' "$HEALTH_URL") &&
+              [ "$answer" = '{"ok":true} 200' ]; then exit 0; fi
+            echo "$answer"
+            sleep 30
+          done
+          exit 1
+        env: { HEALTH_URL: "${{ vars.HEALTH_URL }}" }

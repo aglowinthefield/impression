@@ -2,12 +2,17 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, test } from "vitest";
+import { beforeEach, describe, expect, test, vi } from "vitest";
 import {
   sessionStart,
   sessionStartContext,
   sessionStartNotice,
 } from "./hook.js";
+
+// An answer clears the outage marker beside the config, so not the real one.
+beforeEach(() => {
+  vi.stubEnv("XDG_CONFIG_HOME", mkdtempSync(join(tmpdir(), "imp-hook-cfg-")));
+});
 
 const repo = () => {
   const dir = mkdtempSync(join(tmpdir(), "imp-hook-"));

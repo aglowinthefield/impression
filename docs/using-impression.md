@@ -232,6 +232,7 @@ Even an admin token can't export another person's private memories. To move a wh
 <summary>Missing memories, sign-in errors, keyword-only search, or failed extraction</summary>
 
 - **No memories appear.** Run `npx @aglowinthefield/impression status` in the repo. Check [GitHub app access](https://impression.quest/start#repos) and, in Codex, `/hooks`.
+- **"Impression hasn't loaded any memories for over an hour."** The server is down or you're offline. Your agents keep working without memories. This shows at most once a day.
 - **401 invalid token.** Check the server URL and any environment overrides. Run `impression login --github` or ask your server operator for a replacement token.
 - **Search reports keyword results only.** The embedding provider failed. The [server operator](self-hosting.md#local-embeddings) can fill in missing embeddings after restoring the provider.
 - **Extraction returns 502.** Check the server's model credentials and retry extraction. The server may already have the transcript.

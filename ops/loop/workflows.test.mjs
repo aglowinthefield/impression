@@ -45,13 +45,10 @@ it("names a PR's CI run after the PR and its base, which the gate reads", () => 
 });
 
 it("runs only actions pinned to a commit, with their version beside it", () => {
-  for (const file of readdirSync(WORKFLOWS)) {
-    const text = readFileSync(new URL(file, WORKFLOWS), "utf8");
-    const uses = text.match(/\buses:.*/g) ?? [];
-    expect(uses.length).toBeGreaterThan(0);
-    for (const line of uses)
-      expect(line).toMatch(/^uses: [\w./-]+@[0-9a-f]{40} # \S+/);
-  }
+  const uses = jobs.flatMap((job) => job.text.match(/\buses:.*/g) ?? []);
+  expect(uses.length).toBeGreaterThan(0);
+  for (const line of uses)
+    expect(line).toMatch(/^uses: [\w./-]+@[0-9a-f]{40} # \S+/);
 });
 
 it("fetches no tool or script by a name that can move", () => {

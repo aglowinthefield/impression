@@ -134,6 +134,14 @@ For automatic deploys, store a deploy token from `fly tokens create deploy -a my
 
 </details>
 
+## Get an email when the server is down
+
+The [`status` workflow](../.github/workflows/status.yml) asks the server for `/health` every hour. If it gets no good answer for about 5 minutes, the run fails and GitHub emails you. To use it in your fork, turn on the workflow under **Actions**, then add the repository variable `HEALTH_URL`, such as `https://impression.example/health`.
+
+GitHub emails whoever last edited the `cron` line, or turned the workflow back on. To check that it reaches you, set `HEALTH_URL` to an address that fails and wait for the next scheduled run.
+
+The check never touches the database, so it misses a server that is up but has lost its database.
+
 ## GitHub sign-in
 
 <details>

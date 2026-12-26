@@ -24,6 +24,15 @@ describe("createClient", () => {
   });
 });
 
+test("a server that isn't there is named", async () => {
+  const fetchImpl = (async () => {
+    throw new TypeError("fetch failed");
+  }) as unknown as typeof fetch;
+  await expect(
+    createClient("http://h:3000/", "imp_x", fetchImpl).get("/whoami"),
+  ).rejects.toThrow("Can't reach http://h:3000");
+});
+
 test("a refused token says how to sign in again", async () => {
   const fetchImpl = (async () =>
     new Response('{"error":"invalid token"}', {
