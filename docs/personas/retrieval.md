@@ -26,12 +26,7 @@ What this domain refuses. Each id is written in full as `retrieval/I1` elsewhere
 
 ## Where agents differ
 
-Two things reach only pi:
-
-- **An answer that comes after the prompt's 2 seconds.** pi's extension lives as long as the session, so it keeps the one search it made and drops the answer when the person sends another prompt, changes session or branch, or signs out. A hook ends with its prompt. Handing its answer on would take a file holding prompts or memories, or a process that outlives it, and nothing would tell either that the person moved on. omp is left out because adding a message there would start a turn.
-- **Memories from another repo the session works in.** pi records each tool call with its result, including the calls a codemode script made, and which branch is active. Only reading or changing a file there counts: the text of a command doesn't prove where it ran. The other agents' transcripts aren't read for this, so their prompts search only the session's own repo. A wrong guess would show one client's memories in another's session.
-
-A search returns at most one memory from other repos (`ELSEWHERE_LIMIT`).
+Only pi gets an answer that comes after the prompt's 2 seconds. Its extension lives as long as the session, so it keeps the one search it made and drops the answer when the person sends another prompt, changes session or branch, or signs out. A hook ends with its prompt. Handing its answer on would take a file holding prompts or memories, or a process that outlives it, and nothing would tell either that the person moved on. omp is left out because adding a message there would start a turn.
 
 An idea for hook agents, not built or tried: the server finishes a search its hook gave up on, so it could keep that answer in memory for a minute under the account, session and prompt, and the hook that runs after an edit could collect it. That needs no file, no lasting process and no second search, but it costs a request per edit, and a newer prompt has to clear the answer.
 
@@ -70,4 +65,4 @@ The decision log lives in the vault: `Impression/Decisions.md`.
 
 ## How to run things here
 
-`pnpm lint && pnpm typecheck && pnpm test` from the root; API tests start the compose Postgres, so Docker must be running. From `packages/api`, with `OPENAI_API_KEY` set: `pnpm eval` sweeps the similarity floor for hit@3, MRR and off-topic hits, `pnpm eval:latency [sizes...]` splits per-prompt latency into the embedding call and the database, and `pnpm eval:session-start` compares the concept map against the top-N set. After `pnpm build`, `pnpm eval:first-prompt` sends invented prompts through the real pi extension and reports how often the right memory arrives, what comes with it and the wait. It takes any embedding provider; run it with production's before changing `ELSEWHERE_LIMIT` or setting a floor for practice triggers.
+`pnpm lint && pnpm typecheck && pnpm test` from the root; API tests start the compose Postgres, so Docker must be running. From `packages/api`, with `OPENAI_API_KEY` set: `pnpm eval` sweeps the similarity floor for hit@3, MRR and off-topic hits, `pnpm eval:latency [sizes...]` splits per-prompt latency into the embedding call and the database, and `pnpm eval:session-start` compares the concept map against the top-N set. After `pnpm build`, `pnpm eval:first-prompt` sends invented prompts through the real pi extension and reports how often the right memory arrives, what comes with it and the wait. It takes any embedding provider; run it with production's before setting a floor for practice triggers.

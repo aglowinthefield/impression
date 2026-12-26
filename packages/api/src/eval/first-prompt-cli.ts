@@ -1,11 +1,5 @@
 import { execFileSync } from "node:child_process";
-import {
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -19,8 +13,8 @@ import { createTestDb } from "../test-db.js";
 
 // What one prompt gets: how often the memory that matters arrives, how much else comes
 // with it and how long the prompt waits. Runs the real pi extension against a real
-// server with the invented memories and prompts in first-prompt.txt. Kept to choose
-// ELSEWHERE_LIMIT, and a floor for practice triggers, with production's embedding model.
+// server with the invented memories and prompts in first-prompt.txt. Kept to choose a
+// floor for practice triggers with production's embedding model.
 //
 //   pnpm build && pnpm --filter @impression/api eval:first-prompt [--slow 3000] [--show]
 //
@@ -42,20 +36,15 @@ const idOf = new Map(
 );
 const ids = (s = "") =>
   s.split("\n").flatMap((l) => {
-    const m = /^- (?:In \S+: )?(.*)$/.exec(l);
+    const m = /^- (.*)$/.exec(l);
     return m ? [idOf.get(m[1]) ?? l] : [];
   });
 
 const home = mkdtempSync(join(tmpdir(), "imp-first-prompt-"));
 const repos = [...new Set(memories.map((m) => m[1]?.split(" ")[0] as string))];
-for (const name of repos) {
-  const dir = join(home, name);
-  mkdirSync(dir);
-  const git = (...a: string[]) => execFileSync("git", a, { cwd: dir });
-  git("init", "-q");
-  git("remote", "add", "origin", `https://github.com/robin/${name}.git`);
-  writeFileSync(join(dir, "notes.txt"), "notes\n");
-}
+const remote = "https://github.com/robin/harbor-bakery.git";
+execFileSync("git", ["init", "-q"], { cwd: home });
+execFileSync("git", ["remote", "add", "origin", remote], { cwd: home });
 
 const real = createProviders({
   ...process.env,
@@ -120,8 +109,8 @@ const pi = await import(
   new URL("../../../pi/impression.ts", import.meta.url).href
 );
 
-/** One session in the bakery whose last tool call read a file in `repo`, then `prompt`. */
-async function run(n: number, repo: string, prompt: string) {
+/** A new session in the bakery and its first prompt. */
+async function run(n: number, prompt: string) {
   type Handler = (event: unknown, ctx: unknown) => Promise<unknown>;
   const on: Record<string, Handler> = {};
   const late: string[] = [];
@@ -132,24 +121,12 @@ async function run(n: number, repo: string, prompt: string) {
     },
     { loadCli: async () => ({ ...lib, startRecheck: () => {} }) },
   );
-  const path = join(home, repo, "notes.txt");
-  const call = {
-    type: "toolCall",
-    id: "c1",
-    name: "read",
-    arguments: { path },
-  };
-  const branch = [
-    { message: { role: "assistant", content: [call] } },
-    { message: { role: "toolResult", toolCallId: "c1", isError: false } },
-  ];
   const ctx = {
-    cwd: join(home, "harbor-bakery"),
+    cwd: home,
     hasUI: false,
     ui: {},
     sessionManager: {
-      getEntries: () => branch,
-      getBranch: () => branch,
+      getEntries: () => [],
       getSessionId: () => `pi-${n}`,
     },
   };
@@ -170,8 +147,8 @@ async function run(n: number, repo: string, prompt: string) {
 console.log(`${real.embeddings.model}, each search held ${slow} ms`);
 console.log("prompts     right at start  by then  others/prompt  p50 ms");
 const rows = [];
-for (const [n, [kind, repo, want = "", q]] of prompts.entries()) {
-  const o = await run(n, repo as string, q as string);
+for (const [n, [kind, want = "", q]] of prompts.entries()) {
+  const o = await run(n, q as string);
   const wanted = want.split(" ").filter(Boolean);
   const got = [...o.found, ...o.late];
   const others = got.filter((id) => !wanted.includes(id));

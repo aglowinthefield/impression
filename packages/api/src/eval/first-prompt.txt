@@ -26,17 +26,6 @@ loyalty | harbor-bakery | Loyalty stamps are given when an order is picked up, n
 logs | harbor-bakery | Logs are JSON lines with a request id. Never log the phone number, only its last two digits, after a privacy complaint in the spring.
 node | harbor-bakery | The project is on Node 22 with pnpm. The lockfile is checked in CI, so adding a dependency with npm breaks the build.
 gift | harbor-bakery | Gift card codes leave out 0, O, 1 and I because staff read them aloud at the counter.
-tide-model | tide-charts | Tide heights are worked out from 37 harmonic constituents in constituents.rs. Dropping the small ones looked harmless but put Bodø off by 20 cm at spring tide.
-tide-datum | tide-charts | All heights are relative to chart datum, not mean sea level. Mixing them up moves every reading by about a metre in the north.
-tide-offline | tide-charts | The phone app has to work without a signal, so a year of predictions per harbour ships inside it as a packed binary of about 90 KB.
-tide-build | tide-charts | Build the core for iOS with `just ios`, which sets the deployment target. A plain cargo build links but crashes at launch on older phones.
-tide-map | tide-charts | The map uses vector tiles from our own server. The free tile host blocked us in July when a sailing magazine linked to the app.
-tide-notify | tide-charts | High water alerts are scheduled on the device, not pushed from the server, because boats lose signal before the alert is due.
-tide-fixtures | tide-charts | Prediction tests compare against printed tables from the hydrographic office in tests/tables, with 3 cm of slack. Don't regenerate them from our own output.
-tide-units | tide-charts | Knots and metres are separate types in units.rs, so a current can't be added to a height by mistake.
-lantern-config | lantern | Lantern reads its settings from lantern.toml in the working folder and then from the home folder. It never writes to either on its own.
-lantern-colour | lantern | Output drops all colour when stdout isn't a terminal or NO_COLOR is set, since people pipe lantern into other tools.
-lantern-release | lantern | Lantern releases are built by goreleaser from a signed tag. The Homebrew formula updates itself within ten minutes.
 p-taste | tide-charts practice | When running a /taste-test design session, use a copy of real data and never made-up rows, so the design is judged on what people actually see.
 p-review | tide-charts practice | When reviewing a pull request, read the tests first and say which behaviour isn't covered before commenting on style.
 p-dashboard | lantern practice | When building a Grafana dashboard, make it on staging first and copy it to production once someone else has looked at it.
@@ -47,46 +36,39 @@ p-incident | tide-charts practice | After an outage, write a one-page account wi
 p-spec | harbor-bakery practice | When writing a spec, keep it to one page and put what we won't do near the top.
 p-deps | lantern practice | Before adding a new dependency, check when it was last released and whether twenty lines of our own would do.
 =====
-own | harbor-bakery | oven-lock | two customers managed to buy the same baking slot, can you find out how and stop it
-own | harbor-bakery | money | add a ten percent discount to the basket total for members
-own | harbor-bakery | stripe-webhook | stripe says our webhook endpoint keeps failing the signature check, have a look
-own | harbor-bakery | seed | i just cloned this and the storefront is blank, is something broken
-own | harbor-bakery | timezone | a customer in London sees the wrong pickup time for the Bergen shop
-own | harbor-bakery | icons | we need a small icon next to the opening hours, add one that fits
-own | harbor-bakery | allergens | make the allergen field optional so adding products goes faster
-own | harbor-bakery | e2e | the browser tests all time out on the card form on my laptop
-own | harbor-bakery | release | ok this is merged, get it out to the live shop please
-own | harbor-bakery | refund | build a button in the back office that gives a customer their money back
-own | harbor-bakery | session-cookie | someone with a really big order says their basket emptied itself
-own | harbor-bakery | api-version | rename the total field in the v1 orders response to amount, it's clearer
-own | harbor-bakery | printer | labels stopped printing in the kitchen after an order from someone called Łukasz
-own | harbor-bakery | vat | let people choose eat in or takeaway at checkout and get the tax right
-own | harbor-bakery | gift | generate gift card codes for the christmas campaign
-other-repo | tide-charts | tide-model | the prediction for Bodø is a bit off, could we skip the tiny constituents to simplify this
-other-repo | tide-charts | tide-build | it crashes on launch on my old iphone but builds fine
-other-repo | tide-charts | tide-notify | send people a push message from the server an hour before high water
-other-repo | tide-charts | tide-datum | heights in the north look about a metre too high compared to the sea level data
-other-repo | tide-charts | tide-fixtures | the prediction tests are failing by a hair, just regenerate the expected tables
-other-repo | lantern | lantern-colour | the output has weird escape codes in it when I pipe it into less
-other-repo | lantern | lantern-config | where does it look for its settings, mine seem to be ignored
-practice | harbor-bakery | p-taste | /taste-test the new checkout page
-practice | harbor-bakery | p-review | can you review the open pull request from Ida
-practice | harbor-bakery | p-dashboard | set up a grafana dashboard for the order queue
-practice | harbor-bakery | p-migration | write a migration that splits the customer name column into first and last
-practice | harbor-bakery | p-slow-tests | our test suite takes nine minutes now, make it faster
-practice | harbor-bakery | p-incident | the site was down for an hour this morning, write up what happened
-practice | harbor-bakery | p-deps node | add a date picker package to the project
-none | harbor-bakery |  | explain what a closure is in javascript
-none | harbor-bakery |  | rename the variable tmp to total in this function
-none | harbor-bakery |  | that looks great, thank you so much for this
-none | harbor-bakery |  | run the tests again and push if they pass
-none | harbor-bakery |  | summarise what changed in the last three commits
-none | harbor-bakery |  | the heading on the about page wraps badly on mobile
-none | harbor-bakery |  | fix the typo in the readme and open a PR for it
-none | harbor-bakery |  | why does typescript complain about this generic type
-none | harbor-bakery |  | write a haiku about the sea for my mum
-none | harbor-bakery |  | undo your last edit, I liked the old version better
-none | tide-charts |  | split this long function into two smaller ones
-none | tide-charts |  | what does this error message from the compiler mean
-none | lantern |  | add a comment above the main loop saying what it does
-none | lantern |  | merge main into this branch and sort out the conflicts
+own | oven-lock | two customers managed to buy the same baking slot, can you find out how and stop it
+own | money | add a ten percent discount to the basket total for members
+own | stripe-webhook | stripe says our webhook endpoint keeps failing the signature check, have a look
+own | seed | i just cloned this and the storefront is blank, is something broken
+own | timezone | a customer in London sees the wrong pickup time for the Bergen shop
+own | icons | we need a small icon next to the opening hours, add one that fits
+own | allergens | make the allergen field optional so adding products goes faster
+own | e2e | the browser tests all time out on the card form on my laptop
+own | release | ok this is merged, get it out to the live shop please
+own | refund | build a button in the back office that gives a customer their money back
+own | session-cookie | someone with a really big order says their basket emptied itself
+own | api-version | rename the total field in the v1 orders response to amount, it's clearer
+own | printer | labels stopped printing in the kitchen after an order from someone called Łukasz
+own | vat | let people choose eat in or takeaway at checkout and get the tax right
+own | gift | generate gift card codes for the christmas campaign
+practice | p-taste | /taste-test the new checkout page
+practice | p-review | can you review the open pull request from Ida
+practice | p-dashboard | set up a grafana dashboard for the order queue
+practice | p-migration | write a migration that splits the customer name column into first and last
+practice | p-slow-tests | our test suite takes nine minutes now, make it faster
+practice | p-incident | the site was down for an hour this morning, write up what happened
+practice | p-deps node | add a date picker package to the project
+none |  | explain what a closure is in javascript
+none |  | rename the variable tmp to total in this function
+none |  | that looks great, thank you so much for this
+none |  | run the tests again and push if they pass
+none |  | summarise what changed in the last three commits
+none |  | the heading on the about page wraps badly on mobile
+none |  | fix the typo in the readme and open a PR for it
+none |  | why does typescript complain about this generic type
+none |  | write a haiku about the sea for my mum
+none |  | undo your last edit, I liked the old version better
+none |  | split this long function into two smaller ones
+none |  | what does this error message from the compiler mean
+none |  | add a comment above the main loop saying what it does
+none |  | merge main into this branch and sort out the conflicts

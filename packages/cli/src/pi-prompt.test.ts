@@ -1,6 +1,6 @@
 /**
- * What one prompt gets in pi, with the extension and the CLI library from source: a
- * search that outlasts the prompt's 2 seconds, and the other repos the session works in.
+ * A search that outlasts the prompt's 2 seconds, with the pi extension and the CLI
+ * library from source.
  */
 import { execFile, execFileSync } from "node:child_process";
 import {
@@ -30,18 +30,15 @@ function repo(slug: string): string {
   const git = (...a: string[]) => execFileSync("git", a, { cwd: dir });
   git("init", "-q");
   git("remote", "add", "origin", `git@github.com:${slug}.git`);
-  writeFileSync(join(dir, "a.ts"), "");
   return dir;
 }
 
 type Handler = (event: unknown, ctx: unknown) => Promise<unknown>;
-type Search = { alsoProjects?: string[] };
-type Results = { content: string; project?: string }[];
+type Results = { content: string }[];
 
 let cwd: string;
 let entries: unknown[];
 let branch: unknown[];
-let searches: Search[];
 /** The server and token each search was sent with. */
 let askedAs: string[];
 /** Set to hold every search until the test calls `answer`. */
@@ -55,7 +52,6 @@ beforeEach(async () => {
   cwd = repo("acme/home");
   entries = [];
   branch = [];
-  searches = [];
   askedAs = [];
   hold = false;
   results = [];
@@ -81,7 +77,6 @@ beforeEach(async () => {
         return Promise.resolve(
           reply({ items: [{ content: "Given at the start" }] }),
         );
-      searches.push(JSON.parse(init.body));
       askedAs.push(`${new URL(url).host} ${init.headers.authorization}`);
       if (!hold) return Promise.resolve(reply({ results }));
       return new Promise((resolve) => {
@@ -164,7 +159,7 @@ describe("a search that outlasts the prompt", () => {
         opts: { triggerTurn: false },
       },
     ]);
-    expect(searches).toHaveLength(2);
+    expect(askedAs).toHaveLength(2);
   });
 
   test.each<[string, () => unknown]>([
@@ -217,119 +212,7 @@ describe("a search that outlasts the prompt", () => {
   });
 });
 
-/** A tool call and its result, as pi keeps them. */
-const ran = (name: string, args: object, result: object = {}) => {
-  const id = Math.random().toString();
-  return [
-    {
-      message: {
-        role: "assistant",
-        content: [{ type: "toolCall", id, name, arguments: args }],
-      },
-    },
-    {
-      message: {
-        role: "toolResult",
-        toolCallId: id,
-        isError: false,
-        ...result,
-      },
-    },
-  ];
-};
-
-describe("the other repos a session works in", () => {
-  let other: string;
-  beforeEach(() => {
-    other = repo("client/app");
-  });
-  const searched = async (...calls: unknown[][]) => {
-    branch = calls.flat();
-    entries = branch;
-    await prompt();
-    return searches.at(-1)?.alsoProjects;
-  };
-  const OTHER = ["github.com/client/app"];
-
-  test("a file read or edited there counts, also from a codemode script", async () => {
-    await fire("session_start");
-    const path = join(other, "a.ts");
-    expect(await searched(ran("read", { path }))).toEqual(OTHER);
-    expect(await searched(ran("edit", { path }))).toEqual(OTHER);
-    const calls = [{ name: "read", status: "ok", arguments: { path } }];
-    expect(
-      await searched(ran("codemode", { code: "" }, { nestedCalls: { calls } })),
-    ).toEqual(OTHER);
-  });
-
-  test("a folder whose repo was replaced counts as the repo it is now", async () => {
-    await fire("session_start");
-    const read = ran("read", { path: join(other, "a.ts") });
-    expect(await searched(read)).toEqual(OTHER);
-    const url = "git@github.com:rival/app.git";
-    execFileSync("git", ["remote", "set-url", "origin", url], { cwd: other });
-    expect(await searched(read)).toEqual(["github.com/rival/app"]);
-  });
-
-  test("commands, text that names it, failed calls and files that don't exist never do", async () => {
-    await fire("session_start");
-    const path = join(other, "a.ts");
-    const failed = [{ name: "read", status: "error", arguments: { path } }];
-    for (const call of [
-      ran("bash", { command: `cd ${other} && ls` }),
-      ran("bash", { command: `cd\n${other}; true` }),
-      ran("bash", { command: `echo "cd ${other} && ls"` }),
-      ran("bash", { command: `echo ${path}` }),
-      ran("bash", { command: `cat ${path}; git -C ${other} log` }),
-      ran("read", { path: join(other, "gone.ts") }),
-      ran("read", { path: other }),
-      ran("read", { path }, { isError: true }),
-      ran("read", { path }).slice(0, 1),
-      ran("codemode", { code: `tools.read({ path: "${path}" })` }),
-      ran("codemode", { code: "" }, { nestedCalls: { calls: failed } }),
-      [{ message: { role: "user", content: `look at ${path}` } }],
-    ])
-      expect({ call, also: await searched(call) }).toEqual({
-        call,
-        also: undefined,
-      });
-  });
-
-  test("a branch the person left doesn't count", async () => {
-    await fire("session_start");
-    entries = ran("read", { path: join(other, "a.ts") });
-    await prompt();
-    expect(searches.at(-1)?.alsoProjects).toBeUndefined();
-  });
-
-  test("its memories name owner and repo", async () => {
-    await fire("session_start");
-    results = [
-      { content: "Slots use a lock", project: "github.com/acme/home" },
-      { content: "Tides use datum", project: "github.com/client/app" },
-    ];
-    branch = ran("read", { path: join(other, "a.ts") });
-    entries = branch;
-    expect(await prompt()).toContain(
-      "\n- Slots use a lock\n- In client/app: Tides use datum",
-    );
-  });
-
-  test("a memory of several lines stays one line under its label", async () => {
-    await fire("session_start");
-    results = [
-      {
-        content: "Tides use datum:\r\n- never mean sea level\n\n- see docs",
-        project: "github.com/client/app",
-      },
-    ];
-    branch = ran("read", { path: join(other, "a.ts") });
-    expect((await prompt())?.split("\n").slice(-2)).toEqual([
-      "Memories from Impression that match this prompt:",
-      "- In client/app: Tides use datum: - never mean sea level - see docs",
-    ]);
-  });
-
+describe("git that hangs", () => {
   /** A git that never answers in `dir`. */
   const hangGitIn = (dir: string) => {
     const real = execFileSync("sh", ["-c", "command -v git"], {
@@ -347,19 +230,7 @@ describe("the other repos a session works in", () => {
     return performance.now() - from;
   };
 
-  test("git that hangs there costs the prompt a moment, not its own repo's memories", async () => {
-    await fire("session_start");
-    results = [{ content: "Slots use a lock" }];
-    branch = ran("read", { path: join(other, "a.ts") });
-    entries = branch;
-    hangGitIn(other);
-    let got: string | undefined;
-    expect(await took(async () => (got = await prompt()))).toBeLessThan(1500);
-    expect(got).toContain("Slots use a lock");
-    expect(searches.at(-1)?.alsoProjects).toBeUndefined();
-  }, 10_000);
-
-  test("git that hangs in the session's own repo stops at the same 2 seconds, in pi and in a hook", async () => {
+  test("stops at the same 2 seconds, in pi and in a hook", async () => {
     await fire("session_start");
     hangGitIn(cwd);
     expect(await took(() => prompt())).toBeLessThan(2500);
@@ -368,7 +239,7 @@ describe("the other repos a session works in", () => {
     expect(
       await took(() => promptOutput("claude", input, client, {}, 500)),
     ).toBeLessThan(1000);
-    expect(searches).toEqual([]);
+    expect(askedAs).toEqual([]);
   }, 10_000);
 });
 

@@ -49,7 +49,6 @@ The client spends nothing itself. Each chunk sent with `--extract` costs one ext
 - `packages/pi/impression.ts`: the pi and omp extension. Loads the CLI library in-process for search, shells out to the CLI for uploads.
 - `packages/cli/src/hook-run.ts`: `impression hook <sub> --agent <agent>`, and the detached upload.
 - `packages/cli/src/hook-io.ts`: what differs between agents' hooks: input fields, output shape, host detection.
-- `packages/cli/src/worked-repos.ts`: the other repos a pi session last worked in, from the tool calls that ran in its active branch.
 - `packages/cli/src/deja-vu.ts`, `deja-vu-voice.ts`: which earlier commits a change goes back on, and telling it after an edit.
 - `packages/cli/src/session-end.ts`: reads every agent's transcript format and uploads a chunk.
 - `packages/cli/src/setup.ts`, `setup-cli.ts`: `impression setup`.

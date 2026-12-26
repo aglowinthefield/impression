@@ -437,8 +437,6 @@ export default function (pi: ExtensionAPI, deps: Deps = { loadCli }) {
       agent: "pi",
       showChanges: showChanges(ctx),
       deadline,
-      // omp may not have it; then only the session's own repo is searched.
-      branch: ctx.sessionManager.getBranch?.(),
     };
     // Older bundles have only promptContext.
     const search = (l: NonNullable<ReturnType<typeof connect>>) =>

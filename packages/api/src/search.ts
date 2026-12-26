@@ -25,8 +25,6 @@ const body = z.object({
   query: z.string().trim().min(1).max(2000),
   scope: z.enum(["user", "project"]).optional(),
   project: z.string().min(1).transform(canonicalProjectKey).optional(),
-  /** Other repos the session last worked in, searched beside `project`. Ignored without one, or when malformed. */
-  alsoProjects: z.array(z.string().min(1)).max(2).optional().catch(undefined),
   tag: z.string().min(1).optional(),
   /** Working path relative to the repo root. Memories narrowed to other paths are left out. */
   path: z.string().min(1).optional(),
@@ -49,11 +47,6 @@ const body = z.object({
 
 /** How many candidates each ranking contributes before fusion. */
 const CANDIDATES = 50;
-/**
- * Memories one search returns from all of `alsoProjects`. On the first-prompt eval one
- * found every wanted memory with the fewest others beside it.
- */
-const ELSEWHERE_LIMIT = 1;
 /** Reciprocal rank fusion constant. Larger values flatten the gap between ranks. */
 const RRF_K = 60;
 /** Ranks a flagged memory drops in each list. Enough to sink it below an equal match, not below weak ones. */
@@ -87,27 +80,13 @@ export function searchRoutes(db: Db, providers: Providers) {
     if (q.source === "prompt") conds.push(sql`m.status = 'active'`);
     if (q.scope) conds.push(sql`m.scope = ${q.scope}`);
     if (q.tag) conds.push(sql`${q.tag} = ANY(m.tags)`);
-    /** Ids of the `alsoProjects` this person can see. */
-    let elsewhere: string[] = [];
     let changesProject: ChangesProject | null = null;
     if (q.project) {
-      const [p, ...others] = await Promise.all(
-        [q.project, ...(q.alsoProjects ?? [])].map((key) =>
-          findProject(db, c.get("access"), key),
-        ),
-      );
-      elsewhere = others.flatMap((o) => (o && o.id !== p?.id ? [o.id] : []));
+      const p = await findProject(db, c.get("access"), q.project);
       // A repo whose sessions left only practices has no project, but its practices' changes show.
       if (p || canReach(c.get("access"), q.project))
         changesProject = { id: p?.id ?? null, key: q.project };
-      const from = [
-        p ? sql`m.project_id = ${p.id}` : sql`false`,
-        // `path` is in the session's own repo, so it can't match another's narrowed memory.
-        ...elsewhere.map(
-          (id) => sql`(m.project_id = ${id} AND m.path_prefix IS NULL)`,
-        ),
-      ];
-      conds.push(sql`(${sql.join(from, sql` OR `)})`);
+      conds.push(p ? sql`m.project_id = ${p.id}` : sql`false`);
     }
     // What session start already gave this session is in its context; don't repeat it.
     if (q.session)
@@ -135,17 +114,12 @@ export function searchRoutes(db: Db, providers: Providers) {
     );
 
     // Vector ranking. If the embedding call fails, search degrades to full text only.
-    type Ranked = { id: string; status: string; project_id: string | null };
-    const fromElsewhere = new Set<string>();
-    const ranks = (rows: Ranked[]) => {
-      for (const r of rows)
-        if (r.project_id && elsewhere.includes(r.project_id))
-          fromElsewhere.add(r.id);
-      return rows.map((r, i) => ({
+    type Ranked = { id: string; status: string };
+    const ranks = (rows: Ranked[]) =>
+      rows.map((r, i) => ({
         id: r.id,
         rank: i + 1 + (r.status === "possibly_stale" ? FLAGGED_RANK_OFFSET : 0),
       }));
-    };
     let vectorRanks: { id: string; rank: number }[] = [];
     let queryVector: string | null = null;
     let degraded = false;
@@ -155,7 +129,7 @@ export function searchRoutes(db: Db, providers: Providers) {
         const literal = JSON.stringify(vec);
         queryVector = literal;
         const rows = await db.execute<Ranked>(sql`
-          SELECT m.id, m.status, m.project_id FROM memories m
+          SELECT m.id, m.status FROM memories m
           WHERE ${where} AND m.embedding IS NOT NULL
             AND 1 - (m.embedding <=> ${literal}::vector) >= ${minSimilarity}
           ORDER BY m.embedding <=> ${literal}::vector
@@ -179,7 +153,7 @@ export function searchRoutes(db: Db, providers: Providers) {
     const tsq = toTsQuery(q.query);
     if (tsq) {
       const rows = await db.execute<Ranked>(sql`
-        SELECT m.id, m.status, m.project_id FROM memories m
+        SELECT m.id, m.status FROM memories m
         WHERE ${where} AND ${textFloor} AND m.search @@ websearch_to_tsquery('english', ${tsq})
         ORDER BY ts_rank_cd(m.search, websearch_to_tsquery('english', ${tsq})) DESC, m.id
         LIMIT ${CANDIDATES}`);
@@ -190,10 +164,8 @@ export function searchRoutes(db: Db, providers: Providers) {
     for (const { id, rank } of [...vectorRanks, ...textRanks]) {
       scores.set(id, (scores.get(id) ?? 0) + 1 / (RRF_K + rank));
     }
-    let room = ELSEWHERE_LIMIT;
     const top = [...scores.entries()]
       .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
-      .filter(([id]) => !fromElsewhere.has(id) || room-- > 0)
       .slice(0, q.limit);
     if (top.length === 0)
       return c.json({ results: [], degraded, ...(await changes) });

@@ -1,10 +1,5 @@
 import { type ApiClient, resolveProject } from "@impression/shared";
 import { openChanges, type PendingChanges } from "./changes.js";
-import { workedRepos } from "./worked-repos.js";
-
-/** A memory as one line of a list, so none of it reads as another memory. */
-const oneLine = (content: string) =>
-  content.replace(/\s*[\r\n\u2028\u2029]\s*/g, " ");
 
 /** Who is being served, so the server can log which memories reached which session. */
 export interface ServeOptions {
@@ -69,13 +64,13 @@ export async function sessionStart(
           ...(practices.length > 0
             ? [
                 "How this user likes to work (from Impression; follow these when they apply):",
-                ...practices.map((i) => `- ${oneLine(i.content)}`),
+                ...practices.map((i) => `- ${i.content}`),
               ]
             : []),
           ...(facts.length > 0
             ? [
                 `Saved memories for ${p.name} (from Impression; use the impression search tool for more):`,
-                ...facts.map((i) => `- ${oneLine(i.content)}`),
+                ...facts.map((i) => `- ${i.content}`),
               ]
             : []),
         ].join("\n")
@@ -157,8 +152,6 @@ export async function promptSearch(
     limit?: number;
     /** When the prompt goes on, in epoch ms. Git work before the search stops there too. */
     deadline?: number;
-    /** A pi session's active branch, to also search the repos it last worked in. */
-    branch?: unknown[];
   } = {},
 ): Promise<PromptSearch | null> {
   try {
@@ -166,33 +159,21 @@ export async function promptSearch(
     if (!query) return null;
     const p = resolveProject(cwd, opts.deadline);
     const changes = openChanges(p.key, opts.showChanges);
-    const others = opts.branch
-      ? workedRepos(opts.branch, cwd, p.key, opts.deadline)
-      : [];
     const r = (await client.post("/search", {
       query,
       project: p.key,
       limit: opts.limit ?? 5,
       strict: true,
       source: "prompt",
-      ...(others.length ? { alsoProjects: others } : {}),
       ...(p.pathPrefix ? { path: p.pathPrefix } : {}),
       ...(opts.session ? { session: opts.session } : {}),
       ...(opts.agent ? { agent: opts.agent } : {}),
       ...(changes ? { changesSince: changes.since } : {}),
-    })) as {
-      results?: { content: string; project?: string | null }[];
-      changes?: unknown;
-    };
-    // Unnamed, the agent would take it to be about the repo the session is in.
-    const from = (key?: string | null) =>
-      key && others.includes(key)
-        ? `In ${key.slice(key.indexOf("/") + 1)}: `
-        : "";
+    })) as { results?: { content: string }[]; changes?: unknown };
     const context = r.results?.length
       ? [
           "Memories from Impression that match this prompt:",
-          ...r.results.map((m) => `- ${from(m.project)}${oneLine(m.content)}`),
+          ...r.results.map((m) => `- ${m.content}`),
         ].join("\n")
       : null;
     return {
