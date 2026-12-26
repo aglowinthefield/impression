@@ -59,9 +59,10 @@ export function ollamaLlm(
   return {
     model: opts.model,
     provider: "ollama",
-    async complete({ system, prompt, maxTokens, signal }) {
+    async complete({ system, prompt, maxTokens, signal, onCutOff }) {
       const json = await postModel<{
         message?: { content?: string };
+        done_reason?: string;
         prompt_eval_count?: number;
         eval_count?: number;
       }>(
@@ -88,6 +89,7 @@ export function ollamaLlm(
       const text = json.message?.content;
       if (text === undefined)
         throw new ProviderError("ollama", "unexpected chat response");
+      if (json.done_reason === "length") onCutOff?.();
       return text;
     },
   };

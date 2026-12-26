@@ -12,8 +12,13 @@ export type DreamTrigger = "manual" | "count" | "daily";
 export const DREAM_EVERY = 20;
 /** Fewer memories than this aren't worth grouping. */
 export const MIN_DREAM_MEMORIES = 8;
-/** At most one scheduled run per person and project in this window, failed runs included. */
+/**
+ * At most one scheduled run per person and project in this window. It doubles
+ * with each run in a row that didn't succeed, up to MAX_COOLDOWN_HOURS, because
+ * a failed run is still paid for. A manual run never waits.
+ */
 const COOLDOWN = "1 hour";
+const MAX_COOLDOWN_HOURS = 24;
 /** At least this long between two looks for due runs. */
 export const SWEEP_MS = 10 * 60_000;
 
@@ -121,7 +126,13 @@ export async function dueDreams(
           and m.updated_at > coalesce(r.last_ok, '-infinity')) as changed
     from people p
     left join runs r on r.project_id = p.project_id and r.owner = p.owner
-    where (r.last_any is null or r.last_any < now() - ${COOLDOWN}::interval)
+    cross join lateral (
+      select count(*)::int as n from dream_runs d
+      where d.project_id = p.project_id and d.owner = p.owner
+        and d.started_at > coalesce(r.last_ok, '-infinity')
+    ) failed
+    where (r.last_any is null or r.last_any < now() - ${COOLDOWN}::interval
+        * least(power(2, least(greatest(failed.n - 1, 0), 10)), ${MAX_COOLDOWN_HOURS}::int))
       and (select count(*) from memories m
         where m.project_id = p.project_id
           and (m.scope = 'team' or m.owner = p.owner)

@@ -79,7 +79,7 @@ The **Memories** tab lists concepts and the last grouping time. Choose **Regroup
 
 To regroup via the API, use `POST /api/dream?project=<key>`. List concepts with `GET /api/dream?project=<key>` and filter by concept with `GET /api/memories?concept=<id>`. Use `none` to find ungrouped memories.
 
-Every 10 minutes the scheduler checks for at least 20 changes (`DREAM_EVERY`) since the last run, or any change after a day. It needs at least eight memories and runs at most once an hour per person and project.
+Every 10 minutes the scheduler checks for at least 20 changes (`DREAM_EVERY`) since the last run, or any change after a day. It needs at least eight memories and runs at most once an hour per person and project. After a failed run it waits longer each time, up to a day, until one succeeds. **Regroup** always runs at once.
 
 `dream_runs` records changes and costs. Set `DREAM_SCHEDULE=off` to stop scheduled runs.
 
