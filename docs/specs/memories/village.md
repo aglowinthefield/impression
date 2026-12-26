@@ -45,6 +45,9 @@ flowchart TD
 - AC11: A memory that objects ([objections](objections.md)) carries a placard on the map, and its panel says why. Its author can answer **The memory is right** or **The change was meant**, as on the Memories tab. Teammates read it without the buttons. The answer that the memory is right names the objection the person read, or that they saw none. If the memory says something else by then, the server changes nothing (409) and the page shows what it says now.
 - AC12: What the page shows belongs to the current token and the last good answer. A 401, a 403 or another account signing in, in any tab, takes it all off the page. When a lane, a house or a change is refused, the map is read again. Any other failure keeps the map and says it may be old.
 - AC13: A rewrite is saved only if the memory still says what it said when the person began. Otherwise the page says so and keeps their draft.
+- AC14: A red flag is drawn over names and signs, and the robin's words keep off flags, names and signs. When there is no room for them she says nothing on the map, and the list beside it still has her news. A lane's sign stands at the nearest place to the lane's end that covers no house, and moving the view doesn't move it. With no such place it is hidden until the view is closer; its village's list still opens the lane. What is behind a sign or the robin's words doesn't answer the mouse or a press.
+- AC15: At night, houses used in the last week light the ground, and the light reaches further the higher the view. The flag keeps a contrast of 3:1 against the ground in every season.
+- AC16: A cat sleeps by the house used most in the last week, never one that isn't built yet at the slider's date, and that house's panel says so. When several were used as often, the panel says it is one of the most used. With reduced motion the cat's tail is still.
 
 ## Setup note
 

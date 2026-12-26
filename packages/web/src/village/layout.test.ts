@@ -1,8 +1,8 @@
 import { expect, test } from "vitest";
 import { type House, short, unpack, type VillageData } from "./data";
-import { layOut, route } from "./layout";
+import { clearSpot, layOut, route } from "./layout";
 import { paletteFor } from "./palette";
-import { evening, standing } from "./state";
+import { catHouse, evening, standing } from "./state";
 
 const NOW = new Date(2026, 11, 25, 9).getTime();
 const DAY = 86_400_000;
@@ -164,6 +164,51 @@ test("unused memories go under snow in winter and ivy in July, and stand out fro
       expect(p.covering).toBe(covering);
       expect(Math.abs(light(p.cover) - light(p.ground))).toBeGreaterThan(15);
     }
+});
+
+test("the red flag stands out from the ground at night, whatever the season", () => {
+  const shine = (hex: string) => {
+    const [r = 0, g = 0, b = 0] = [1, 3, 5]
+      .map((i) => Number.parseInt(hex.slice(i, i + 2), 16) / 255)
+      .map((v) => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4));
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b + 0.05;
+  };
+  for (let month = 0; month < 12; month++) {
+    const p = paletteFor(new Date(2026, month, 15).getTime(), true);
+    expect(shine(p.alarm) / shine(p.ground)).toBeGreaterThan(3);
+  }
+});
+
+test("a label moves just far enough to cover nothing, and stays put when it can", () => {
+  const half = { w: 30, h: 10 };
+  const at = { x: 0, y: 0 };
+  expect(clearSpot(at, 0, half, [])).toEqual(at);
+  const house = { x0: -20, y0: -30, x1: 20, y1: 5 };
+  const y = clearSpot(at, Math.PI / 2, half, [house])?.y;
+  expect(y).toBeGreaterThanOrEqual(house.y1 + half.h);
+  expect(y).toBeLessThan(30);
+  const all = { x0: -999, y0: -999, x1: 999, y1: 999 };
+  expect(clearSpot(at, 0, half, [all])).toBeNull();
+});
+
+test("the cat sleeps at the house used most this week, and at none when nobody called", () => {
+  const calls = (...days: number[]) => days.map((d) => NOW - d * DAY);
+  const some = [
+    house(0, { calls: calls(30, 20, 19, 18) }),
+    house(1, { calls: calls(2, 1) }),
+    house(2, { calls: calls(3, 2, 1), retired: NOW - DAY / 2 }),
+  ];
+  expect(catHouse(some, NOW)).toEqual({ house: 1, tied: false });
+  // Before it was retired, and before anybody called.
+  expect(catHouse(some, NOW - 0.6 * DAY)).toEqual({ house: 2, tied: false });
+  expect(catHouse(some, NOW - 9 * DAY)).toBeNull();
+  // Called at as often as the first.
+  const tie = house(3, { calls: calls(5, 4) });
+  expect(catHouse([...some, tie], NOW)).toEqual({ house: 1, tied: true });
+  // Its calls count from noon, and it was built after that.
+  const late = house(4, { built: [NOW], calls: calls(0.2, 0.2, 0.2) });
+  expect(catHouse([late], NOW - 0.1 * DAY)).toBeNull();
+  expect(catHouse([late], NOW)?.house).toBe(0);
 });
 
 test("last evening began at six", () => {

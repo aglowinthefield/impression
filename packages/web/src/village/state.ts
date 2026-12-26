@@ -29,6 +29,30 @@ export function evening(t: number): number {
   return d.getTime();
 }
 
+/**
+ * The house your agents called at most in the week before `t`. The cat sleeps there.
+ * `tied` when others were called at as often.
+ */
+export function catHouse(
+  houses: House[],
+  t: number,
+): { house: number; tied: boolean } | null {
+  let best: { house: number; tied: boolean } | null = null;
+  let most = 1;
+  houses.forEach((h, i) => {
+    // A day's calls count from noon, which can be before the house was built.
+    if ((h.built[0] ?? 0) > t || (h.retired !== null && h.retired <= t)) return;
+    const n = h.calls.filter((at) => at > t - 7 * DAY && at <= t).length;
+    if (n < most) return;
+    best = {
+      house: best && n === most ? best.house : i,
+      tied: !!best && n === most,
+    };
+    most = n;
+  });
+  return best;
+}
+
 export function standing(h: House, t: number): Standing {
   const versions = h.built.filter((at) => at <= t).length;
   const born = h.built[0] ?? 0;

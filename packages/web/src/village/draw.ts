@@ -1,5 +1,6 @@
 import type { House } from "./data";
 import {
+  type Box,
   dice,
   hash,
   type Layout,
@@ -31,6 +32,21 @@ const BODY: Record<Shape, [number, number, number, number]> = {
   barn: [20, 10, 9, 15],
 };
 export const heightOf = (s: Shape) => BODY[s][1] + BODY[s][2];
+
+const growth = (s: Standing) => 0.86 + Math.min(1, s.uses / 90) * 0.5;
+/** All the land a drawn house may cover, with its lean-tos, sails, chimney, drifts and fence. */
+export function houseBox(h: House, s: Standing, at: Point): Box {
+  const [w, wall, gable, deep] = BODY[shapeOf(h)];
+  const x = (w + deep * 0.8) / 2;
+  const leanTos = 8 * Math.min(2, s.versions - 1);
+  const k = growth(s);
+  return {
+    x0: at.x - k * (x + Math.max(8, leanTos) + 2),
+    y0: at.y - k * (wall + gable + 13),
+    x1: at.x + k * (x + deep * 0.2 + 8),
+    y1: at.y + k * 7,
+  };
+}
 
 /** Draws with a slightly unsteady hand. The same seed gives the same line. */
 function pen(ctx: Ctx, seed: number, shake = 0.55) {
@@ -80,12 +96,13 @@ export function drawHouse(
   at: Point,
   roof: string,
   p: Palette,
+  grown: number,
   /** Nought to one while a house goes up. */
   rise = 1,
 ) {
   const seed = hash(h.root);
   const kind = shapeOf(h);
-  const scale = 0.86 + Math.min(1, s.uses / 90) * 0.5;
+  const scale = grown * growth(s);
   ctx.save();
   ctx.translate(at.x, at.y);
   ctx.scale(scale, scale);
@@ -93,6 +110,7 @@ export function drawHouse(
   ctx.lineJoin = "round";
   ctx.lineCap = "round";
   const line = p.night ? "#0d1219" : p.ink;
+  const front = s.lit ? p.hearth : p.wall;
   ctx.strokeStyle = line;
   const hand = pen(ctx, seed);
   const [w, wall, gable, deep] = BODY[kind];
@@ -131,28 +149,10 @@ export function drawHouse(
   );
   ctx.fill();
 
-  if (p.night && s.lit) {
-    // Light from the windows falls on the ground in front.
-    ctx.save();
-    ctx.fillStyle = p.lit;
-    for (const [r, a] of [
-      [26, 0.07],
-      [17, 0.12],
-    ] as const) {
-      const was = ctx.globalAlpha;
-      ctx.globalAlpha = was * a;
-      ctx.beginPath();
-      ctx.ellipse(x + w * 0.7, 0, r * 1.3, r * 0.62, 0, 0, 7);
-      ctx.fill();
-      ctx.globalAlpha = was;
-    }
-    ctx.restore();
-  }
-
   // One lean-to for each time it was rewritten.
   for (let i = Math.min(2, s.versions - 1); i > 0; i--) {
     const lx = x - 8 * i;
-    hand.shape([lx, 0, lx + 8, 0, lx + 8, -9, lx, -6], p.wall);
+    hand.shape([lx, 0, lx + 8, 0, lx + 8, -9, lx, -6], front);
     hand.shape(
       [
         lx - 1,
@@ -174,7 +174,7 @@ export function drawHouse(
   );
   hand.shape(
     [x, 0, x + w, 0, x + w, -wall, x + w / 2, -wall - gable, x, -wall],
-    p.wall,
+    front,
   );
 
   const glass = s.lit ? p.lit : p.dark;
@@ -360,9 +360,10 @@ function drawDistantHouse(
   at: Point,
   roof: string,
   p: Palette,
+  grown: number,
 ) {
   const [w, wall, gable, deep] = BODY[shapeOf(h)];
-  const scale = 0.86 + Math.min(1, s.uses / 90) * 0.5;
+  const scale = grown * growth(s);
   const x = at.x - ((w + deep) / 2) * scale;
   const wide = (w + deep) * scale;
   if (s.gone) {
@@ -532,6 +533,8 @@ export function drawLand(
     }
   }
 
+  if (p.night) drawLamplight(ctx, scene, cam.z, see);
+
   for (const t of scene.trails)
     if (cam.z < DISTANT) drawDistantTrail(ctx, t, p);
     else drawTrail(ctx, t, p, see);
@@ -540,6 +543,8 @@ export function drawLand(
   const faint = (on: boolean) => {
     ctx.globalAlpha = on ? 1 : 0.22;
   };
+  // Houses shrink a little slower than the land, so they still read as houses from high up.
+  const grown = Math.max(1, Math.min(1.35, 0.6 / cam.z));
   // From far up a whole forest is only specks, so fewer trees stand for it.
   const wood = Math.min(1, (cam.z / 0.5) ** 2);
   for (const t of layout.trees)
@@ -560,8 +565,9 @@ export function drawLand(
       draw: () => {
         faint(!scene.found || scene.found.has(i));
         const roof = p.roofs[plot.lane.tint % p.roofs.length] as string;
-        if (cam.z < DISTANT) drawDistantHouse(ctx, house, s, plot, roof, p);
-        else drawHouse(ctx, house, s, plot, roof, p, scene.rise(i));
+        if (cam.z < DISTANT)
+          drawDistantHouse(ctx, house, s, plot, roof, p, grown);
+        else drawHouse(ctx, house, s, plot, roof, p, grown, scene.rise(i));
       },
     });
   });
@@ -575,6 +581,41 @@ export function drawLand(
   for (const i of items) i.draw();
   ctx.globalAlpha = 1;
   return items.length;
+}
+
+/**
+ * Light from the windows on the ground. Neighbours' light runs together into one
+ * pool, and reaches further from high up, so a village in use is warm from anywhere.
+ */
+function drawLamplight(
+  ctx: Ctx,
+  { layout, standings, found }: Scene,
+  z: number,
+  see: (q: Point, m?: number) => boolean,
+) {
+  const reach = Math.max(1, Math.min(1.8, 0.6 / z));
+  const lit = layout.plots.filter((plot, i) => {
+    const s = standings[i];
+    return (
+      s?.built && s.lit && !s.gone && (!found || found.has(i)) && see(plot, 120)
+    );
+  });
+  ctx.fillStyle = "#ffa040";
+  for (const [r, strength] of [
+    [44, 0.11],
+    [33, 0.14],
+    [22, 0.2],
+  ] as const) {
+    ctx.beginPath();
+    for (const q of lit) {
+      const wide = r * reach;
+      ctx.moveTo(q.x + wide, q.y);
+      ctx.ellipse(q.x, q.y, wide, wide * 0.6, 0, 0, 7);
+    }
+    ctx.globalAlpha = strength;
+    ctx.fill();
+  }
+  ctx.globalAlpha = 1;
 }
 
 /** The tree in the middle, so every village has somewhere to start from. */
@@ -677,20 +718,16 @@ export function drawMark(
   ctx.lineCap = "round";
   ctx.lineJoin = "round";
   if (kind === "doubt") {
+    const flag = new Path2D("M0 2V-17L12 -13.2 0 -8.6");
+    // An edge of the other tone first, so it shows on snow, roofs and signs alike.
+    ctx.strokeStyle = p.night ? p.ink : p.cover;
+    ctx.lineWidth = 4;
+    ctx.stroke(flag);
+    ctx.fillStyle = p.alarm;
+    ctx.fill(flag);
     ctx.strokeStyle = p.night ? p.cover : p.ink;
     ctx.lineWidth = 1.3;
-    ctx.beginPath();
-    ctx.moveTo(0, 2);
-    ctx.lineTo(0, -17);
-    ctx.stroke();
-    ctx.fillStyle = p.alarm;
-    ctx.beginPath();
-    ctx.moveTo(0, -17);
-    ctx.lineTo(12, -13.2);
-    ctx.lineTo(0, -8.6);
-    ctx.closePath();
-    ctx.fill();
-    ctx.stroke();
+    ctx.stroke(flag);
   } else if (kind === "objection") {
     // A placard: the house itself has something to say.
     ctx.strokeStyle = p.night ? p.cover : p.ink;
@@ -753,6 +790,41 @@ export function drawSmoke(
     else ctx.lineTo(px, y - i * 2.3);
   }
   ctx.stroke();
+}
+
+/** The cat, asleep by the door your agents use most. Now and then the tip of its tail moves. */
+export function drawCat(ctx: Ctx, at: Point, p: Palette, beat: number) {
+  const tail = beat % 70 < 8 ? Math.sin((beat % 70) * 0.8) * 2 : 0;
+  ctx.save();
+  ctx.translate(at.x - 6, at.y + 9);
+  ctx.lineWidth = 0.9;
+  ctx.lineJoin = "round";
+  ctx.lineCap = "round";
+  ctx.strokeStyle = p.night ? "#0d1219" : p.ink;
+  ctx.fillStyle = "#d98c4a";
+  // Curled up: a back, two ears, and the tail round the front.
+  const cat = new Path2D(
+    "M-6.5 0C-8 -5 -3 -7.4 1 -6.4L1.6 -9 3.6 -7 5.6 -9 6.6 -5.6C8 -3 7 0 4.6 0Z",
+  );
+  ctx.fill(cat);
+  ctx.stroke(cat);
+  ctx.stroke(
+    new Path2D(
+      "M2.6 -4.1l1.2 .5M5 -3.6l1.1 -.4M-3.4 -5.6l.8 1.6M-1 -6.2l.6 1.7",
+    ),
+  );
+  for (const [colour, width] of [
+    [ctx.strokeStyle, 3.2],
+    ["#f3d9b5", 1.6],
+  ] as const) {
+    ctx.strokeStyle = colour;
+    ctx.lineWidth = width;
+    ctx.beginPath();
+    ctx.moveTo(-6, -0.6);
+    ctx.quadraticCurveTo(-2, 1.6, 2, 0.2 - tail);
+    ctx.stroke();
+  }
+  ctx.restore();
 }
 
 /** The robin. She sits on whatever needs you most. `z` keeps her a readable size. */
