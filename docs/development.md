@@ -83,7 +83,7 @@ The search source is `search` by default, `prompt` for hooks, or `web` for dashb
 
 A memory can refer to a file or symbol at a particular commit. After returning the session's memories, the CLI starts a background check at most once an hour per project. It keeps timestamps under `~/.config/impression/recheck/`.
 
-When a file changes or loses a symbol, the CLI sends the relevant files as committed at `HEAD` and the commit SHA to `POST /api/memories/:id/recheck`. It checks up to 20 affected memories per run. It skips symlinks and defers memories tied to files with uncommitted changes. After three unusable model replies about the same memory, files and commits, the server answers 409 without asking again until one of them changes or the server restarts. `GET /api/memories/anchored` lists those memories last, so they don't hold up the others.
+When a file changes or loses a symbol, the CLI sends the relevant files as committed at `HEAD` and the commit SHA to `POST /api/memories/:id/recheck`. It checks up to 20 affected memories per run. It skips symlinks and defers memories tied to files with uncommitted changes. After three unusable model replies about the same memory, files and commits, the server answers 409 without asking again until one of them changes, that memory gets a usable answer, or the server restarts or has had thousands of such questions since. `GET /api/memories/anchored` lists those memories last, so they don't hold up the others.
 
 The CLI also sends the messages (up to 10,000 characters) and diff (up to 20,000) of the commits that changed those files since the memory's commit. It leaves them out when git can't say exactly which commits those were, or when the messages don't fit.
 
