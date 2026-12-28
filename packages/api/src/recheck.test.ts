@@ -12,6 +12,7 @@ import { createApp } from "./app.js";
 import { createToken } from "./auth.js";
 import { anchors, memories, memoryEvents, usageEvents } from "./db/schema.js";
 import {
+  askSecondLook,
   buildRecheckPrompt,
   excerpts,
   type FileState,
@@ -1341,6 +1342,20 @@ describe("the second look", () => {
     expect(await row(note)).toEqual(was);
     expect(await events(note)).toEqual([]);
     expect((await row(id))?.status).toBe("retired");
+  });
+
+  test("matching repeated references in deep folders stays quick", async () => {
+    const complete = vi.fn(async () => answer());
+    const deep = { path: `${"src/".repeat(2000)}retry.ts`, content: null };
+    const start = performance.now();
+    await askSecondLook(
+      { model: "fake", complete },
+      "lib/retry.ts ".repeat(80),
+      NOTE,
+      [deep],
+    );
+    expect(complete).not.toHaveBeenCalled();
+    expect(performance.now() - start).toBeLessThan(250);
   });
 
   test.each(["src/queue.ts", "queue.ts", "lib/retry.ts", "old/src/retry.ts"])(

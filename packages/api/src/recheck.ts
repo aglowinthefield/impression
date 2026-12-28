@@ -265,7 +265,7 @@ const secondLookSchema = z.object({
 
 /** Names of source files in a memory's text, such as `retry.ts`. */
 const FILE_NAME =
-  /[\w@.-]+\.(?:[cm]?[jt]sx?|json|ya?ml|toml|sh|py|rb|go|rs|java|kt|swift|c|h|cpp|cs|php|sql|css|scss|html|vue|svelte|astro|mdx?|tf|conf)\b/gi;
+  /^[\w@.-]+\.(?:[cm]?[jt]sx?|json|ya?ml|toml|sh|py|rb|go|rs|java|kt|swift|c|h|cpp|cs|php|sql|css|scss|html|vue|svelte|astro|mdx?|tf|conf)\b/i;
 
 /**
  * Whether `memory` names files, and none of them is among those shown. A bare name
@@ -274,23 +274,34 @@ const FILE_NAME =
  */
 function namesOtherFile(memory: string, files: FileState[]): boolean {
   const text = memory.replace(/(^|[^\w.\-/])\.\//g, "$1"); // ./retry.ts
-  const named = [...text.matchAll(FILE_NAME)];
-  const isShown = (m: RegExpExecArray) => {
-    const before = text.slice(0, m.index);
-    return files.some((f) => {
-      const parts = f.path.split("/");
-      if (parts.pop() !== m[0]) return false;
-      if (!before.endsWith("/")) return true;
-      return parts.some((_, i) => {
-        const folders = `${parts.slice(i).join("/")}/`;
-        return (
-          before.endsWith(folders) &&
-          !/[\w@.\-/\])$]$/.test(before.slice(0, -folders.length))
-        );
-      });
-    });
-  };
-  return named.length > 0 && !named.some(isShown);
+  const shown = files.map(({ path }) => {
+    const start = path.lastIndexOf("/") + 1;
+    return { name: path.slice(start), folders: path.slice(0, start) };
+  });
+  let previousEnd = 0;
+  for (const part of text.matchAll(/[\w@.-]+\/?/g)) {
+    if (part[0].endsWith("/")) continue;
+    const name = FILE_NAME.exec(part[0])?.[0];
+    if (!name) continue;
+    for (const file of shown) {
+      if (file.name !== name) continue;
+      if (text[part.index - 1] !== "/") return false;
+      // Compare folders backwards once, stopping at the previous reference.
+      let i = part.index;
+      let j = file.folders.length;
+      while (i > previousEnd && j > 0 && text[i - 1] === file.folders[j - 1]) {
+        i--;
+        j--;
+        if (
+          (j === 0 || file.folders[j - 1] === "/") &&
+          !/[\w@.\-/\])$]/.test(text[i - 1] ?? "")
+        )
+          return false;
+      }
+    }
+    previousEnd = part.index + name.length;
+  }
+  return previousEnd > 0;
 }
 
 /** The file with the whole line `quoted` copies, or that the diff removed it from. Null when there is none. */
