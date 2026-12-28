@@ -91,6 +91,13 @@ describe("gate", () => {
     });
   });
 
+  it("sends changes to transcript deletion to Tom", async () => {
+    const files = [
+      { filename: "packages/api/src/forget.ts", status: "modified" },
+    ];
+    expect((await decide({ files })).result).toBe("tom");
+  });
+
   it("sends Tom a PR with a file off the list, paused or behind main too", async () => {
     const files = [{ filename: "fly.toml", status: "modified" }];
     for (const more of [

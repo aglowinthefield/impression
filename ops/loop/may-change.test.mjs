@@ -66,6 +66,7 @@ describe("the loop's list", () => {
     // Configuration, routes, schema
     "packages/api/src/config.ts",
     "packages/api/src/app.ts",
+    "packages/api/src/forget.ts",
     "packages/api/src/memories.ts",
     "packages/api/src/projects.ts",
     "packages/api/src/transfer.ts",

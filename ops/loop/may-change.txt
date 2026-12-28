@@ -52,6 +52,7 @@ README.md
 !packages/api/src/activity.ts*
 !packages/api/src/backfill.ts*
 !packages/api/src/**/eval*.ts*
+!packages/api/src/forget.ts*
 !packages/api/src/memories.ts*
 !packages/api/src/projects.ts*
 !packages/api/src/sessions.ts*
