@@ -2,6 +2,8 @@
 # Run from the repo root. Use a fresh database and leave the developer's ports alone.
 set -euo pipefail
 export OPENAI_API_KEY=unused ANTHROPIC_API_KEY=unused EMBEDDING_PROVIDER=openai
+# Check the published address before the test removes the mapping.
+docker compose config --format json | jq -e '[.services.postgres.ports[].host_ip] == ["127.0.0.1"]'
 compose() {
   docker compose -p "impression-image-$$" -f docker-compose.yml -f - "$@" <<'YAML'
 services:

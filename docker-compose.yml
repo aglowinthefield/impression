@@ -6,7 +6,7 @@ services:
       POSTGRES_PASSWORD: impression
       POSTGRES_DB: impression
     ports:
-      - "54329:5432"
+      - "127.0.0.1:54329:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
