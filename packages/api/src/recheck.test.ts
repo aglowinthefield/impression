@@ -18,6 +18,7 @@ import {
   excerpts,
   type FileState,
   parseRecheck,
+  UnusableReplies,
 } from "./recheck.js";
 import { createTestDb } from "./test-db.js";
 import { fakeProviders } from "./test-providers.js";
@@ -428,6 +429,29 @@ describe("recheck", () => {
         (await call(alice, "POST", `/${id}/recheck`, body())).status,
       );
     expect(statuses).toEqual([502, 502, 502, 409]);
+  });
+
+  test("a usable answer gives the question its three tries back", async () => {
+    const id = await anchored("Settled once about foo");
+    const statuses = [];
+    for (const answer of ["?", "?", '{"action":"keep"}', "?", "?", "?", "?"]) {
+      reply = () => answer;
+      statuses.push(
+        (await call(alice, "POST", `/${id}/recheck`, body())).status,
+      );
+    }
+    expect(statuses).toEqual([502, 502, 200, 502, 502, 502, 409]);
+  });
+
+  test("past its limit, the question asked longest ago is forgotten", () => {
+    const u = new UnusableReplies(2);
+    for (const q of ["a", "b"])
+      for (let i = 0; i < 3; i++) u.add(q, `memory-${q}`);
+    expect(u.refuses("a")).toBe(true);
+    u.add("c", "memory-c");
+    expect(u.refuses("b")).toBe(false);
+    expect(u.refuses("a")).toBe(true);
+    expect(u.givenUp()).toEqual(["memory-a"]);
   });
 
   test("an outage doesn't use up the tries", async () => {
@@ -1121,6 +1145,65 @@ describe("anchored", () => {
 });
 
 describe("anchored order", () => {
+  test("memories given up on don't keep the others from being checked", async () => {
+    const proj = { key: "github.com/acme/given-up" };
+    const ids: string[] = [];
+    for (let i = 0; i < 21; i++)
+      ids.push(
+        await anchored(`Stale memory ${i} about foo`, { project: proj }),
+      );
+    const list = async (offset = 0): Promise<string[]> =>
+      (
+        await (
+          await call(
+            alice,
+            "GET",
+            `/anchored?project=${proj.key}&offset=${offset}`,
+          )
+        ).json()
+      ).items.map((i: { id: string }) => i.id);
+    const check = async (id: string) =>
+      (
+        await call(
+          alice,
+          "POST",
+          `/${id}/recheck`,
+          body(undefined, await allChecked(id)),
+        )
+      ).status;
+    /** A client's hourly run: the first 20 stale memories. */
+    const run = async () => {
+      for (const id of (await list()).slice(0, 20)) await check(id);
+    };
+    const last = ids[20] as string;
+    const givenUp = ids.slice(0, 20);
+    reply = () => "I can't tell";
+    for (let i = 0; i < 3; i++) await run();
+    expect(await list()).toEqual([last, ...givenUp]);
+    // The order holds across pages, and nothing reads as checked.
+    expect(await list(1)).toEqual(givenUp);
+    expect((await row(givenUp[0] as string))?.checkedAt).toBeNull();
+
+    reply = (p) =>
+      p.includes("Stale memory 20 ") ? '{"action":"keep"}' : "I can't tell";
+    await run();
+    expect((await row(last))?.checkedAt).not.toBeNull();
+    // Those asked about again go to the back, so the one that wasn't has its turn.
+    expect(await list()).toEqual([last, givenUp[19], ...givenUp.slice(0, 19)]);
+
+    // Settled at last, it is ordered by when it was checked, like any other.
+    const [first] = givenUp as [string];
+    reply = () => '{"action":"keep"}';
+    const res = await call(
+      alice,
+      "POST",
+      `/${first}/recheck`,
+      body([{ path: "src/a.ts", content: "changed" }], await allChecked(first)),
+    );
+    expect(res.status).toBe(200);
+    expect((await list()).slice(0, 2)).toEqual([last, first]);
+  });
+
   test("least recently checked first, a page at a time", async () => {
     const proj = { key: "github.com/acme/order" };
     const mk = async (content: string) =>

@@ -11,7 +11,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { type ApiClient, pieceHash } from "@impression/shared";
+import { type ApiClient, ApiError, pieceHash } from "@impression/shared";
 import { describe, expect, test } from "vitest";
 import {
   acquireLock,
@@ -169,8 +169,8 @@ function codexSession(w: World, cwd: string, id: string, start: number) {
 
 // ---------------------------------------------------------------- stub API
 
-const apiError = (status: number, msg: string) =>
-  new Error(`Impression API ${status}: ${msg}`);
+const apiError = (status: number, msg: string, costUsd?: number) =>
+  new ApiError(`Impression API ${status}: ${msg}`, { status, costUsd });
 
 interface Stored {
   id: string;
@@ -621,10 +621,10 @@ describe("run", () => {
         const key = s.body.sessionKey as string;
         tries.set(key, (tries.get(key) ?? 0) + 1);
         if (key === "s0" && tries.get(key) === 1)
-          throw apiError(502, "extraction failed, try again");
+          throw apiError(502, "extraction failed, try again", 0.01);
         // Fails twice in this run; the next run's try works.
         if (key === "s1" && (tries.get(key) ?? 0) <= 2)
-          throw apiError(502, "extraction failed, try again");
+          throw apiError(502, "extraction failed, try again", 0.01);
         return { saved: 1, updated: 0, costUsd: 0.04 };
       },
     });
@@ -632,6 +632,9 @@ describe("run", () => {
     expect(await r.done).toBe(1);
     expect(Object.fromEntries(tries)).toEqual({ s0: 2, s1: 2, s2: 1 });
     expect(r.out()).toContain("#1 failed: Impression API 502");
+    // Two pieces at $0.04 and three failed attempts at $0.01.
+    expect(r.out()).toContain("saved 1, updated 0, $0.05");
+    expect(r.out()).toContain("Cost: $0.11.");
     expect(r.out()).toContain(
       "1 piece failed. The next impression backfill sends it again.",
     );

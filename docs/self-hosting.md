@@ -64,7 +64,7 @@ Set these variables in the API process. [Docker Compose](../docker-compose.yml) 
 | `LLM_MODEL` | `claude-haiku-5-5` | Set explicitly for Ollama. |
 | `DREAM_MODEL` | `claude-sonnet-5-5` | Groups memories by topic. Defaults to `LLM_MODEL` with Ollama. |
 | `BACKFILL_MODEL` | `claude-sonnet-5-5` | Extracts memories from past sessions. Defaults to `LLM_MODEL` with Ollama. |
-| `BACKFILL_BUDGET_USD` | `10` | Lifetime backfill budget per person, in US dollars. |
+| `BACKFILL_BUDGET_USD` | `10` | Lifetime backfill budget per person, in US dollars. Unusually long replies can pass it by up to $0.18 with the default model. |
 | `EMBEDDING_DIMENSIONS` | `768` in Compose | Ollama requires this value to match the database column. |
 | `OLLAMA_URL` | `http://localhost:11434` | Compose uses `http://host.docker.internal:11434` instead. |
 | `EMBEDDING_MIN_SIMILARITY` | `0.45` for Ollama | Ollama search threshold. OpenAI uses `0.3`. [Test the threshold](development.md#evaluate-search) when changing models. |
@@ -340,7 +340,7 @@ Retry failed extractions or ones that stalled for more than 15 minutes. Repeatin
 
 The extractor looks for lasting preferences, plans, circumstances, and corrections the person shared. It returns `memories: [{ id, content, confidence, replaces }]`. `replaces` identifies the previous memory or is null for a new one.
 
-Extraction uses `BACKFILL_MODEL` with a lifetime limit per person of $1 or `BACKFILL_BUDGET_USD`, whichever is lower. At the limit, extraction returns 402 with `spentUsd` and leaves the conversation stored but unprocessed. The scheduler never groups `agent:` projects.
+Extraction uses `BACKFILL_MODEL` with a lifetime limit per person of $1 or `BACKFILL_BUDGET_USD`, whichever is lower. Long replies can pass it by a few cents each, for at most three conversations at once. At the limit, extraction returns 402 with `spentUsd` and leaves the conversation stored but unprocessed. The scheduler never groups `agent:` projects.
 
 ### Use or delete a person's memories
 

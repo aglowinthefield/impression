@@ -372,6 +372,8 @@ export function sessionRoutes(
       return c.json({ error: "piece is being extracted" }, 409);
     }
     const tally: ModelUsage[] = [];
+    const costUsd = () =>
+      tally.reduce((sum, u) => sum + (costMicros(u) ?? 0), 0) / 1e6;
     const inserts: Promise<void>[] = [];
     try {
       await withUsageContext(
@@ -405,14 +407,16 @@ export function sessionRoutes(
         "backfill extraction failed:",
         err instanceof Error ? err.message : err,
       );
-      return c.json({ error: "extraction failed, try again" }, 502);
+      return c.json(
+        { error: "extraction failed, try again", costUsd: costUsd() },
+        502,
+      );
     }
     // The spend must be summable before the next piece's budget check.
     await Promise.all(inserts);
-    const cost = tally.reduce((sum, u) => sum + (costMicros(u) ?? 0), 0);
     return c.json({
       ...(await extractionResult(db, s.id, c.get("access"), s.owner)),
-      costUsd: cost / 1e6,
+      costUsd: costUsd(),
     });
   }
 

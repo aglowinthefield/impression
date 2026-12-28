@@ -448,7 +448,10 @@ describe("backfill extraction", () => {
   test("a cut-off piece isn't finished: it is counted, freed and can be tried again", async () => {
     const { id } = (await upload("oz", "user: cut-off piece")).body;
     model.cutOff = true;
-    expect((await extract("oz", id)).status).toBe(502);
+    expect(await extract("oz", id)).toMatchObject({
+      status: 502,
+      body: { costUsd: 0.03 },
+    });
     expect(await row(id)).toMatchObject({
       extractedAt: null,
       extractingAt: null,
@@ -556,6 +559,30 @@ describe("backfill admission and claims", () => {
       budgetUsd: (2.5 * each) / 1e6,
     });
     expect(model.prompts.length).toBe(calls + 2);
+  });
+
+  test("beyond three pieces at once, room is kept for the longest reply", async () => {
+    const texts = [1, 2, 3, 4].map((n) => `user: long reply piece ${n}`);
+    const ids: string[] = [];
+    for (const text of texts) ids.push((await upload("nia", text)).body.id);
+    // Room for four estimates, but not for a fourth piece with a long reply.
+    const estimate = estimateMicros(
+      model,
+      texts.map((x) => x.length),
+    );
+    const budgeted = createApp(t.db, providers, {
+      backfillBudgetUsd: (estimate + 50_000) / 1e6,
+    });
+    const held = [];
+    for (const id of ids.slice(0, 3)) {
+      const h = model.hold();
+      const done = extract("nia", id, budgeted);
+      await h.started;
+      held.push({ release: h.release, done });
+    }
+    expect((await extract("nia", ids[3] as string, budgeted)).status).toBe(402);
+    for (const h of held) h.release();
+    for (const h of held) expect((await h.done).status).toBe(200);
   });
 
   test("a request whose claim expired writes nothing when it finishes after the new claim", async () => {

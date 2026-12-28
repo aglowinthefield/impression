@@ -414,6 +414,54 @@ const bad = (message: string) => ({ error: message });
 /** Unusable answers to one question before it isn't asked again. */
 const MAX_UNUSABLE_REPLIES = 3;
 
+/**
+ * Unusable answers by question, for one server. Clients of every version ask again
+ * each hour until the anchors move, so the limit is here. Kept in memory: a restart,
+ * or `max` newer questions, allows a question `MAX_UNUSABLE_REPLIES` more.
+ */
+export class UnusableReplies {
+  /** Least recently asked first. */
+  private asked = new Map<string, { memoryId: string; times: number }>();
+
+  constructor(private max = 5000) {}
+
+  add(question: string, memoryId: string) {
+    const times = (this.asked.get(question)?.times ?? 0) + 1;
+    this.asked.delete(question);
+    this.asked.set(question, { memoryId, times });
+    for (const oldest of this.asked.keys()) {
+      if (this.asked.size <= this.max) break;
+      this.asked.delete(oldest);
+    }
+  }
+
+  /** Whether to refuse this question. Refusing sends its memory to the back of `givenUp`. */
+  refuses(question: string): boolean {
+    const q = this.asked.get(question);
+    if (!q || q.times < MAX_UNUSABLE_REPLIES) return false;
+    this.asked.delete(question);
+    this.asked.set(question, q);
+    return true;
+  }
+
+  /** A usable answer settles every question about its memory. */
+  settle(memoryId: string) {
+    for (const [question, q] of this.asked)
+      if (q.memoryId === memoryId) this.asked.delete(question);
+  }
+
+  /** Memories with a refused question, least recently asked about first. */
+  givenUp(): string[] {
+    const ids = new Set<string>();
+    for (const { memoryId, times } of this.asked.values()) {
+      if (times < MAX_UNUSABLE_REPLIES) continue;
+      ids.delete(memoryId);
+      ids.add(memoryId);
+    }
+    return [...ids];
+  }
+}
+
 /** Thrown instead of asking a question that has had `MAX_UNUSABLE_REPLIES`. */
 class GaveUp extends Error {}
 
@@ -538,16 +586,14 @@ async function secondLook(
  */
 export function recheckRoutes(db: Db, providers: Providers) {
   const app = new Hono<AuthEnv>();
-  /**
-   * Unusable answers by question. Clients of every version ask again each hour
-   * until the anchors move, so the limit is here. Kept in memory: a restart allows
-   * each question `MAX_UNUSABLE_REPLIES` more. Grows only by paid model calls.
-   */
-  const unusableReplies = new Map<string, number>();
+  const unusable = new UnusableReplies();
 
   /**
    * Your anchored memories in a project that could still go stale, least recently
-   * checked first, `ANCHORED_PAGE` at a time from `offset`.
+   * checked first, `ANCHORED_PAGE` at a time from `offset`. Clients send only the
+   * first few stale ones, so those the model couldn't settle come last, or they would
+   * keep the rest from being checked. They stay listed, since only the client knows
+   * whether their files changed, and take turns, so each is reached.
    */
   app.get("/anchored", async (c) => {
     const key = c.req.query("project");
@@ -577,6 +623,7 @@ export function recheckRoutes(db: Db, providers: Providers) {
         ),
       )
       .orderBy(
+        sql`array_position(${`{${unusable.givenUp().join()}}`}::uuid[], ${memories.id}) asc nulls first`,
         sql`${memories.checkedAt} asc nulls first`,
         memories.updatedAt,
         memories.id,
@@ -648,8 +695,7 @@ export function recheckRoutes(db: Db, providers: Providers) {
         return { action: "keep" };
       if (objection !== null && allGone)
         return { action: "object", why: objection };
-      if ((unusableReplies.get(question) ?? 0) >= MAX_UNUSABLE_REPLIES)
-        throw new GaveUp();
+      if (unusable.refuses(question)) throw new GaveUp();
       if (objection === null)
         return askRecheck(providers.llm, m.content, b.reason, b.files, change);
       const follows = await askFollowsAgain(
@@ -671,6 +717,7 @@ export function recheckRoutes(db: Db, providers: Providers) {
         verdict.content.length > maxRewrite(m.content)
       )
         throw new UnusableReply("the rewrite is much longer than the memory");
+      unusable.settle(id);
     } catch (err) {
       if (err instanceof GaveUp)
         return c.json(
@@ -680,8 +727,7 @@ export function recheckRoutes(db: Db, providers: Providers) {
           409,
         );
       // A provider that is down gave no answer, so it doesn't use up a try.
-      if (err instanceof UnusableReply)
-        unusableReplies.set(question, (unusableReplies.get(question) ?? 0) + 1);
+      if (err instanceof UnusableReply) unusable.add(question, id);
       // Never retire on a failed check: the memory stays as it was.
       console.error(
         `recheck of memory ${id} failed:`,
