@@ -27,18 +27,22 @@ let prompts: string[] = [];
 let systems: (string | undefined)[] = [];
 /** The answer to the dedup check. */
 let verdict = (_prompt: string) => '{"action":"add"}';
+/** Tokens the next extraction replies take, thinking included. A lower limit cuts them off. */
+let needs = 0;
 beforeAll(async () => {
   t = await createTestDb();
   const providers = fakeProviders();
   providers.llm = {
     model: "fake",
-    complete: async ({ system, prompt }) => {
+    complete: async ({ system, prompt, maxTokens = 0, onCutOff }) => {
       prompts.push(prompt);
       systems.push(system);
       // The dedup check has its own system prompt.
-      return system?.includes("maintain a developer's project memory")
-        ? verdict(prompt)
-        : reply;
+      if (system?.includes("maintain a developer's project memory"))
+        return verdict(prompt);
+      if (maxTokens >= needs) return reply;
+      onCutOff?.();
+      return "";
     },
   };
   app = createApp(t.db, providers);
@@ -116,6 +120,29 @@ test("accepts scrubbed candidates with anchors at the session commit", async () 
     agent: "extraction",
   });
   expect(mem.anchors).toHaveLength(1);
+});
+
+test("a cut-off extraction fails, saves nothing and can be tried again", async () => {
+  reply = JSON.stringify({
+    memories: [{ content: "Seeds live in db/seeds", confidence: 0.9 }],
+  });
+  const id = await session("a session that takes a lot of thinking");
+  const extract = () => call("POST", `/sessions/${id}/extract`);
+  const saved = () =>
+    t.db.select().from(proposals).where(eq(proposals.sessionId, id));
+  try {
+    needs = 1_000_000;
+    expect((await extract()).status).toBe(502);
+    expect(await saved()).toEqual([]);
+    // The thinking alone has taken more than 3,000 tokens.
+    needs = 4000;
+    const res = await extract();
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ accepted: 1 });
+    expect(await saved()).toHaveLength(1);
+  } finally {
+    needs = 0;
+  }
 });
 
 test("skips candidates the project already knows", async () => {

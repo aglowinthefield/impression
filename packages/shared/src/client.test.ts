@@ -33,6 +33,16 @@ test("a server that isn't there is named", async () => {
   ).rejects.toThrow("Can't reach http://h:3000");
 });
 
+test("an error says what the failed request cost", async () => {
+  const fetchImpl = (async () =>
+    new Response('{"error":"try again","costUsd":0.03}', {
+      status: 502,
+    })) as unknown as typeof fetch;
+  await expect(
+    createClient("http://h", "imp_x", fetchImpl).post("/x", {}),
+  ).rejects.toMatchObject({ status: 502, costUsd: 0.03 });
+});
+
 test("a refused token says how to sign in again", async () => {
   const fetchImpl = (async () =>
     new Response('{"error":"invalid token"}', {

@@ -2,7 +2,7 @@ import { and, eq, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
 import type { Queryer } from "./db/client.js";
 import { memories } from "./db/schema.js";
-import type { LlmProvider } from "./providers/index.js";
+import { completeShort, type LlmProvider } from "./providers/index.js";
 
 /** Existing memories closer than this (cosine similarity) are shown to the LLM as candidates. */
 export const CANDIDATE_MIN_SIMILARITY = 0.4;
@@ -142,10 +142,9 @@ export async function decide(
 ): Promise<Verdict> {
   if (candidates.length === 0) return { action: "add" };
   try {
-    const reply = await llm.complete({
+    const reply = await completeShort(llm, {
       system: SYSTEM,
       prompt: buildPrompt(content, candidates),
-      maxTokens: 300,
       ...(opts.signal ? { signal: opts.signal } : {}),
     });
     if (opts.strict && !readVerdict(reply))

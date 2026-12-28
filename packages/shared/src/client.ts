@@ -16,9 +16,15 @@ export interface FullApiClient extends ApiClient {
 /** The server refused a request, or never answered it: then there is no `status`. */
 export class ApiError extends Error {
   readonly status?: number;
-  constructor(message: string, opts: { status?: number; cause?: unknown }) {
+  /** What the failed request still cost, when the server says. */
+  readonly costUsd?: number;
+  constructor(
+    message: string,
+    opts: { status?: number; costUsd?: number; cause?: unknown },
+  ) {
     super(message, { cause: opts.cause });
     this.status = opts.status;
+    this.costUsd = opts.costUsd;
   }
 }
 
@@ -86,6 +92,7 @@ export function createClient(
         res.status === 401 ? ". Run `impression login` to sign in again." : "";
       throw new ApiError(`Impression API ${res.status}: ${msg}${fix}`, {
         status: res.status,
+        costUsd: (json as { costUsd?: number } | null)?.costUsd,
       });
     }
     return json;

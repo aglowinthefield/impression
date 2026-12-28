@@ -13,7 +13,11 @@ import {
   StaleDedup,
   type Writer,
 } from "./extract.js";
-import type { LlmProvider, Providers } from "./providers/index.js";
+import {
+  type LlmProvider,
+  type Providers,
+  SHORT_REPLY_TOKENS,
+} from "./providers/index.js";
 import { costMicros } from "./usage.js";
 
 /** The usage operation backfill extraction records, so a person's spend can be summed. */
@@ -29,8 +33,21 @@ export function budgetFor(endUser: string | null, budgetUsd: number) {
     : Math.min(budgetUsd, END_USER_BUDGET_USD);
 }
 
-/** Output tokens priced into each piece's estimate: extraction's `maxTokens`. */
+/**
+ * Output tokens priced into each piece's estimate: more than extraction's longest
+ * replies usually take, not the most it allows (`SHORT_REPLY_TOKENS`), which would
+ * quote people several times the real cost. See `PIECES_AT_ESTIMATE` for what
+ * longer replies can add.
+ */
 export const ESTIMATE_OUTPUT_TOKENS = 2000;
+
+/**
+ * How many of a person's pieces in flight are held against the budget at their
+ * estimate: as many as the CLI sends at once. Any more are held at the longest reply
+ * allowed. So long replies can pass the budget by three pieces' excess at most,
+ * $0.18 on Sonnet 5.5, however many requests come at once.
+ */
+const PIECES_AT_ESTIMATE = 3;
 
 /** A claim on a piece's extraction older than this is abandoned, by a crash or a lost request. */
 export const CLAIM_MINUTES = 15;
@@ -76,9 +93,14 @@ function spenderIs(access: Access, principal: string) {
 /**
  * Estimated cost in millionths of a dollar of extracting pieces of these sizes:
  * about 4 characters a token for the transcript (cut as extraction cuts it) and
- * the extraction prompt, plus a full reply each. 0 for a model with no known price.
+ * the extraction prompt, plus `outputTokens` each. 0 for a model with no known price.
+ * The dedup checks, on the cheaper `LLM_MODEL`, are counted as spend but not estimated.
  */
-export function estimateMicros(llm: LlmProvider, chars: number[]): number {
+export function estimateMicros(
+  llm: LlmProvider,
+  chars: number[],
+  outputTokens = ESTIMATE_OUTPUT_TOKENS,
+): number {
   const promptTokens = Math.ceil(SYSTEM.length / 4);
   let total = 0;
   for (const c of chars) {
@@ -89,7 +111,7 @@ export function estimateMicros(llm: LlmProvider, chars: number[]): number {
         model: llm.model,
         inputTokens:
           promptTokens + Math.ceil(Math.min(c, MAX_PROMPT_CHARS) / 4),
-        outputTokens: ESTIMATE_OUTPUT_TOKENS,
+        outputTokens,
       }) ?? 0;
   }
   return total;
@@ -273,7 +295,8 @@ export type Admission =
  * one statement: refuses when recorded spend,
  * plus the estimates of the person's other unexpired claims, plus this piece's
  * estimate, would pass the budget. Estimates are `estimateMicros`, as the plan
- * prices pieces. `claim: null` without `overBudget` means the piece is
+ * prices pieces, except that beyond `PIECES_AT_ESTIMATE` at once they allow for the
+ * longest reply. `claim: null` without `overBudget` means the piece is
  * extracted already or another request holds it.
  */
 export async function admitPiece(
@@ -307,13 +330,19 @@ export async function admitPiece(
             AND ${sessions.id} <> ${s.id}
             AND ${sessions.extractingAt} >= now() - make_interval(mins => ${CLAIM_MINUTES})) AS chars`);
     const spent = Number(row?.spent ?? 0);
+    const inFlight = [
+      ...(row?.chars ?? []).map((c) => Number(c)),
+      s.transcript.length,
+    ];
     const committed =
       spent +
+      estimateMicros(llm, inFlight.slice(0, PIECES_AT_ESTIMATE)) +
       estimateMicros(
         llm,
-        (row?.chars ?? []).map((c) => Number(c)),
+        inFlight.slice(PIECES_AT_ESTIMATE),
+        SHORT_REPLY_TOKENS,
       );
-    if (committed + estimateMicros(llm, [s.transcript.length]) > budgetMicros)
+    if (committed > budgetMicros)
       return { claim: null, overBudget: true, spentMicros: spent };
     const claim = await claimPiece(tx, s.id);
     return claim ? { claim } : { claim: null, overBudget: false };

@@ -11,12 +11,14 @@ import {
 import { createApp } from "./app.js";
 import { createToken } from "./auth.js";
 import { anchors, memories, memoryEvents, usageEvents } from "./db/schema.js";
+import type { CompleteRequest } from "./providers/index.js";
 import {
   askSecondLook,
   buildRecheckPrompt,
   excerpts,
   type FileState,
   parseRecheck,
+  UnusableReplies,
 } from "./recheck.js";
 import { createTestDb } from "./test-db.js";
 import { fakeProviders } from "./test-providers.js";
@@ -28,7 +30,10 @@ let alice: string;
 let bob: string;
 let usage: usageModule.UsageRecorder;
 /** What the fake model answers next. A function lets a test throw or capture the prompt. */
-let reply: (prompt: string) => string | Promise<string> = () => "";
+let reply: (
+  prompt: string,
+  req: CompleteRequest,
+) => string | Promise<string> = () => "";
 const prompts: string[] = [];
 
 const OLD = "a".repeat(40);
@@ -43,7 +48,7 @@ beforeAll(async () => {
     model: "fake",
     async complete(req) {
       prompts.push(req.prompt);
-      const out = await reply(req.prompt);
+      const out = await reply(req.prompt, req);
       usage.record({
         kind: "completion",
         provider: "anthropic",
@@ -363,6 +368,107 @@ describe("recheck", () => {
     expect(await events(id)).toEqual([]);
   });
 
+  test("a reply has room for the model's thinking", async () => {
+    const id = await anchored("Thinking about foo takes a while");
+    // The provider counts thinking towards the limit and returns only the text.
+    reply = (_prompt, req) => {
+      if ((req.maxTokens ?? 0) > 4000) return '{"action":"keep"}';
+      req.onCutOff?.();
+      return "";
+    };
+    const res = await call(alice, "POST", `/${id}/recheck`, body());
+    expect(res.status).toBe(200);
+  });
+
+  test("a reply that was cut off isn't used, and the log says so", async () => {
+    const id = await anchored("A cut-off reply about foo");
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    reply = (_prompt, req) => {
+      req.onCutOff?.();
+      return '{"action":"retire"}';
+    };
+    const res = await call(alice, "POST", `/${id}/recheck`, body());
+    expect(res.status).toBe(502);
+    expect(log.mock.calls.flat().join(" ")).toContain("cut off");
+    log.mockRestore();
+    expect((await row(id))?.status).toBe("active");
+  });
+
+  test("an unusable answer is asked for three times, then waits for a change", async () => {
+    const id = await anchored("Nobody can settle foo");
+    const before = [await row(id), await anchorsOf(id)];
+    const asked = prompts.length;
+    const check = async (files?: FileState[], commitSha = NEW) =>
+      (
+        await call(alice, "POST", `/${id}/recheck`, {
+          ...body(files, await allChecked(id)),
+          commitSha,
+        })
+      ).status;
+    reply = () => "I can't tell";
+    for (let i = 0; i < 3; i++) expect(await check()).toBe(502);
+    // Neither a usable answer nor an unrelated commit matters: nobody is asked.
+    reply = () => '{"action":"keep"}';
+    expect(await check()).toBe(409);
+    expect(await check(undefined, "c".repeat(40))).toBe(409);
+    expect(prompts).toHaveLength(asked + 3);
+    // It isn't recorded as checked, and nothing says it is true.
+    expect([await row(id), await anchorsOf(id)]).toEqual(before);
+    expect(await events(id)).toEqual([]);
+    expect(await check([{ path: "src/a.ts", content: "changed" }])).toBe(200);
+    expect(prompts).toHaveLength(asked + 4);
+  });
+
+  test("a rewrite that is too long counts as unusable", async () => {
+    const id = await anchored("A short fact about foo");
+    reply = () =>
+      JSON.stringify({ action: "rewrite", content: "x".repeat(2000) });
+    const statuses = [];
+    for (let i = 0; i < 4; i++)
+      statuses.push(
+        (await call(alice, "POST", `/${id}/recheck`, body())).status,
+      );
+    expect(statuses).toEqual([502, 502, 502, 409]);
+  });
+
+  test("a usable answer gives the question its three tries back", async () => {
+    const id = await anchored("Settled once about foo");
+    const statuses = [];
+    for (const answer of ["?", "?", '{"action":"keep"}', "?", "?", "?", "?"]) {
+      reply = () => answer;
+      statuses.push(
+        (await call(alice, "POST", `/${id}/recheck`, body())).status,
+      );
+    }
+    expect(statuses).toEqual([502, 502, 200, 502, 502, 502, 409]);
+  });
+
+  test("past its limit, the question asked longest ago is forgotten", () => {
+    const u = new UnusableReplies(2);
+    for (const q of ["a", "b"])
+      for (let i = 0; i < 3; i++) u.add(q, `memory-${q}`);
+    expect(u.refuses("a")).toBe(true);
+    u.add("c", "memory-c");
+    expect(u.refuses("b")).toBe(false);
+    expect(u.refuses("a")).toBe(true);
+    expect(u.givenUp()).toEqual(["memory-a"]);
+  });
+
+  test("an outage doesn't use up the tries", async () => {
+    const id = await anchored("The model was down for foo");
+    reply = () => {
+      throw new Error("overloaded");
+    };
+    for (let i = 0; i < 4; i++)
+      expect((await call(alice, "POST", `/${id}/recheck`, body())).status).toBe(
+        502,
+      );
+    reply = () => '{"action":"keep"}';
+    expect((await call(alice, "POST", `/${id}/recheck`, body())).status).toBe(
+      200,
+    );
+  });
+
   describe("objections", () => {
     const change = { message: "Speed up polling", diff: "-12\n+40" };
     const RULE = "The poller allows 12 calls a minute; more bans us";
@@ -567,6 +673,17 @@ describe("recheck", () => {
       expect([await row(fresh), await row(already)]).toEqual(before);
       expect((await anchorsOf(fresh))["src/a.ts"]?.commitSha).toBe(OLD);
       expect(await events(fresh)).toEqual([]);
+    });
+
+    test("AC6: an objection stands after the last unusable answer", async () => {
+      const id = await objecting();
+      const before = await row(id);
+      const asked = prompts.length;
+      reply = () => '{"now":"I can\'t tell"}';
+      for (let i = 0; i < 3; i++) expect((await check(id)).status).toBe(502);
+      expect((await check(id)).status).toBe(409);
+      expect(prompts).toHaveLength(asked + 3);
+      expect(await row(id)).toEqual(before);
     });
 
     test("AC7: it ends when the code follows the memory again", async () => {
@@ -1028,6 +1145,65 @@ describe("anchored", () => {
 });
 
 describe("anchored order", () => {
+  test("memories given up on don't keep the others from being checked", async () => {
+    const proj = { key: "github.com/acme/given-up" };
+    const ids: string[] = [];
+    for (let i = 0; i < 21; i++)
+      ids.push(
+        await anchored(`Stale memory ${i} about foo`, { project: proj }),
+      );
+    const list = async (offset = 0): Promise<string[]> =>
+      (
+        await (
+          await call(
+            alice,
+            "GET",
+            `/anchored?project=${proj.key}&offset=${offset}`,
+          )
+        ).json()
+      ).items.map((i: { id: string }) => i.id);
+    const check = async (id: string) =>
+      (
+        await call(
+          alice,
+          "POST",
+          `/${id}/recheck`,
+          body(undefined, await allChecked(id)),
+        )
+      ).status;
+    /** A client's hourly run: the first 20 stale memories. */
+    const run = async () => {
+      for (const id of (await list()).slice(0, 20)) await check(id);
+    };
+    const last = ids[20] as string;
+    const givenUp = ids.slice(0, 20);
+    reply = () => "I can't tell";
+    for (let i = 0; i < 3; i++) await run();
+    expect(await list()).toEqual([last, ...givenUp]);
+    // The order holds across pages, and nothing reads as checked.
+    expect(await list(1)).toEqual(givenUp);
+    expect((await row(givenUp[0] as string))?.checkedAt).toBeNull();
+
+    reply = (p) =>
+      p.includes("Stale memory 20 ") ? '{"action":"keep"}' : "I can't tell";
+    await run();
+    expect((await row(last))?.checkedAt).not.toBeNull();
+    // Those asked about again go to the back, so the one that wasn't has its turn.
+    expect(await list()).toEqual([last, givenUp[19], ...givenUp.slice(0, 19)]);
+
+    // Settled at last, it is ordered by when it was checked, like any other.
+    const [first] = givenUp as [string];
+    reply = () => '{"action":"keep"}';
+    const res = await call(
+      alice,
+      "POST",
+      `/${first}/recheck`,
+      body([{ path: "src/a.ts", content: "changed" }], await allChecked(first)),
+    );
+    expect(res.status).toBe(200);
+    expect((await list()).slice(0, 2)).toEqual([last, first]);
+  });
+
   test("least recently checked first, a page at a time", async () => {
     const proj = { key: "github.com/acme/order" };
     const mk = async (content: string) =>
@@ -1217,6 +1393,34 @@ describe("the second look", () => {
       ]);
     },
   );
+
+  test("the look has room for the model's thinking, and a cut-off one is logged", async () => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    const thinks = (needs: number) => {
+      reply = (p, req) => {
+        if (!isLook(p)) return '{"action":"retire","why":"it is 9 now"}';
+        if ((req.maxTokens ?? 0) >= needs) return answer();
+        req.onCutOff?.();
+        return "";
+      };
+    };
+    const check = async (id: string) =>
+      call(alice, "POST", `/${id}/recheck`, body(files, await allChecked(id)));
+    const note = await save(NOTE);
+    thinks(1_000_000);
+    await check(await lender());
+    await settle();
+    expect((await row(note))?.status).toBe("active");
+    expect(log).toHaveBeenCalledWith(
+      "second look at a memory failed:",
+      "UnusableReply",
+      "",
+    );
+    log.mockRestore();
+    thinks(4000);
+    await check(await lender());
+    await flagged(note);
+  });
 
   test("a line only the diff still has names the file it was removed from", async () => {
     const note = await save(NOTE);

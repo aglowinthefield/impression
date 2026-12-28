@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { and, desc, eq, exists, inArray, sql } from "drizzle-orm";
 import { Hono } from "hono";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
@@ -25,7 +25,12 @@ import {
   touchesTeam,
   withAnchors,
 } from "./memories.js";
-import type { LlmProvider, Providers } from "./providers/index.js";
+import {
+  completeShort,
+  type LlmProvider,
+  type Providers,
+  UnusableReply,
+} from "./providers/index.js";
 import { markSuperseded } from "./reconcile.js";
 import { scrub } from "./scrub.js";
 import { withUsageContext } from "./usage.js";
@@ -221,15 +226,14 @@ export async function askRecheck(
   files: FileState[],
   change?: Change,
 ): Promise<RecheckVerdict> {
-  const reply = await llm.complete({
+  const reply = await completeShort(llm, {
     system: change ? SYSTEM_WITH_CHANGE : SYSTEM,
     prompt: buildRecheckPrompt(memory, reason, files, undefined, change),
-    maxTokens: 1000,
   });
   const v = change
     ? parseChangeVerdict(reply, memory, change.message)
     : parseRecheck(reply);
-  if (!v) throw new Error("the model gave no verdict");
+  if (!v) throw new UnusableReply("the model gave no verdict");
   return v;
 }
 
@@ -332,8 +336,8 @@ function proofOf(
 
 /**
  * The file that proves `memory` wrong, or null: it isn't, it is a rule, a wish or
- * about something else, or the reply isn't usable. Throws on a provider error.
- * A memory that names a file it isn't shown is about that one, so it isn't asked about.
+ * about something else, or the reply isn't usable. Throws on a provider error or
+ * a cut-off reply. A memory that names a file it isn't shown is about that one, so it isn't asked about.
  */
 export async function askSecondLook(
   llm: LlmProvider,
@@ -344,10 +348,9 @@ export async function askSecondLook(
 ): Promise<string | null> {
   if (namesOtherFile(memory, files)) return null;
   const nonce = newNonce();
-  const reply = await llm.complete({
+  const reply = await completeShort(llm, {
     system: SECOND_LOOK,
     prompt: `The note that proved wrong:\n<other-${nonce}>\n${similar}\n</other-${nonce}>\n\n${changeText(change, nonce)}Current files:\n\n${excerpts(files, MAX_EXCERPT_CHARS, nonce).join("\n\n")}\n\nThe note to look at:\n<note-${nonce}>\n${memory}\n</note-${nonce}>`,
-    maxTokens: 500,
   });
   const v = parseReply(reply, secondLookSchema);
   if (!v?.wrong || !v.same || v.kind !== "fact") return null;
@@ -364,13 +367,12 @@ export async function askFollowsAgain(
   reason: string,
   files: FileState[],
 ): Promise<boolean> {
-  const reply = await llm.complete({
+  const reply = await completeShort(llm, {
     system: SYSTEM_OBJECTED,
     prompt: buildRecheckPrompt(memory, reason, files),
-    maxTokens: 1000,
   });
   const v = parseReply(reply, z.object({ follows: z.boolean() }));
-  if (!v) throw new Error("the model gave no verdict");
+  if (!v) throw new UnusableReply("the model gave no verdict");
   return v.follows;
 }
 
@@ -408,6 +410,60 @@ const recheckBody = z.object({
 export const ANCHORED_PAGE = 500;
 
 const bad = (message: string) => ({ error: message });
+
+/** Unusable answers to one question before it isn't asked again. */
+const MAX_UNUSABLE_REPLIES = 3;
+
+/**
+ * Unusable answers by question, for one server. Clients of every version ask again
+ * each hour until the anchors move, so the limit is here. Kept in memory: a restart,
+ * or `max` newer questions, allows a question `MAX_UNUSABLE_REPLIES` more.
+ */
+export class UnusableReplies {
+  /** Least recently asked first. */
+  private asked = new Map<string, { memoryId: string; times: number }>();
+
+  constructor(private max = 5000) {}
+
+  add(question: string, memoryId: string) {
+    const times = (this.asked.get(question)?.times ?? 0) + 1;
+    this.asked.delete(question);
+    this.asked.set(question, { memoryId, times });
+    for (const oldest of this.asked.keys()) {
+      if (this.asked.size <= this.max) break;
+      this.asked.delete(oldest);
+    }
+  }
+
+  /** Whether to refuse this question. Refusing sends its memory to the back of `givenUp`. */
+  refuses(question: string): boolean {
+    const q = this.asked.get(question);
+    if (!q || q.times < MAX_UNUSABLE_REPLIES) return false;
+    this.asked.delete(question);
+    this.asked.set(question, q);
+    return true;
+  }
+
+  /** A usable answer settles every question about its memory. */
+  settle(memoryId: string) {
+    for (const [question, q] of this.asked)
+      if (q.memoryId === memoryId) this.asked.delete(question);
+  }
+
+  /** Memories with a refused question, least recently asked about first. */
+  givenUp(): string[] {
+    const ids = new Set<string>();
+    for (const { memoryId, times } of this.asked.values()) {
+      if (times < MAX_UNUSABLE_REPLIES) continue;
+      ids.delete(memoryId);
+      ids.add(memoryId);
+    }
+    return [...ids];
+  }
+}
+
+/** Thrown instead of asking a question that has had `MAX_UNUSABLE_REPLIES`. */
+class GaveUp extends Error {}
 
 /** Thrown inside the write transaction when the memory changed during the check. */
 class Conflict extends Error {}
@@ -530,10 +586,14 @@ async function secondLook(
  */
 export function recheckRoutes(db: Db, providers: Providers) {
   const app = new Hono<AuthEnv>();
+  const unusable = new UnusableReplies();
 
   /**
    * Your anchored memories in a project that could still go stale, least recently
-   * checked first, `ANCHORED_PAGE` at a time from `offset`.
+   * checked first, `ANCHORED_PAGE` at a time from `offset`. Clients send only the
+   * first few stale ones, so those the model couldn't settle come last, or they would
+   * keep the rest from being checked. They stay listed, since only the client knows
+   * whether their files changed, and take turns, so each is reached.
    */
   app.get("/anchored", async (c) => {
     const key = c.req.query("project");
@@ -563,6 +623,7 @@ export function recheckRoutes(db: Db, providers: Providers) {
         ),
       )
       .orderBy(
+        sql`array_position(${`{${unusable.givenUp().join()}}`}::uuid[], ${memories.id}) asc nulls first`,
         sql`${memories.checkedAt} asc nulls first`,
         memories.updatedAt,
         memories.id,
@@ -617,6 +678,12 @@ export function recheckRoutes(db: Db, providers: Providers) {
       message: scrub(b.change.message).text,
       diff: scrub(b.change.diff).text,
     };
+    // New text, files or commits make a new question, which is worth asking.
+    const question = createHash("sha256")
+      .update(
+        JSON.stringify([id, m.content, objection !== null, b.files, change]),
+      )
+      .digest("hex");
     const judge = async (): Promise<RecheckVerdict> => {
       // The author has just said the memory is right about a file that is gone. An
       // older CLI reports the deletion again, which is no news: keeping drops its anchor.
@@ -626,11 +693,17 @@ export function recheckRoutes(db: Db, providers: Providers) {
         (await justSettled(db, id))
       )
         return { action: "keep" };
+      if (objection !== null && allGone)
+        return { action: "object", why: objection };
+      if (unusable.refuses(question)) throw new GaveUp();
       if (objection === null)
         return askRecheck(providers.llm, m.content, b.reason, b.files, change);
-      const follows =
-        !allGone &&
-        (await askFollowsAgain(providers.llm, m.content, b.reason, b.files));
+      const follows = await askFollowsAgain(
+        providers.llm,
+        m.content,
+        b.reason,
+        b.files,
+      );
       return follows
         ? { action: "keep" }
         : { action: "object", why: objection };
@@ -643,8 +716,18 @@ export function recheckRoutes(db: Db, providers: Providers) {
         verdict.action === "rewrite" &&
         verdict.content.length > maxRewrite(m.content)
       )
-        throw new Error("the rewrite is much longer than the memory");
+        throw new UnusableReply("the rewrite is much longer than the memory");
+      unusable.settle(id);
     } catch (err) {
+      if (err instanceof GaveUp)
+        return c.json(
+          bad(
+            "the model couldn't settle this, so it isn't asked again until the memory or its files change",
+          ),
+          409,
+        );
+      // A provider that is down gave no answer, so it doesn't use up a try.
+      if (err instanceof UnusableReply) unusable.add(question, id);
       // Never retire on a failed check: the memory stays as it was.
       console.error(
         `recheck of memory ${id} failed:`,

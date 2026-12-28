@@ -42,6 +42,8 @@ class FakeModel implements LlmProvider {
   /** The repo key the next reply files its memory under, if any. */
   nextProject: string | null = null;
   fail = false;
+  /** Cuts the next reply off, after its usage is recorded. */
+  cutOff = false;
   private held: {
     started: ReturnType<typeof deferred>;
     gate: ReturnType<typeof deferred>;
@@ -110,6 +112,11 @@ class FakeModel implements LlmProvider {
       inputTokens: 10_000,
       outputTokens: 1_000,
     });
+    if (this.cutOff) {
+      this.cutOff = false;
+      req.onCutOff?.();
+      return "";
+    }
     const content = this.next ?? `Fact ${n} zz${n}`;
     const project = this.nextProject;
     this.next = null;
@@ -438,6 +445,28 @@ describe("backfill extraction", () => {
     },
   );
 
+  test("a cut-off piece isn't finished: it is counted, freed and can be tried again", async () => {
+    const { id } = (await upload("oz", "user: cut-off piece")).body;
+    model.cutOff = true;
+    expect(await extract("oz", id)).toMatchObject({
+      status: 502,
+      body: { costUsd: 0.03 },
+    });
+    expect(await row(id)).toMatchObject({
+      extractedAt: null,
+      extractingAt: null,
+    });
+    const plan = await call("oz", "POST", "/backfill/plan", {
+      project,
+      pieces: [],
+    });
+    expect(await plan.json()).toMatchObject({ spentUsd: 0.03 });
+    expect(await extract("oz", id)).toMatchObject({
+      status: 200,
+      body: { saved: 1 },
+    });
+  });
+
   test("refuses once the budget is reached mid-run, without extracting the rest", async () => {
     const ids: string[] = [];
     for (const n of [1, 2, 3])
@@ -530,6 +559,30 @@ describe("backfill admission and claims", () => {
       budgetUsd: (2.5 * each) / 1e6,
     });
     expect(model.prompts.length).toBe(calls + 2);
+  });
+
+  test("beyond three pieces at once, room is kept for the longest reply", async () => {
+    const texts = [1, 2, 3, 4].map((n) => `user: long reply piece ${n}`);
+    const ids: string[] = [];
+    for (const text of texts) ids.push((await upload("nia", text)).body.id);
+    // Room for four estimates, but not for a fourth piece with a long reply.
+    const estimate = estimateMicros(
+      model,
+      texts.map((x) => x.length),
+    );
+    const budgeted = createApp(t.db, providers, {
+      backfillBudgetUsd: (estimate + 50_000) / 1e6,
+    });
+    const held = [];
+    for (const id of ids.slice(0, 3)) {
+      const h = model.hold();
+      const done = extract("nia", id, budgeted);
+      await h.started;
+      held.push({ release: h.release, done });
+    }
+    expect((await extract("nia", ids[3] as string, budgeted)).status).toBe(402);
+    for (const h of held) h.release();
+    for (const h of held) expect((await h.done).status).toBe(200);
   });
 
   test("a request whose claim expired writes nothing when it finishes after the new claim", async () => {

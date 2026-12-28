@@ -1,5 +1,5 @@
 import { parseExtraction, sessionSystem } from "../extract.js";
-import type { LlmProvider } from "../providers/types.js";
+import { completeShort, type LlmProvider } from "../providers/types.js";
 import { DEFAULT_EXTRACTION_FLOOR } from "../settings.js";
 import {
   type ExtractionCase,
@@ -20,10 +20,9 @@ export async function runCase(
   llm: LlmProvider,
   c: ExtractionCase,
 ): Promise<CaseResult> {
-  const reply = await llm.complete({
+  const reply = await completeShort(llm, {
     system: sessionSystem(c.transcript, { forms: FORMS }),
     prompt: `Transcript:\n${c.transcript}`,
-    maxTokens: 2000,
   });
   const items = parseExtraction(reply);
   const memories = items.map((m) => m.content);

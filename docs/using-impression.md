@@ -180,11 +180,11 @@ If you accept the offer during setup, backfill runs in the background. Check pro
 
 By default, Impression takes the newest 50 sessions that started in the last 30 days. Change the selection with `--since YYYY-MM-DD`, `--limit N`, `--agents pi,claude,codex`, or `--repo PATH`. It skips sessions changed in the last hour, sessions the hooks already sent, and parts it already processed.
 
-Impression splits conversations into roughly 55,000-character pieces. The server checks which pieces are new and estimates the cost. The client sends the oldest pieces that fit the budget, three at a time, and retries a failed piece once.
+Impression splits conversations into roughly 55,000-character pieces. The server checks which pieces are new and estimates the cost. The client sends the oldest pieces that fit the budget, three at a time, and retries a failed piece once. Failed attempts count towards the cost and the budget.
 
 If a run stops, rerun it to pick up where it left off. `impression backfill --undo` retires **all** memories from backfills in this repo, not only the last run.
 
-The [server](self-hosting.md#configuration) sets the model and lifetime budget per person ($10 by default). Each memory starts at the last commit before its session so Impression can check it against newer code.
+The [server](self-hosting.md#configuration) sets the model and lifetime budget per person ($10 by default). Pieces are checked against it by estimate, so a run can end a few cents over. Each memory starts at the last commit before its session so Impression can check it against newer code.
 
 Only one backfill runs per repo at a time. Lock and progress files live under `~/.config/impression/backfill/`. To read logs from another location, override the matching directory:
 

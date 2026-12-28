@@ -24,6 +24,40 @@ export interface LlmProvider {
   complete(req: CompleteRequest): Promise<string>;
 }
 
+/**
+ * Room for a reply of at most a few hundred words. The model's thinking counts
+ * towards it and takes most of it: replies this short have used over 3,000 tokens.
+ */
+export const SHORT_REPLY_TOKENS = 8000;
+
+/** The model answered, and was paid for it, but the answer can't be used. */
+export class UnusableReply extends Error {
+  override name = "UnusableReply";
+}
+
+/**
+ * Asks for a short reply. Throws `UnusableReply` when it was cut off, which can
+ * leave no text at all and must not be taken for an answer.
+ */
+export async function completeShort(
+  llm: LlmProvider,
+  req: Omit<CompleteRequest, "maxTokens" | "onCutOff">,
+): Promise<string> {
+  let cutOff = false;
+  const reply = await llm.complete({
+    ...req,
+    maxTokens: SHORT_REPLY_TOKENS,
+    onCutOff: () => {
+      cutOff = true;
+    },
+  });
+  if (cutOff)
+    throw new UnusableReply(
+      `the model's reply was cut off before it finished (limit ${SHORT_REPLY_TOKENS} tokens)`,
+    );
+  return reply;
+}
+
 export type Fetch = typeof fetch;
 
 /** Tokens one model call used, as the provider reported them. */

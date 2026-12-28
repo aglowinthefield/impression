@@ -21,6 +21,7 @@ import { parseArgs } from "node:util";
 import {
   gitLine,
   type ApiClient,
+  ApiError,
   configPath,
   pieceHash,
   resolveProject,
@@ -698,6 +699,8 @@ export async function runPlan(
     read.add(piece.session.path);
     const tag = `[${String(i + 1).padStart(width)}/${items.length}] ${label(piece)}`;
     let outcome: Outcome = { kind: "failed", error: "" };
+    /** Every attempt's cost. One whose reply never arrived isn't known. */
+    let costUsd = 0;
     for (let attempt = 0; attempt < 2; attempt++) {
       // After a budget refusal nothing new starts, a retry included.
       if (totals.budgetStopped) {
@@ -720,21 +723,23 @@ export async function runPlan(
           kind: "failed",
           error: msg.replace(/\s+/g, " ").slice(0, 200),
         };
+        if (err instanceof ApiError) costUsd += err.costUsd ?? 0;
         if (!retryable(err)) break;
       }
     }
+    if (outcome.kind === "extracted") costUsd += outcome.costUsd;
+    totals.costUsd += costUsd;
     switch (outcome.kind) {
       case "extracted":
       case "already":
         totals.done++;
         totals.saved += outcome.saved;
         totals.updated += outcome.updated;
-        if (outcome.kind === "extracted") {
-          totals.costUsd += outcome.costUsd;
+        if (outcome.kind === "extracted")
           opts.log(
-            `${tag} saved ${outcome.saved}, updated ${outcome.updated}, ${usd(outcome.costUsd)}`,
+            `${tag} saved ${outcome.saved}, updated ${outcome.updated}, ${usd(costUsd)}`,
           );
-        } else opts.log(`${tag} already extracted`);
+        else opts.log(`${tag} already extracted`);
         break;
       case "budget":
         totals.notSent++;
