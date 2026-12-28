@@ -15,6 +15,7 @@ YAML
 }
 trap 'compose down -v --rmi local' EXIT
 compose up -d --build --wait
+test "$(compose exec -T api id -un)" = node
 url=http://$(compose port api 3000)
 curl -fs --retry 6 --retry-all-errors --retry-delay 1 "$url/health" | grep '"ok":true'
 curl -fsS "$url/start" | grep 'id="root"'

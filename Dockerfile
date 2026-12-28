@@ -23,4 +23,5 @@ COPY --from=build /app/packages/web/dist /app/packages/web/dist
 COPY packages/api/admin /usr/local/bin/admin
 ENV PORT=3000 NODE_ENV=production NODE_OPTIONS=--enable-source-maps
 EXPOSE 3000
+USER node
 CMD ["sh", "-c", "node dist/db/migrate-cli.js && exec node dist/index.js"]
