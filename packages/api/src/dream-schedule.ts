@@ -14,7 +14,7 @@ import type { LlmProvider, ModelUsage } from "./providers/index.js";
 import { startSweeps } from "./sweep-timer.js";
 import { costMicros, withUsageContext } from "./usage.js";
 
-export type DreamTrigger = "manual" | "daily";
+export type DreamTrigger = "manual" | "daily" | "admin";
 
 /** Fewer memories than this aren't worth grouping. */
 export const MIN_DREAM_MEMORIES = 8;
@@ -35,7 +35,7 @@ async function startRun(
   owner: string,
   trigger: DreamTrigger,
 ): Promise<string> {
-  if (trigger === "manual") {
+  if (trigger !== "daily") {
     // Allow a minute beyond the reply deadline, then treat an unfinished run as abandoned.
     const [recent] = await tx.execute<{
       running: boolean | null;
@@ -50,7 +50,7 @@ async function startRun(
         "Impression is already grouping your memories in this project.",
         409,
       );
-    if (recent && recent.manual >= MANUAL_LIMIT)
+    if (trigger === "manual" && recent && recent.manual >= MANUAL_LIMIT)
       throw new DreamError(
         `You can use Regroup ${MANUAL_LIMIT} times in 24 hours across all projects. Try again later.`,
         429,

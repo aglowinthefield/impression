@@ -41,7 +41,7 @@ try {
     process.exitCode = 1;
   } else {
     const started = Date.now();
-    const r = await runDream(db, providers.dreamLlm, p.id, owner, "manual");
+    const r = await runDream(db, providers.dreamLlm, p.id, owner, "admin");
     console.log(
       `${p.key}: ${r.memories} memories into ${r.concepts} concepts (${r.created} new, ${r.kept} kept, ${r.removed} removed), ${r.uncategorized} uncategorized, ${((Date.now() - started) / 1000).toFixed(0)}s`,
     );

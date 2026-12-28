@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { eq, sql } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, expect, test } from "vitest";
 import { createDb } from "./db/client.js";
@@ -217,6 +218,24 @@ test("a failed run is recorded with its error", async () => {
   const [row] = await t.db.select().from(dreamRuns);
   expect(row?.error).toBeTruthy();
   expect(row?.finishedAt).toBeInstanceOf(Date);
+});
+
+test("admin db:dream leaves all ten manual runs available", async () => {
+  // No memories, so the real command needs no model call.
+  execFileSync(
+    process.execPath,
+    ["--import", "tsx", "src/dream-cli.ts", "github.com/acme/sched", "alice"],
+    {
+      env: {
+        DATABASE_URL: t.url,
+        OPENAI_API_KEY: "unused",
+        ANTHROPIC_API_KEY: "unused",
+      },
+    },
+  );
+  for (let i = 0; i < 10; i++)
+    await runDream(t.db, llm, projectId, "alice", "manual");
+  expect(await t.db.select().from(dreamRuns)).toHaveLength(11);
 });
 
 test("a running scheduled grouping blocks Regroup, but an abandoned one expires", async () => {
