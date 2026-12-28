@@ -13,6 +13,7 @@ import {
   conceptLinks,
   conceptMemories,
   concepts,
+  memories,
   usageEvents,
 } from "./db/schema.js";
 import {
@@ -24,6 +25,7 @@ import {
   resolvePlan,
 } from "./dream.js";
 import type { LlmProvider } from "./providers/index.js";
+import { conceptStart } from "./session-start.js";
 import { createTestDb } from "./test-db.js";
 import { fakeProviders } from "./test-providers.js";
 import { UsageRecorder } from "./usage.js";
@@ -336,7 +338,7 @@ describe("POST /api/dream", () => {
   let alice: string;
   let bob: string;
   let usage: UsageRecorder;
-  let reply: (prompt: string) => string = () => "";
+  let reply: (prompt: string) => string | Promise<string> = () => "";
   let cutOff = false;
   const prompts: string[] = [];
   const project = { key: "github.com/acme/dream" };
@@ -620,5 +622,71 @@ describe("POST /api/dream", () => {
   test("needs a visible project", async () => {
     expect((await dreamCall(alice, "")).status).toBe(400);
     expect((await dreamCall(alice, "github.com/acme/nope")).status).toBe(404);
+  });
+
+  test("making a member private hides the topic before regrouping and leaves it out of the next run", async () => {
+    reply = (p) =>
+      JSON.stringify({
+        concepts: [
+          {
+            ref: "n1",
+            name: "Deployments",
+            summary: "Push to Fly",
+            memories: [ref(p, "hook"), ref(p, "Fly")],
+          },
+        ],
+      });
+    expect((await dreamCall()).status).toBe(200);
+    const [topic] = await conceptsOf("alice");
+    if (!topic) throw new Error("missing topic");
+    const get = (path: string) =>
+      app.request(`/api/${path}`, {
+        headers: { authorization: `Bearer ${alice}` },
+      });
+    const list = async () =>
+      (await (await get(`dream?project=${project.key}`)).json()).items;
+    const lane = `village/lanes/${topic.id}`;
+    await t.db
+      .update(memories)
+      .set({ status: "retired" })
+      .where(eq(memories.id, ids.team as string));
+    expect(await list()).toMatchObject([{ name: "Deployments", count: 1 }]);
+    expect(await (await get(lane)).json()).toEqual({ summary: "Push to Fly" });
+    // A run already in progress must not carry the words over to the remaining member.
+    reply = async (p) => {
+      const unshare = await app.request(`/api/memories/${ids.team}`, {
+        method: "PATCH",
+        headers: {
+          authorization: `Bearer ${bob}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ scope: "project" }),
+      });
+      expect(unshare.status).toBe(200);
+      return JSON.stringify({
+        concepts: [{ ref: "c1", memories: [ref(p, "hook")] }],
+      });
+    };
+    expect((await dreamCall()).status).toBe(409);
+    expect(prompts.at(-1)).toContain("Push to Fly");
+    expect(await list()).toEqual([]);
+    expect((await get(lane)).status).toBe(404);
+    expect((await (await get("village")).json()).concepts).toEqual([]);
+    expect(await (await get("memories/export")).text()).not.toContain(
+      "Deployments",
+    );
+    expect(
+      (await conceptStart(t.db, topic.projectId, "alice", [], 800)).map,
+    ).toEqual([]);
+
+    reply = (p) =>
+      JSON.stringify({
+        concepts: [{ ref: "n1", name: "Hooks", memories: [ref(p, "hook")] }],
+      });
+    expect((await dreamCall()).status).toBe(200);
+    expect(prompts.at(-1)).not.toMatch(/Deployments|Push to Fly/);
+    expect(await conceptsOf("alice")).toMatchObject([
+      { name: "Hooks", summary: "" },
+    ]);
   });
 });

@@ -2,7 +2,7 @@ import { isAgentKey } from "@impression/shared";
 import { and, eq, inArray, not, or, sql } from "drizzle-orm";
 import { Hono } from "hono";
 import { z } from "zod";
-import { findProject } from "./access.js";
+import { conceptMembersVisible, findProject } from "./access.js";
 import type { AuthEnv } from "./auth.js";
 import type { Db } from "./db/client.js";
 import {
@@ -384,7 +384,13 @@ async function loadConcepts(
   const rows = await db
     .select()
     .from(concepts)
-    .where(and(eq(concepts.projectId, projectId), eq(concepts.owner, owner)))
+    .where(
+      and(
+        eq(concepts.projectId, projectId),
+        eq(concepts.owner, owner),
+        conceptMembersVisible,
+      ),
+    )
     .orderBy(concepts.createdAt, concepts.id);
   if (!rows.length) return [];
   const members = await db
@@ -411,7 +417,7 @@ async function loadConcepts(
 export class DreamError extends Error {
   constructor(
     message: string,
-    readonly status: 422 | 502 = 502,
+    readonly status: 409 | 422 | 502 = 502,
   ) {
     super(message);
   }
@@ -574,20 +580,26 @@ export async function dream(
         memoryId,
       })),
     );
-    // A memory can be retired between load and write; skip rows whose memory is gone.
     if (memberRows.length) {
-      const alive = new Set(
-        (
-          await tx
-            .select({ id: memories.id })
-            .from(memories)
-            .where(
-              inArray(memories.id, [
-                ...new Set(memberRows.map((r) => r.memoryId)),
-              ]),
-            )
-        ).map((r) => r.id),
-      );
+      // A member can become private while the model works, even one left out of its plan.
+      const sources = new Set([
+        ...memoryRefs.values(),
+        ...existing.flatMap((e) => e.memoryIds),
+      ]);
+      const rowsNow = await tx
+        .select({
+          id: memories.id,
+          scope: memories.scope,
+          owner: memories.owner,
+        })
+        .from(memories)
+        .where(inArray(memories.id, [...sources]));
+      if (rowsNow.some((m) => m.scope !== "team" && m.owner !== owner))
+        throw new DreamError(
+          "A memory became private during grouping. Please try again.",
+          409,
+        );
+      const alive = new Set(rowsNow.map((r) => r.id));
       const rows = memberRows.filter((r) => alive.has(r.memoryId));
       if (rows.length) await tx.insert(conceptMemories).values(rows);
     }
@@ -642,7 +654,13 @@ export async function listConcepts(
         inArray(memories.status, ["active", "possibly_stale"]),
       ),
     )
-    .where(and(eq(concepts.projectId, projectId), eq(concepts.owner, owner)))
+    .where(
+      and(
+        eq(concepts.projectId, projectId),
+        eq(concepts.owner, owner),
+        conceptMembersVisible,
+      ),
+    )
     .groupBy(concepts.id)
     .orderBy(concepts.name);
   const ids = rows.map((r) => r.c.id);
