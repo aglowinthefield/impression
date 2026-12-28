@@ -267,6 +267,9 @@ const secondLookSchema = z.object({
 const FILE_NAME =
   /^[\w@.-]+\.(?:[cm]?[jt]sx?|json|ya?ml|toml|sh|py|rb|go|rs|java|kt|swift|c|h|cpp|cs|php|sql|css|scss|html|vue|svelte|astro|mdx?|tf|conf)\b/i;
 
+/** Longest folder part, in characters, that a reference in a memory is compared on. */
+const MAX_FOLDERS = 200;
+
 /**
  * Whether `memory` names files, and none of them is among those shown. A bare name
  * may be in any folder. One with folders must be the end of a shown path, from the
@@ -278,18 +281,20 @@ function namesOtherFile(memory: string, files: FileState[]): boolean {
     const start = path.lastIndexOf("/") + 1;
     return { name: path.slice(start), folders: path.slice(0, start) };
   });
-  let previousEnd = 0;
-  for (const part of text.matchAll(/[\w@.-]+\/?/g)) {
-    if (part[0].endsWith("/")) continue;
-    const name = FILE_NAME.exec(part[0])?.[0];
+  let named = false;
+  // Word by word, because searching the whole text for names is slow on long runs.
+  for (const word of text.matchAll(/[\w@.-]+/g)) {
+    const name = FILE_NAME.exec(word[0])?.[0];
     if (!name) continue;
+    named = true;
     for (const file of shown) {
       if (file.name !== name) continue;
-      if (text[part.index - 1] !== "/") return false;
-      // Compare folders backwards once, stopping at the previous reference.
-      let i = part.index;
+      if (text[word.index - 1] !== "/") return false;
+      // Compares folders from the last one back.
+      let i = word.index;
       let j = file.folders.length;
-      while (i > previousEnd && j > 0 && text[i - 1] === file.folders[j - 1]) {
+      const stop = Math.max(0, i - MAX_FOLDERS);
+      while (i > stop && j > 0 && text[i - 1] === file.folders[j - 1]) {
         i--;
         j--;
         if (
@@ -299,9 +304,8 @@ function namesOtherFile(memory: string, files: FileState[]): boolean {
           return false;
       }
     }
-    previousEnd = part.index + name.length;
   }
-  return previousEnd > 0;
+  return named;
 }
 
 /** The file with the whole line `quoted` copies, or that the diff removed it from. Null when there is none. */

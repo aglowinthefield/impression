@@ -1344,6 +1344,12 @@ describe("the second look", () => {
     expect((await row(id))?.status).toBe("retired");
   });
 
+  test("a file name used as a folder still counts as naming that file", async () => {
+    await save("The upload job in retry.ts/queue.ts stops after 5 times");
+    await prove(await lender());
+    await vi.waitFor(() => expect(looks()).toHaveLength(1));
+  });
+
   test("matching repeated references in deep folders stays quick", async () => {
     const complete = vi.fn<() => Promise<string>>(async () => answer());
     const deep = { path: `${"src/".repeat(2000)}retry.ts`, content: null };
@@ -1358,7 +1364,13 @@ describe("the second look", () => {
     expect(performance.now() - start).toBeLessThan(250);
   });
 
-  test.each(["src/queue.ts", "queue.ts", "lib/retry.ts", "old/src/retry.ts"])(
+  test.each([
+    "src/queue.ts",
+    "queue.ts",
+    "lib/retry.ts",
+    "old/src/retry.ts",
+    "Node.js/Express",
+  ])(
     "a memory that names %s, which isn't shown, isn't asked about",
     async (path) => {
       await save(`The upload job in ${path} gives up after 5 times`);
