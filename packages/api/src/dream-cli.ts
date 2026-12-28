@@ -1,5 +1,4 @@
 import { and, eq, inArray, or, sql } from "drizzle-orm";
-import { conceptMembersVisible } from "./access.js";
 import { createDb, DEFAULT_DATABASE_URL } from "./db/client.js";
 import {
   conceptLinks,
@@ -61,7 +60,6 @@ async function print(projectId: string) {
       and(
         eq(concepts.projectId, projectId),
         eq(concepts.owner, owner as string),
-        conceptMembersVisible,
       ),
     )
     .orderBy(concepts.name);

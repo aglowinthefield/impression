@@ -160,12 +160,6 @@ export async function ensureProject(
   return !a || a.canSeeProject(p) ? p.id : null;
 }
 
-/** Within a visible project, even a retired member can have supplied the topic's words. */
-export const conceptMembersVisible = sql`NOT EXISTS (
-  SELECT 1 FROM concept_memories cm JOIN memories m ON m.id = cm.memory_id
-  WHERE cm.concept_id = concepts.id AND m.scope <> 'team' AND m.owner <> concepts.owner
-)`;
-
 /**
  * SQL for "this memory is visible": your own user and project memories, plus team
  * memories in projects you can see. `alias` is the memories table's name in the query.

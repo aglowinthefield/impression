@@ -2,7 +2,6 @@ import { and, eq, gt, inArray, isNull, type SQL, sql } from "drizzle-orm";
 import { Hono } from "hono";
 import { z } from "zod";
 import {
-  conceptMembersVisible,
   projectIdCond,
   ensureProject,
   findProject,
@@ -144,7 +143,6 @@ export function transferRoutes(db: Db, providers: Providers) {
             and(
               inArray(conceptMemories.memoryId, ids),
               eq(concepts.owner, principal),
-              conceptMembersVisible,
               await projectIdCond(db, access, concepts.projectId),
             ),
           )

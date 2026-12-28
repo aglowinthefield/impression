@@ -3,7 +3,7 @@ import { type SQL, sql } from "drizzle-orm";
 import { Hono } from "hono";
 import { compress } from "hono/compress";
 import { z } from "zod";
-import { type Access, conceptMembersVisible, memoryVisible } from "./access.js";
+import { type Access, memoryVisible } from "./access.js";
 import { type AuthEnv, END_USER_HEADER } from "./auth.js";
 import type { Db } from "./db/client.js";
 
@@ -129,8 +129,7 @@ async function reader(db: Db, access: Access, me: string): Promise<Read> {
         AND (s.project_id IS NULL OR s.project_id IN (SELECT id FROM my_projects))),
     my_concepts AS NOT MATERIALIZED (
       SELECT id, project_id, name, summary, created_at, updated_at FROM concepts
-      WHERE owner = ${me} AND project_id IN (SELECT id FROM my_projects)
-        AND ${conceptMembersVisible})`;
+      WHERE owner = ${me} AND project_id IN (SELECT id FROM my_projects))`;
   return async <T extends Record<string, unknown>>(query: SQL) =>
     // A plain list: the driver's own carries the query and its columns.
     [...(await db.execute(sql`WITH ${mine} ${query}`))] as T[];

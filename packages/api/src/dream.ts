@@ -2,7 +2,7 @@ import { isAgentKey } from "@impression/shared";
 import { and, eq, inArray, not, or, sql } from "drizzle-orm";
 import { Hono } from "hono";
 import { z } from "zod";
-import { conceptMembersVisible, findProject } from "./access.js";
+import { findProject } from "./access.js";
 import type { AuthEnv } from "./auth.js";
 import type { Db } from "./db/client.js";
 import {
@@ -381,36 +381,22 @@ async function loadConcepts(
   projectId: string,
   owner: string,
 ): Promise<ExistingConcept[]> {
-  const rows = await db
-    .select()
+  // Read each topic and its sources together: unsharing can remove both at once.
+  return db
+    .select({
+      id: concepts.id,
+      parentId: concepts.parentId,
+      name: concepts.name,
+      summary: concepts.summary,
+      memoryIds: sql<
+        string[]
+      >`array_remove(array_agg(${conceptMemories.memoryId}), null)`,
+    })
     .from(concepts)
-    .where(
-      and(
-        eq(concepts.projectId, projectId),
-        eq(concepts.owner, owner),
-        conceptMembersVisible,
-      ),
-    )
+    .leftJoin(conceptMemories, eq(conceptMemories.conceptId, concepts.id))
+    .where(and(eq(concepts.projectId, projectId), eq(concepts.owner, owner)))
+    .groupBy(concepts.id)
     .orderBy(concepts.createdAt, concepts.id);
-  if (!rows.length) return [];
-  const members = await db
-    .select()
-    .from(conceptMemories)
-    .where(
-      inArray(
-        conceptMemories.conceptId,
-        rows.map((r) => r.id),
-      ),
-    );
-  return rows.map((r) => ({
-    id: r.id,
-    parentId: r.parentId,
-    name: r.name,
-    summary: r.summary,
-    memoryIds: members
-      .filter((m) => m.conceptId === r.id)
-      .map((m) => m.memoryId),
-  }));
 }
 
 /** A run that couldn't produce concepts. `status` is the HTTP status to answer with. */
@@ -511,6 +497,28 @@ export async function dream(
     await tx.execute(
       sql`select pg_advisory_xact_lock(hashtext(${`dream:${projectId}:${owner}`}))`,
     );
+    // Check even sources omitted from the plan. Lock before writing topics, so
+    // an unshare or hard delete either wins here or sees the new memberships.
+    const sources = new Set([
+      ...memoryRefs.values(),
+      ...existing.flatMap((e) => e.memoryIds),
+    ]);
+    const readable = await tx
+      .select({ id: memories.id })
+      .from(memories)
+      .where(
+        and(
+          inArray(memories.id, [...sources]),
+          or(eq(memories.scope, "team"), eq(memories.owner, owner)),
+        ),
+      )
+      .orderBy(memories.id)
+      .for("key share");
+    if (readable.length !== sources.size)
+      throw new DreamError(
+        "A memory became private or was deleted during grouping. Please try again.",
+        409,
+      );
     const current = new Set(
       (
         await tx
@@ -580,29 +588,7 @@ export async function dream(
         memoryId,
       })),
     );
-    if (memberRows.length) {
-      // A member can become private while the model works, even one left out of its plan.
-      const sources = new Set([
-        ...memoryRefs.values(),
-        ...existing.flatMap((e) => e.memoryIds),
-      ]);
-      const rowsNow = await tx
-        .select({
-          id: memories.id,
-          scope: memories.scope,
-          owner: memories.owner,
-        })
-        .from(memories)
-        .where(inArray(memories.id, [...sources]));
-      if (rowsNow.some((m) => m.scope !== "team" && m.owner !== owner))
-        throw new DreamError(
-          "A memory became private during grouping. Please try again.",
-          409,
-        );
-      const alive = new Set(rowsNow.map((r) => r.id));
-      const rows = memberRows.filter((r) => alive.has(r.memoryId));
-      if (rows.length) await tx.insert(conceptMemories).values(rows);
-    }
+    if (memberRows.length) await tx.insert(conceptMemories).values(memberRows);
     const linkRows = resolved.links.map(([a, b]) => {
       const x = idOf.get(a) as string;
       const y = idOf.get(b) as string;
@@ -654,13 +640,7 @@ export async function listConcepts(
         inArray(memories.status, ["active", "possibly_stale"]),
       ),
     )
-    .where(
-      and(
-        eq(concepts.projectId, projectId),
-        eq(concepts.owner, owner),
-        conceptMembersVisible,
-      ),
-    )
+    .where(and(eq(concepts.projectId, projectId), eq(concepts.owner, owner)))
     .groupBy(concepts.id)
     .orderBy(concepts.name);
   const ids = rows.map((r) => r.c.id);

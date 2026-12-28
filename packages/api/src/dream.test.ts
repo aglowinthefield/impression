@@ -6,6 +6,7 @@ import {
   describe,
   expect,
   test,
+  vi,
 } from "vitest";
 import { createApp } from "./app.js";
 import { createToken } from "./auth.js";
@@ -27,7 +28,6 @@ import {
   resolvePlan,
 } from "./dream.js";
 import type { LlmProvider } from "./providers/index.js";
-import { conceptStart } from "./session-start.js";
 import { createTestDb } from "./test-db.js";
 import { fakeProviders } from "./test-providers.js";
 import { UsageRecorder } from "./usage.js";
@@ -674,69 +674,158 @@ describe("POST /api/dream", () => {
     expect((await dreamCall(bob)).status).toBe(502);
   });
 
-  test("making a member private hides the topic before regrouping and leaves it out of the next run", async () => {
+  const unshare = (id: string) =>
+    app.request(`/api/memories/${id}`, {
+      method: "PATCH",
+      headers: {
+        authorization: `Bearer ${bob}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ scope: "project" }),
+    });
+
+  test.each(["unshare", "hard delete", "migration"])(
+    "%s removes other people's topics and their areas, but keeps sibling topics",
+    async (change) => {
+      await t.db.delete(concepts);
+      const [p] = await t.db
+        .select()
+        .from(projects)
+        .where(eq(projects.key, project.key));
+      const projectId = p!.id;
+      const [shared] = await t.db
+        .insert(memories)
+        .values({
+          projectId,
+          scope: "team",
+          owner: "bob",
+          author: "bob",
+          content: "Release checklist",
+        })
+        .returning();
+      const id = shared!.id;
+      reply = (p) =>
+        JSON.stringify({
+          concepts: [
+            {
+              ref: "area",
+              name: "Shipping",
+              summary: "Release process",
+              memories: [],
+            },
+            {
+              ref: "sub",
+              parent: "area",
+              name: "Deployments",
+              summary: "Before releasing",
+              memories: [ref(p, "hook"), ref(p, "checklist")],
+            },
+            {
+              ref: "sib",
+              parent: "area",
+              name: "Login",
+              summary: "Sign in",
+              memories: [ref(p, "tokens")],
+            },
+          ],
+        });
+      expect((await dreamCall()).status).toBe(200);
+      const [own] = await t.db
+        .insert(concepts)
+        .values({
+          projectId,
+          owner: "bob",
+          name: "Mine",
+          summary: "Still mine",
+        })
+        .returning();
+      await t.db
+        .insert(conceptMemories)
+        .values({ conceptId: own!.id, memoryId: id });
+      const get = (path: string) =>
+        app.request(`/api/${path}`, {
+          headers: { authorization: `Bearer ${alice}` },
+        });
+      const lane = `village/lanes/${(await conceptsOf("alice")).find((c) => c.name === "Shipping")!.id}`;
+      await t.db
+        .update(memories)
+        .set({ status: "retired" })
+        .where(eq(memories.id, id));
+      expect(await (await get(lane)).json()).toEqual({
+        summary: "Release process",
+      });
+      // The old topic is in the prompt, but the retired member itself isn't.
+      reply = async (p) => {
+        if (change === "migration") {
+          await t.db
+            .update(memories)
+            .set({ scope: "project" })
+            .where(eq(memories.id, id));
+          await t.sql.file("drizzle/0028_private_topics.sql");
+        } else if (change === "unshare") await unshare(id);
+        else
+          await app.request(`/api/memories/${id}?hard=true`, {
+            method: "DELETE",
+            headers: { authorization: `Bearer ${bob}` },
+          });
+        return JSON.stringify({
+          concepts: [
+            { ref: "c1", name: "Shipping", memories: [ref(p, "hook")] },
+          ],
+        });
+      };
+      expect((await dreamCall()).status).toBe(409);
+      expect(prompts.at(-1)).toContain("Before releasing");
+      expect(await conceptsOf("bob")).toMatchObject([{ name: "Mine" }]);
+      expect(await conceptsOf("alice")).toMatchObject([
+        { name: "Login", parentId: null },
+      ]);
+      expect((await get(lane)).status).toBe(404);
+      const none = await (
+        await get(`memories?project=${project.key}&concept=none`)
+      ).json();
+      expect(none.items).toContainEqual(
+        expect.objectContaining({ id: ids.hooks }),
+      );
+      reply = (p) =>
+        JSON.stringify({
+          concepts: [{ ref: "n1", name: "Hooks", memories: [ref(p, "hook")] }],
+        });
+      expect((await dreamCall()).status).toBe(200);
+      expect(prompts.at(-1)).not.toMatch(
+        /Shipping|Release process|Deployments|Before releasing/,
+      );
+      expect(await conceptsOf("alice")).toMatchObject([
+        { name: "Hooks", summary: "" },
+      ]);
+    },
+  );
+
+  test("unsharing during the save waits for the new membership before removing the topic", async () => {
+    await t.db.delete(concepts);
     reply = (p) =>
       JSON.stringify({
         concepts: [
-          {
-            ref: "n1",
-            name: "Deployments",
-            summary: "Push to Fly",
-            memories: [ref(p, "hook"), ref(p, "Fly")],
-          },
+          { ref: "n1", name: "Deployments", memories: [ref(p, "Fly")] },
         ],
       });
-    expect((await dreamCall()).status).toBe(200);
-    const [topic] = await conceptsOf("alice");
-    if (!topic) throw new Error("missing topic");
-    const get = (path: string) =>
-      app.request(`/api/${path}`, {
-        headers: { authorization: `Bearer ${alice}` },
+    const waiting = (query: string) =>
+      vi.waitFor(async () => {
+        const rows = await t.db.execute(
+          sql`SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND query ILIKE ${query}`,
+        );
+        expect(rows).toHaveLength(1);
       });
-    const list = async () =>
-      (await (await get(`dream?project=${project.key}`)).json()).items;
-    const lane = `village/lanes/${topic.id}`;
-    await t.db
-      .update(memories)
-      .set({ status: "retired" })
-      .where(eq(memories.id, ids.team as string));
-    expect(await list()).toMatchObject([{ name: "Deployments", count: 1 }]);
-    expect(await (await get(lane)).json()).toEqual({ summary: "Push to Fly" });
-    // A run already in progress must not carry the words over to the remaining member.
-    reply = async (p) => {
-      const unshare = await app.request(`/api/memories/${ids.team}`, {
-        method: "PATCH",
-        headers: {
-          authorization: `Bearer ${bob}`,
-          "content-type": "application/json",
-        },
-        body: JSON.stringify({ scope: "project" }),
-      });
-      expect(unshare.status).toBe(200);
-      return JSON.stringify({
-        concepts: [{ ref: "c1", memories: [ref(p, "hook")] }],
-      });
-    };
-    expect((await dreamCall()).status).toBe(409);
-    expect(prompts.at(-1)).toContain("Push to Fly");
-    expect(await list()).toEqual([]);
-    expect((await get(lane)).status).toBe(404);
-    expect((await (await get("village")).json()).concepts).toEqual([]);
-    expect(await (await get("memories/export")).text()).not.toContain(
-      "Deployments",
-    );
-    expect(
-      (await conceptStart(t.db, topic.projectId, "alice", [], 800)).map,
-    ).toEqual([]);
-
-    reply = (p) =>
-      JSON.stringify({
-        concepts: [{ ref: "n1", name: "Hooks", memories: [ref(p, "hook")] }],
-      });
-    expect((await dreamCall()).status).toBe(200);
-    expect(prompts.at(-1)).not.toMatch(/Deployments|Push to Fly/);
-    expect(await conceptsOf("alice")).toMatchObject([
-      { name: "Hooks", summary: "" },
-    ]);
+    const [group, change] = await t.db.transaction(async (tx) => {
+      await tx.execute(sql`LOCK TABLE concepts IN SHARE MODE`);
+      const group = dreamCall();
+      await waiting('%insert into "concepts"%');
+      const change = unshare(ids.team as string);
+      await waiting("%memories%for update%");
+      return [group, change] as const;
+    });
+    expect((await group).status).toBe(200);
+    expect((await change).status).toBe(200);
+    expect(await conceptsOf("alice")).toEqual([]);
   });
 });

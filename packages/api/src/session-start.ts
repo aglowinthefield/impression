@@ -1,5 +1,4 @@
 import { and, eq, inArray, sql } from "drizzle-orm";
-import { conceptMembersVisible } from "./access.js";
 import { type CoreItem, estimateTokens } from "./core.js";
 import type { Db } from "./db/client.js";
 import { conceptMemories, concepts, memories } from "./db/schema.js";
@@ -69,13 +68,7 @@ export async function conceptStart(
         inArray(memories.status, ["active", "possibly_stale"]),
       ),
     )
-    .where(
-      and(
-        eq(concepts.projectId, projectId),
-        eq(concepts.owner, owner),
-        conceptMembersVisible,
-      ),
-    )
+    .where(and(eq(concepts.projectId, projectId), eq(concepts.owner, owner)))
     .groupBy(concepts.id);
   const byId = new Map(cs.map((c) => [c.id, c]));
   const kids = (id: string) =>

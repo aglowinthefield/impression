@@ -7,6 +7,7 @@ import { createApp } from "./app.js";
 import { createToken } from "./auth.js";
 import {
   apiTokens,
+  conceptMemories,
   concepts,
   dreamRuns,
   evalTurns,
@@ -626,6 +627,19 @@ describe("forget", () => {
       name: "zqdora running",
       summary: "zqdora trains for marathons",
     });
+    // A topic saved before the memory became private must go with its source.
+    const [topic] = await t.db
+      .insert(concepts)
+      .values({
+        projectId,
+        owner: "rabbit",
+        name: "Old topic",
+        summary: "zqdora running",
+      })
+      .returning();
+    await t.db
+      .insert(conceptMemories)
+      .values({ conceptId: topic!.id, memoryId: extracted });
     await t.db.insert(dreamRuns).values({
       projectId,
       owner,

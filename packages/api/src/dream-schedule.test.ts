@@ -157,6 +157,15 @@ test("nothing changed means no run, however old the last one", async () => {
   expect(await due()).toEqual(["alice"]);
 });
 
+test("removing a topic makes grouping due the next day even if the live count stayed the same", async () => {
+  await add(10, "alice", { updatedAt: ago(50) });
+  await runDream(t.db, llm, projectId, "alice", "manual");
+  await t.db.delete(concepts);
+  expect(await due()).toEqual([]);
+  await t.db.update(dreamRuns).set({ startedAt: ago(25) });
+  expect(await due()).toEqual(["alice"]);
+});
+
 test("a failed or killed run waits a day too, but doesn't count as done", async () => {
   await add(10);
   await t.db.update(memories).set({ updatedAt: ago(40) });

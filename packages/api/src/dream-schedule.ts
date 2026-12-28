@@ -172,7 +172,7 @@ export async function dueDreams(
       order by started_at desc limit 1
     ) last on true
     left join lateral (
-      select started_at, memories from dream_runs
+      select started_at, memories, concepts from dream_runs
       where project_id = p.project_id and owner = p.owner and ${succeeded}
       order by started_at desc limit 1
     ) last_ok on true
@@ -180,7 +180,10 @@ export async function dueDreams(
       and (last.started_at is null
         or (last.ok and p.n >= 2 * last.memories)
         or (last.started_at < now() - interval '1 day'
-          and (p.n is distinct from last_ok.memories or p.changed > last_ok.started_at)))
+          and (p.n is distinct from last_ok.memories or p.changed > last_ok.started_at
+            -- Unsharing a retired memory can remove a topic without changing the live count.
+            or last_ok.concepts > (select count(*) from concepts c
+              where c.project_id = p.project_id and c.owner = p.owner))))
   `);
   return rows.map((r) => ({ projectId: r.project_id, owner: r.owner }));
 }
