@@ -250,12 +250,21 @@ export async function removeTeamTopics(tx: Tx, affected: SQL) {
   await tx.execute(
     sql`SELECT id FROM memories WHERE ${affected} ORDER BY id FOR UPDATE`,
   );
+  await deleteTopicsAndAreas(tx, affected);
+}
+
+/** Deleting sibling topics can lock the same areas in different orders. Take
+ * this lock after the memory locks, never while waiting for a grouping to save. */
+export async function deleteTopicsAndAreas(tx: Tx, affected: SQL) {
+  await tx.execute(
+    sql`SELECT pg_advisory_xact_lock(0, hashtext('team-topics'))`,
+  );
   await tx.execute(sql`
     DELETE FROM concepts WHERE id IN (
-      SELECT unnest(ARRAY[c.id, c.parent_id])
-      FROM concepts c JOIN concept_memories cm ON cm.concept_id = c.id
+      SELECT unnest(ARRAY[concepts.id, concepts.parent_id])
+      FROM concepts JOIN concept_memories cm ON cm.concept_id = concepts.id
       JOIN memories ON memories.id = cm.memory_id
-      WHERE c.owner <> memories.owner AND ${affected}
+      WHERE concepts.owner <> memories.owner AND ${affected}
     )`);
 }
 

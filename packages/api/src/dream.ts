@@ -13,6 +13,7 @@ import {
   memories,
 } from "./db/schema.js";
 import { lastDream, runDream } from "./dream-schedule.js";
+import { deleteTopicsAndAreas } from "./memories.js";
 import type { LlmProvider, Providers } from "./providers/index.js";
 
 /** Memory text shown to the model is cut to this, so one run stays one call. */
@@ -376,11 +377,7 @@ async function loadMemories(
   }));
 }
 
-async function loadConcepts(
-  db: Db,
-  projectId: string,
-  owner: string,
-): Promise<ExistingConcept[]> {
+async function loadConcepts(db: Db, projectId: string, owner: string) {
   // Read each topic and its sources together: unsharing can remove both at once.
   return db
     .select({
@@ -388,12 +385,15 @@ async function loadConcepts(
       parentId: concepts.parentId,
       name: concepts.name,
       summary: concepts.summary,
+      hasRetiredSharedMemory: sql<boolean>`count(*) filter (
+        where ${memories.status} = 'retired' and ${memories.owner} <> ${owner}) > 0`,
       memoryIds: sql<
         string[]
       >`array_remove(array_agg(${conceptMemories.memoryId}), null)`,
     })
     .from(concepts)
     .leftJoin(conceptMemories, eq(conceptMemories.conceptId, concepts.id))
+    .leftJoin(memories, eq(memories.id, conceptMemories.memoryId))
     .where(and(eq(concepts.projectId, projectId), eq(concepts.owner, owner)))
     .groupBy(concepts.id)
     .orderBy(concepts.createdAt, concepts.id);
@@ -472,7 +472,14 @@ export async function dream(
       422,
     );
   }
-  const existing = await loadConcepts(db, projectId, owner);
+  // An older server may have stopped sharing a memory after the cleanup migration.
+  await db.transaction((tx) =>
+    deleteTopicsAndAreas(
+      tx,
+      sql`${concepts.owner} = ${owner} AND ${concepts.projectId} = ${projectId} AND ${memories.scope} <> 'team'`,
+    ),
+  );
+  const previous = await loadConcepts(db, projectId, owner);
   if (!mems.length) {
     await db
       .delete(concepts)
@@ -482,14 +489,22 @@ export async function dream(
       concepts: 0,
       created: 0,
       kept: 0,
-      removed: existing.length,
+      removed: previous.length,
       uncategorized: 0,
     };
   }
+  // A retired member loses its link on regrouping. If a teammate later stops
+  // sharing it, we could no longer tell which names and summaries to remove.
+  const refresh = new Set(
+    previous
+      .filter((c) => c.hasRetiredSharedMemory)
+      .flatMap((c) => [c.id, c.parentId]),
+  );
+  const existing = previous.filter((c) => !refresh.has(c.id));
   const { prompt, memoryRefs, conceptRefs } = buildDreamPrompt(mems, existing);
   const plan = await askDream(llm, prompt);
   const resolved = resolvePlan(plan, memoryRefs, existing, conceptRefs);
-  if (existing.length && !resolved.concepts.length)
+  if (previous.length && !resolved.concepts.length)
     throw new DreamError("the model's plan would leave no concepts");
 
   return db.transaction(async (tx) => {
@@ -501,7 +516,7 @@ export async function dream(
     // an unshare or hard delete either wins here or sees the new memberships.
     const sources = new Set([
       ...memoryRefs.values(),
-      ...existing.flatMap((e) => e.memoryIds),
+      ...previous.flatMap((e) => e.memoryIds),
     ]);
     const readable = await tx
       .select({ id: memories.id })

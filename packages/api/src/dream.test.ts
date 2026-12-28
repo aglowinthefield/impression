@@ -684,52 +684,164 @@ describe("POST /api/dream", () => {
       body: JSON.stringify({ scope: "project" }),
     });
 
+  async function shippingTopics(owner = "bob") {
+    await t.db.delete(concepts);
+    const [p] = await t.db
+      .select()
+      .from(projects)
+      .where(eq(projects.key, project.key));
+    const projectId = p!.id;
+    const [shared] = await t.db
+      .insert(memories)
+      .values({
+        projectId,
+        scope: "team",
+        owner,
+        author: owner,
+        content: "Release checklist",
+      })
+      .returning();
+    const id = shared!.id;
+    reply = (p) =>
+      JSON.stringify({
+        concepts: [
+          {
+            ref: "area",
+            name: "Shipping",
+            summary: "Release process",
+            memories: [],
+          },
+          {
+            ref: "sub",
+            parent: "area",
+            name: "Deployments",
+            summary: "Before releasing",
+            memories: [ref(p, "hook"), ref(p, "checklist")],
+          },
+          {
+            ref: "sib",
+            parent: "area",
+            name: "Login",
+            summary: "Sign in",
+            memories: [ref(p, "tokens")],
+          },
+        ],
+      });
+    if ((await dreamCall()).status !== 200)
+      throw new Error("topic setup failed");
+    return { id, projectId };
+  }
+
+  async function regroupAfterRetirement(owner: string) {
+    const { id } = await shippingTopics(owner);
+    const before = await conceptsOf("alice");
+    await t.db
+      .update(memories)
+      .set({ status: "retired" })
+      .where(eq(memories.id, id));
+    reply = (p) =>
+      JSON.stringify({
+        concepts: [
+          { ref: "area", name: "Releases", memories: [] },
+          {
+            ref: "sub",
+            name: "Hooks",
+            parent: "area",
+            memories: [ref(p, "hook")],
+          },
+        ],
+      });
+    const result = await dreamCall();
+    return { id, before, result };
+  }
+
+  test("a retired member of your own still allows a match", async () => {
+    const { before, result } = await regroupAfterRetirement("alice");
+    expect(result.status).toBe(200);
+    expect(prompts.at(-1)).toContain("Before releasing");
+    const old = before.find((c) => c.name === "Deployments")!;
+    expect(await conceptsOf("alice")).toContainEqual(
+      expect.objectContaining({
+        id: old.id,
+        name: old.name,
+        summary: old.summary,
+      }),
+    );
+  });
+
+  test("a retired teammate's memory leaves no old summary behind when regrouping drops its link", async () => {
+    const { id, result } = await regroupAfterRetirement("bob");
+    expect(result.status).toBe(200);
+    expect(prompts.at(-1)).not.toMatch(
+      /Shipping|Release process|Deployments|Before releasing/,
+    );
+    expect((await unshare(id)).status).toBe(200);
+    expect(await conceptsOf("alice")).toMatchObject([
+      { name: "Hooks", summary: "" },
+      { name: "Releases", summary: "" },
+    ]);
+  });
+
+  test("a private member left by an older server is cleaned up before the next model call", async () => {
+    const { id } = await shippingTopics();
+    await t.db
+      .update(memories)
+      .set({ scope: "project" })
+      .where(eq(memories.id, id));
+    reply = (p) =>
+      JSON.stringify({
+        concepts: [{ ref: "n1", name: "Hooks", memories: [ref(p, "hook")] }],
+      });
+    expect((await dreamCall()).status).toBe(200);
+    expect(prompts.at(-1)).not.toMatch(
+      /Shipping|Release process|Deployments|Before releasing/,
+    );
+    expect(await conceptsOf("alice")).toMatchObject([
+      { name: "Hooks", summary: "" },
+    ]);
+  });
+
+  test("two unshares in one area take turns removing its topics", async () => {
+    const { id, projectId } = await shippingTopics();
+    const [second] = await t.db
+      .insert(memories)
+      .values({
+        projectId,
+        scope: "team",
+        owner: "bob",
+        author: "bob",
+        content: "Another note",
+      })
+      .returning();
+    const sibling = (await conceptsOf("alice")).find(
+      (c) => c.name === "Login",
+    )!;
+    await t.db
+      .insert(conceptMemories)
+      .values({ conceptId: sibling.id, memoryId: second!.id });
+    const { changes, waits } = await t.db.transaction(async (tx) => {
+      await tx.execute(sql`LOCK TABLE concepts IN SHARE MODE`);
+      const changes = [unshare(id), unshare(second!.id)];
+      const waits = await vi.waitFor(async () => {
+        const rows = await t.db.execute(
+          sql`SELECT wait_event FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`,
+        );
+        expect(rows).toHaveLength(2);
+        return rows.map((r) => r.wait_event);
+      });
+      return { changes, waits };
+    });
+    expect((await Promise.all(changes)).map((r) => r.status)).toEqual([
+      200, 200,
+    ]);
+    expect(waits.sort()).toEqual(["advisory", "relation"]);
+    expect(await conceptsOf("alice")).toEqual([]);
+  });
+
   test.each(["unshare", "hard delete", "migration"])(
     "%s removes other people's topics and their areas, but keeps sibling topics",
     async (change) => {
-      await t.db.delete(concepts);
-      const [p] = await t.db
-        .select()
-        .from(projects)
-        .where(eq(projects.key, project.key));
-      const projectId = p!.id;
-      const [shared] = await t.db
-        .insert(memories)
-        .values({
-          projectId,
-          scope: "team",
-          owner: "bob",
-          author: "bob",
-          content: "Release checklist",
-        })
-        .returning();
-      const id = shared!.id;
-      reply = (p) =>
-        JSON.stringify({
-          concepts: [
-            {
-              ref: "area",
-              name: "Shipping",
-              summary: "Release process",
-              memories: [],
-            },
-            {
-              ref: "sub",
-              parent: "area",
-              name: "Deployments",
-              summary: "Before releasing",
-              memories: [ref(p, "hook"), ref(p, "checklist")],
-            },
-            {
-              ref: "sib",
-              parent: "area",
-              name: "Login",
-              summary: "Sign in",
-              memories: [ref(p, "tokens")],
-            },
-          ],
-        });
-      expect((await dreamCall()).status).toBe(200);
+      const { id, projectId } = await shippingTopics();
       const [own] = await t.db
         .insert(concepts)
         .values({
@@ -747,14 +859,10 @@ describe("POST /api/dream", () => {
           headers: { authorization: `Bearer ${alice}` },
         });
       const lane = `village/lanes/${(await conceptsOf("alice")).find((c) => c.name === "Shipping")!.id}`;
-      await t.db
-        .update(memories)
-        .set({ status: "retired" })
-        .where(eq(memories.id, id));
       expect(await (await get(lane)).json()).toEqual({
         summary: "Release process",
       });
-      // The old topic is in the prompt, but the retired member itself isn't.
+      // The model already saw the old summary. It must not write it back.
       reply = async (p) => {
         if (change === "migration") {
           await t.db
@@ -803,12 +911,6 @@ describe("POST /api/dream", () => {
 
   test("unsharing during the save waits for the new membership before removing the topic", async () => {
     await t.db.delete(concepts);
-    reply = (p) =>
-      JSON.stringify({
-        concepts: [
-          { ref: "n1", name: "Deployments", memories: [ref(p, "Fly")] },
-        ],
-      });
     const waiting = (query: string) =>
       vi.waitFor(async () => {
         const rows = await t.db.execute(
@@ -817,7 +919,14 @@ describe("POST /api/dream", () => {
         expect(rows).toHaveLength(1);
       });
     const [group, change] = await t.db.transaction(async (tx) => {
-      await tx.execute(sql`LOCK TABLE concepts IN SHARE MODE`);
+      reply = async (p) => {
+        await tx.execute(sql`LOCK TABLE concepts IN SHARE MODE`);
+        return JSON.stringify({
+          concepts: [
+            { ref: "n1", name: "Deployments", memories: [ref(p, "Fly")] },
+          ],
+        });
+      };
       const group = dreamCall();
       await waiting('%insert into "concepts"%');
       const change = unshare(ids.team as string);
