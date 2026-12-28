@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { and, desc, eq, exists, inArray, sql } from "drizzle-orm";
 import { Hono } from "hono";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
@@ -213,6 +213,37 @@ export function parseChangeVerdict(
   return answered || plain(v.reason) === "" ? v : null;
 }
 
+/**
+ * Room for one verdict. The model's thinking counts towards it: verdicts of a few
+ * hundred characters have taken 2,500 tokens, and 1,000 cut most of those off.
+ */
+const MAX_VERDICT_TOKENS = 8000;
+
+/** The model answered, and was paid for it, but the answer can't be used. */
+class UnusableReply extends Error {}
+
+/** The model's reply to one check. Throws on a provider error or a reply that was cut off. */
+async function askVerdict(
+  llm: LlmProvider,
+  system: string,
+  prompt: string,
+): Promise<string> {
+  let cutOff = false;
+  const reply = await llm.complete({
+    system,
+    prompt,
+    maxTokens: MAX_VERDICT_TOKENS,
+    onCutOff: () => {
+      cutOff = true;
+    },
+  });
+  if (cutOff)
+    throw new UnusableReply(
+      `the model's reply was cut off before it finished (limit ${MAX_VERDICT_TOKENS} tokens)`,
+    );
+  return reply;
+}
+
 /** Asks the model. Throws on a provider error or a reply that isn't a verdict. */
 export async function askRecheck(
   llm: LlmProvider,
@@ -221,15 +252,15 @@ export async function askRecheck(
   files: FileState[],
   change?: Change,
 ): Promise<RecheckVerdict> {
-  const reply = await llm.complete({
-    system: change ? SYSTEM_WITH_CHANGE : SYSTEM,
-    prompt: buildRecheckPrompt(memory, reason, files, undefined, change),
-    maxTokens: 1000,
-  });
+  const reply = await askVerdict(
+    llm,
+    change ? SYSTEM_WITH_CHANGE : SYSTEM,
+    buildRecheckPrompt(memory, reason, files, undefined, change),
+  );
   const v = change
     ? parseChangeVerdict(reply, memory, change.message)
     : parseRecheck(reply);
-  if (!v) throw new Error("the model gave no verdict");
+  if (!v) throw new UnusableReply("the model gave no verdict");
   return v;
 }
 
@@ -364,13 +395,13 @@ export async function askFollowsAgain(
   reason: string,
   files: FileState[],
 ): Promise<boolean> {
-  const reply = await llm.complete({
-    system: SYSTEM_OBJECTED,
-    prompt: buildRecheckPrompt(memory, reason, files),
-    maxTokens: 1000,
-  });
+  const reply = await askVerdict(
+    llm,
+    SYSTEM_OBJECTED,
+    buildRecheckPrompt(memory, reason, files),
+  );
   const v = parseReply(reply, z.object({ follows: z.boolean() }));
-  if (!v) throw new Error("the model gave no verdict");
+  if (!v) throw new UnusableReply("the model gave no verdict");
   return v.follows;
 }
 
@@ -408,6 +439,12 @@ const recheckBody = z.object({
 export const ANCHORED_PAGE = 500;
 
 const bad = (message: string) => ({ error: message });
+
+/** Unusable answers to one question before it isn't asked again. */
+const MAX_UNUSABLE_REPLIES = 3;
+
+/** Thrown instead of asking a question that has had `MAX_UNUSABLE_REPLIES`. */
+class GaveUp extends Error {}
 
 /** Thrown inside the write transaction when the memory changed during the check. */
 class Conflict extends Error {}
@@ -530,6 +567,12 @@ async function secondLook(
  */
 export function recheckRoutes(db: Db, providers: Providers) {
   const app = new Hono<AuthEnv>();
+  /**
+   * Unusable answers by question. Clients of every version ask again each hour
+   * until the anchors move, so the limit is here. Kept in memory: a restart allows
+   * each question `MAX_UNUSABLE_REPLIES` more. Grows only by paid model calls.
+   */
+  const unusableReplies = new Map<string, number>();
 
   /**
    * Your anchored memories in a project that could still go stale, least recently
@@ -617,6 +660,12 @@ export function recheckRoutes(db: Db, providers: Providers) {
       message: scrub(b.change.message).text,
       diff: scrub(b.change.diff).text,
     };
+    // New text, files or commits make a new question, which is worth asking.
+    const question = createHash("sha256")
+      .update(
+        JSON.stringify([id, m.content, objection !== null, b.files, change]),
+      )
+      .digest("hex");
     const judge = async (): Promise<RecheckVerdict> => {
       // The author has just said the memory is right about a file that is gone. An
       // older CLI reports the deletion again, which is no news: keeping drops its anchor.
@@ -626,11 +675,18 @@ export function recheckRoutes(db: Db, providers: Providers) {
         (await justSettled(db, id))
       )
         return { action: "keep" };
+      if (objection !== null && allGone)
+        return { action: "object", why: objection };
+      if ((unusableReplies.get(question) ?? 0) >= MAX_UNUSABLE_REPLIES)
+        throw new GaveUp();
       if (objection === null)
         return askRecheck(providers.llm, m.content, b.reason, b.files, change);
-      const follows =
-        !allGone &&
-        (await askFollowsAgain(providers.llm, m.content, b.reason, b.files));
+      const follows = await askFollowsAgain(
+        providers.llm,
+        m.content,
+        b.reason,
+        b.files,
+      );
       return follows
         ? { action: "keep" }
         : { action: "object", why: objection };
@@ -643,8 +699,18 @@ export function recheckRoutes(db: Db, providers: Providers) {
         verdict.action === "rewrite" &&
         verdict.content.length > maxRewrite(m.content)
       )
-        throw new Error("the rewrite is much longer than the memory");
+        throw new UnusableReply("the rewrite is much longer than the memory");
     } catch (err) {
+      if (err instanceof GaveUp)
+        return c.json(
+          bad(
+            "the model couldn't settle this, so it isn't asked again until the memory or its files change",
+          ),
+          409,
+        );
+      // A provider that is down gave no answer, so it doesn't use up a try.
+      if (err instanceof UnusableReply)
+        unusableReplies.set(question, (unusableReplies.get(question) ?? 0) + 1);
       // Never retire on a failed check: the memory stays as it was.
       console.error(
         `recheck of memory ${id} failed:`,
