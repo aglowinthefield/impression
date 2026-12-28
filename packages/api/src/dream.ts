@@ -417,7 +417,7 @@ async function loadConcepts(
 export class DreamError extends Error {
   constructor(
     message: string,
-    readonly status: 409 | 422 | 502 = 502,
+    readonly status: 409 | 422 | 429 | 502 = 502,
   ) {
     super(message);
   }
@@ -432,7 +432,7 @@ const MAX_REPLY_TOKENS = 64_000;
  * The longest one reply may take, so a stuck one can't hold up everyone else's
  * runs. Anthropic's SDK allows an hour for 128k tokens; this is the same pace.
  */
-const REPLY_DEADLINE_MS = 30 * 60_000;
+export const REPLY_DEADLINE_MS = 30 * 60_000;
 
 /** Asks the model for a plan. Throws on a provider error, a late or cut-off reply, or one that isn't a plan. */
 export async function askDream(

@@ -2,11 +2,13 @@ import { and, desc, eq, isNotNull, sql } from "drizzle-orm";
 import type { Db, Tx } from "./db/client.js";
 import { apiTokens, dreamRuns, memories } from "./db/schema.js";
 import {
+  DreamError,
   type DreamResult,
   dream,
   isGrouped,
   MAX_DREAM_MEMORIES,
   notPractice,
+  REPLY_DEADLINE_MS,
 } from "./dream.js";
 import type { LlmProvider, ModelUsage } from "./providers/index.js";
 import { startSweeps } from "./sweep-timer.js";
@@ -22,14 +24,39 @@ export const MIN_DREAM_MEMORIES = 8;
  */
 export const SWEEP_MS = 60_000;
 
+const MANUAL_LIMIT = 10;
+const claimLock = sql`select pg_advisory_xact_lock(hashtext('dream-schedule'))`;
+
+/** Called under claimLock. The claim commits before the model is asked. */
 async function startRun(
-  db: Db | Tx,
+  tx: Tx,
   llm: LlmProvider,
   projectId: string,
   owner: string,
   trigger: DreamTrigger,
 ): Promise<string> {
-  const [run] = await db
+  if (trigger === "manual") {
+    // Allow a minute beyond the reply deadline, then treat an unfinished run as abandoned.
+    const [recent] = await tx.execute<{
+      running: boolean | null;
+      manual: number;
+    }>(sql`
+      select bool_or(project_id = ${projectId} and finished_at is null
+        and started_at > now() - ${REPLY_DEADLINE_MS + 60_000} * interval '1 millisecond') as running,
+        count(*) filter (where trigger = 'manual')::int as manual
+      from dream_runs where owner = ${owner} and started_at > now() - interval '24 hours'`);
+    if (recent?.running)
+      throw new DreamError(
+        "Impression is already grouping your memories in this project.",
+        409,
+      );
+    if (recent && recent.manual >= MANUAL_LIMIT)
+      throw new DreamError(
+        `You can use Regroup ${MANUAL_LIMIT} times in 24 hours across all projects. Try again later.`,
+        429,
+      );
+  }
+  const [run] = await tx
     .insert(dreamRuns)
     .values({ projectId, owner, trigger, model: llm.model })
     .returning({ id: dreamRuns.id });
@@ -52,7 +79,11 @@ export async function runDream(
   startedRun?: string,
 ): Promise<DreamResult> {
   const runId =
-    startedRun ?? (await startRun(db, llm, projectId, owner, trigger));
+    startedRun ??
+    (await db.transaction(async (tx) => {
+      await tx.execute(claimLock);
+      return startRun(tx, llm, projectId, owner, trigger);
+    }));
   const tally: ModelUsage[] = [];
   const cost = () => {
     const each = tally.map(costMicros);
@@ -164,9 +195,7 @@ export async function sweepDreams(db: Db, llm: LlmProvider): Promise<number> {
   for (const d of await dueDreams(db)) {
     try {
       const run = await db.transaction(async (tx) => {
-        await tx.execute(
-          sql`select pg_advisory_xact_lock(hashtext('dream-schedule'))`,
-        );
+        await tx.execute(claimLock);
         const stillDue = (await dueDreams(tx)).some(
           (o) => o.projectId === d.projectId && o.owner === d.owner,
         );

@@ -1,4 +1,4 @@
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import {
   afterAll,
   beforeAll,
@@ -13,7 +13,9 @@ import {
   conceptLinks,
   conceptMemories,
   concepts,
+  dreamRuns,
   memories,
+  projects,
   usageEvents,
 } from "./db/schema.js";
 import {
@@ -411,7 +413,8 @@ describe("POST /api/dream", () => {
     expect(shared.status).toBe(200);
   });
   afterAll(() => t.drop());
-  beforeEach(() => {
+  beforeEach(async () => {
+    await t.db.delete(dreamRuns);
     prompts.length = 0;
     cutOff = false;
   });
@@ -622,6 +625,53 @@ describe("POST /api/dream", () => {
   test("needs a visible project", async () => {
     expect((await dreamCall(alice, "")).status).toBe(400);
     expect((await dreamCall(alice, "github.com/acme/nope")).status).toBe(404);
+  });
+
+  test("two simultaneous requests claim one run before asking the model", async () => {
+    let release = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    reply = async () => {
+      if (prompts.length === 1) await held;
+      return "not a plan";
+    };
+    const both = [dreamCall(), dreamCall()];
+    const refused = await Promise.race(both);
+    release();
+    await Promise.all(both);
+    expect(refused.status).toBe(409);
+    expect((await refused.json()).error).toMatch(/already grouping/i);
+    expect(prompts).toHaveLength(1);
+    expect(await t.db.select().from(dreamRuns)).toHaveLength(1);
+  });
+
+  test("ten manual runs in 24 hours across projects, including failures, are one person's limit", async () => {
+    const [other] = await t.db
+      .insert(projects)
+      .values({ key: "path:/other", name: "other" })
+      .returning();
+    const run = {
+      projectId: other!.id,
+      owner: "alice",
+      model: "fake",
+      trigger: "manual",
+      finishedAt: new Date(),
+    };
+    await t.db
+      .insert(dreamRuns)
+      .values([
+        ...Array.from({ length: 9 }, () => run),
+        { ...run, trigger: "daily" },
+        { ...run, startedAt: sql`now() - interval '25 hours'` },
+      ]);
+    reply = () => "not a plan";
+    expect((await dreamCall()).status).toBe(502);
+    const refused = await dreamCall();
+    expect(refused.status).toBe(429);
+    expect((await refused.json()).error).toMatch(/10.*24 hours/);
+    expect(prompts).toHaveLength(1);
+    expect((await dreamCall(bob)).status).toBe(502);
   });
 
   test("making a member private hides the topic before regrouping and leaves it out of the next run", async () => {

@@ -89,6 +89,19 @@ test("offers to group a project that has no concepts", async () => {
   expect(screen.queryByRole("button", { name: "Uncategorized" })).toBeNull();
 });
 
+test("Regroup displays the server's refusal", async () => {
+  concepts = [concept()];
+  render(<MemoriesPage project="a/x" />);
+  const button = await screen.findByRole("button", { name: "Regroup" });
+  const error =
+    "You've already grouped your memories 10 times in the last 24 hours.";
+  vi.mocked(fetch).mockResolvedValueOnce(
+    Response.json({ error }, { status: 429 }),
+  );
+  fireEvent.click(button);
+  expect((await screen.findByRole("alert")).textContent).toBe(error);
+});
+
 test("says when the concepts were last grouped", async () => {
   concepts = [concept()];
   lastRun = {

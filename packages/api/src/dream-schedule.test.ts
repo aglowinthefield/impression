@@ -210,6 +210,23 @@ test("a failed run is recorded with its error", async () => {
   expect(row?.finishedAt).toBeInstanceOf(Date);
 });
 
+test("a running scheduled grouping blocks Regroup, but an abandoned one expires", async () => {
+  await add(8);
+  await t.db.insert(dreamRuns).values({
+    projectId,
+    owner: "alice",
+    model: "fake",
+    trigger: "daily",
+    startedAt: ago(0.5),
+  });
+  const manual = () => runDream(t.db, llm, projectId, "alice", "manual");
+  await expect(manual()).rejects.toMatchObject({ status: 409 });
+  await t.db
+    .update(dreamRuns)
+    .set({ startedAt: sql`now() - interval '32 minutes'` });
+  expect((await manual()).concepts).toBe(1);
+});
+
 test("a sweep runs what's due and keeps going past a failure", async () => {
   await add(8, "alice");
   await add(8, "bob");
