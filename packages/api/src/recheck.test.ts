@@ -1311,6 +1311,34 @@ describe("the second look", () => {
     },
   );
 
+  test("the look has room for the model's thinking, and a cut-off one is logged", async () => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    const thinks = (needs: number) => {
+      reply = (p, req) => {
+        if (!isLook(p)) return '{"action":"retire","why":"it is 9 now"}';
+        if ((req.maxTokens ?? 0) >= needs) return answer();
+        req.onCutOff?.();
+        return "";
+      };
+    };
+    const check = async (id: string) =>
+      call(alice, "POST", `/${id}/recheck`, body(files, await allChecked(id)));
+    const note = await save(NOTE);
+    thinks(1_000_000);
+    await check(await lender());
+    await settle();
+    expect((await row(note))?.status).toBe("active");
+    expect(log).toHaveBeenCalledWith(
+      "second look at a memory failed:",
+      "UnusableReply",
+      "",
+    );
+    log.mockRestore();
+    thinks(4000);
+    await check(await lender());
+    await flagged(note);
+  });
+
   test("a line only the diff still has names the file it was removed from", async () => {
     const note = await save(NOTE);
     await prove(

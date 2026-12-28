@@ -29,7 +29,12 @@ export function budgetFor(endUser: string | null, budgetUsd: number) {
     : Math.min(budgetUsd, END_USER_BUDGET_USD);
 }
 
-/** Output tokens priced into each piece's estimate: extraction's `maxTokens`. */
+/**
+ * Output tokens priced into each piece's estimate: more than extraction's longest
+ * replies usually take, not the most it allows (`SHORT_REPLY_TOKENS`), which would
+ * quote people several times the real cost. What a piece really cost is counted
+ * once it finishes, so a longer reply passes the budget by its own excess at most.
+ */
 export const ESTIMATE_OUTPUT_TOKENS = 2000;
 
 /** A claim on a piece's extraction older than this is abandoned, by a crash or a lost request. */
@@ -76,7 +81,7 @@ function spenderIs(access: Access, principal: string) {
 /**
  * Estimated cost in millionths of a dollar of extracting pieces of these sizes:
  * about 4 characters a token for the transcript (cut as extraction cuts it) and
- * the extraction prompt, plus a full reply each. 0 for a model with no known price.
+ * the extraction prompt, plus `ESTIMATE_OUTPUT_TOKENS` each. 0 for a model with no known price.
  */
 export function estimateMicros(llm: LlmProvider, chars: number[]): number {
   const promptTokens = Math.ceil(SYSTEM.length / 4);

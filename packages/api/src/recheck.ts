@@ -25,7 +25,12 @@ import {
   touchesTeam,
   withAnchors,
 } from "./memories.js";
-import type { LlmProvider, Providers } from "./providers/index.js";
+import {
+  completeShort,
+  type LlmProvider,
+  type Providers,
+  UnusableReply,
+} from "./providers/index.js";
 import { markSuperseded } from "./reconcile.js";
 import { scrub } from "./scrub.js";
 import { withUsageContext } from "./usage.js";
@@ -213,37 +218,6 @@ export function parseChangeVerdict(
   return answered || plain(v.reason) === "" ? v : null;
 }
 
-/**
- * Room for one verdict. The model's thinking counts towards it: verdicts of a few
- * hundred characters have taken 2,500 tokens, and 1,000 cut most of those off.
- */
-const MAX_VERDICT_TOKENS = 8000;
-
-/** The model answered, and was paid for it, but the answer can't be used. */
-class UnusableReply extends Error {}
-
-/** The model's reply to one check. Throws on a provider error or a reply that was cut off. */
-async function askVerdict(
-  llm: LlmProvider,
-  system: string,
-  prompt: string,
-): Promise<string> {
-  let cutOff = false;
-  const reply = await llm.complete({
-    system,
-    prompt,
-    maxTokens: MAX_VERDICT_TOKENS,
-    onCutOff: () => {
-      cutOff = true;
-    },
-  });
-  if (cutOff)
-    throw new UnusableReply(
-      `the model's reply was cut off before it finished (limit ${MAX_VERDICT_TOKENS} tokens)`,
-    );
-  return reply;
-}
-
 /** Asks the model. Throws on a provider error or a reply that isn't a verdict. */
 export async function askRecheck(
   llm: LlmProvider,
@@ -252,11 +226,10 @@ export async function askRecheck(
   files: FileState[],
   change?: Change,
 ): Promise<RecheckVerdict> {
-  const reply = await askVerdict(
-    llm,
-    change ? SYSTEM_WITH_CHANGE : SYSTEM,
-    buildRecheckPrompt(memory, reason, files, undefined, change),
-  );
+  const reply = await completeShort(llm, {
+    system: change ? SYSTEM_WITH_CHANGE : SYSTEM,
+    prompt: buildRecheckPrompt(memory, reason, files, undefined, change),
+  });
   const v = change
     ? parseChangeVerdict(reply, memory, change.message)
     : parseRecheck(reply);
@@ -363,8 +336,8 @@ function proofOf(
 
 /**
  * The file that proves `memory` wrong, or null: it isn't, it is a rule, a wish or
- * about something else, or the reply isn't usable. Throws on a provider error.
- * A memory that names a file it isn't shown is about that one, so it isn't asked about.
+ * about something else, or the reply isn't usable. Throws on a provider error or
+ * a cut-off reply. A memory that names a file it isn't shown is about that one, so it isn't asked about.
  */
 export async function askSecondLook(
   llm: LlmProvider,
@@ -375,10 +348,9 @@ export async function askSecondLook(
 ): Promise<string | null> {
   if (namesOtherFile(memory, files)) return null;
   const nonce = newNonce();
-  const reply = await llm.complete({
+  const reply = await completeShort(llm, {
     system: SECOND_LOOK,
     prompt: `The note that proved wrong:\n<other-${nonce}>\n${similar}\n</other-${nonce}>\n\n${changeText(change, nonce)}Current files:\n\n${excerpts(files, MAX_EXCERPT_CHARS, nonce).join("\n\n")}\n\nThe note to look at:\n<note-${nonce}>\n${memory}\n</note-${nonce}>`,
-    maxTokens: 500,
   });
   const v = parseReply(reply, secondLookSchema);
   if (!v?.wrong || !v.same || v.kind !== "fact") return null;
@@ -395,11 +367,10 @@ export async function askFollowsAgain(
   reason: string,
   files: FileState[],
 ): Promise<boolean> {
-  const reply = await askVerdict(
-    llm,
-    SYSTEM_OBJECTED,
-    buildRecheckPrompt(memory, reason, files),
-  );
+  const reply = await completeShort(llm, {
+    system: SYSTEM_OBJECTED,
+    prompt: buildRecheckPrompt(memory, reason, files),
+  });
   const v = parseReply(reply, z.object({ follows: z.boolean() }));
   if (!v) throw new UnusableReply("the model gave no verdict");
   return v.follows;

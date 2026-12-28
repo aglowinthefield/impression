@@ -12,7 +12,11 @@ import {
   planMemory,
   storeMemory,
 } from "./memories.js";
-import type { LlmProvider, Providers } from "./providers/index.js";
+import {
+  completeShort,
+  type LlmProvider,
+  type Providers,
+} from "./providers/index.js";
 import type { ScoredCandidate } from "./reconcile.js";
 import { isEmptyAfterScrub, scrub } from "./scrub.js";
 import { getExtractionFloor } from "./settings.js";
@@ -361,7 +365,8 @@ export interface ExtractSummary {
  * everything it keeps is a fact in that project: other projects the upload
  * names, practices and anchors don't apply to it. Every embedding and model
  * call is made before the writes start, so none runs inside the writer's
- * transaction.
+ * transaction. Throws when the reply was cut off, so a session that lost its
+ * memories that way counts as failed, not as one with nothing to keep.
  */
 export async function extractProposals(
   db: Db,
@@ -378,7 +383,7 @@ export async function extractProposals(
     targets.length ? targetsPrompt(targets) : "",
     `Transcript:\n${text}`,
   ];
-  const reply = await (input.llm ?? providers.llm).complete({
+  const reply = await completeShort(input.llm ?? providers.llm, {
     system: conversation
       ? CONVERSATION_SYSTEM
       : sessionSystem(text, {
@@ -386,7 +391,6 @@ export async function extractProposals(
           forms: input.forms,
         }),
     prompt: parts.filter(Boolean).join("\n\n"),
-    maxTokens: 2000,
     ...(input.signal ? { signal: input.signal } : {}),
   });
   const floor = await getExtractionFloor(db, input.owner);

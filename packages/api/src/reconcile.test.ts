@@ -1,9 +1,10 @@
 import { eq } from "drizzle-orm";
-import { afterAll, beforeAll, describe, expect, test } from "vitest";
+import { afterAll, beforeAll, describe, expect, test, vi } from "vitest";
 import { createApp } from "./app.js";
 import { createToken } from "./auth.js";
 import { memories } from "./db/schema.js";
-import { parseVerdict } from "./reconcile.js";
+import { decide, parseVerdict } from "./reconcile.js";
+import type { LlmProvider } from "./providers/index.js";
 import { createTestDb } from "./test-db.js";
 import { fakeProviders } from "./test-providers.js";
 
@@ -11,6 +12,34 @@ const cands = [
   { id: "a", content: "x" },
   { id: "b", content: "y" },
 ];
+
+describe("a dedup check that thinks at length", () => {
+  /** Its thinking and answer take `needs` tokens; a lower limit cuts it off. */
+  const thinker = (needs: number): LlmProvider => ({
+    model: "fake",
+    complete: async ({ maxTokens = 0, onCutOff }) => {
+      if (maxTokens >= needs) return '{"action":"supersede","ids":["a"]}';
+      onCutOff?.();
+      return "";
+    },
+  });
+
+  test("has room to answer", async () => {
+    expect(await decide(thinker(4000), "new", cands)).toEqual({
+      action: "supersede",
+      ids: ["a"],
+    });
+  });
+
+  test("still adds the memory when it is cut off, and logs it", async () => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    expect(await decide(thinker(1_000_000), "new", cands)).toEqual({
+      action: "add",
+    });
+    expect(log.mock.calls.flat().join(" ")).toContain("cut off");
+    log.mockRestore();
+  });
+});
 
 describe("parseVerdict", () => {
   test("reads JSON wrapped in prose or fences", () => {

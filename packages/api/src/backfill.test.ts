@@ -42,6 +42,8 @@ class FakeModel implements LlmProvider {
   /** The repo key the next reply files its memory under, if any. */
   nextProject: string | null = null;
   fail = false;
+  /** Cuts the next reply off, after its usage is recorded. */
+  cutOff = false;
   private held: {
     started: ReturnType<typeof deferred>;
     gate: ReturnType<typeof deferred>;
@@ -110,6 +112,11 @@ class FakeModel implements LlmProvider {
       inputTokens: 10_000,
       outputTokens: 1_000,
     });
+    if (this.cutOff) {
+      this.cutOff = false;
+      req.onCutOff?.();
+      return "";
+    }
     const content = this.next ?? `Fact ${n} zz${n}`;
     const project = this.nextProject;
     this.next = null;
@@ -437,6 +444,25 @@ describe("backfill extraction", () => {
       expect((await row(body.id))?.extractedAt).toBeInstanceOf(Date);
     },
   );
+
+  test("a cut-off piece isn't finished: it is counted, freed and can be tried again", async () => {
+    const { id } = (await upload("oz", "user: cut-off piece")).body;
+    model.cutOff = true;
+    expect((await extract("oz", id)).status).toBe(502);
+    expect(await row(id)).toMatchObject({
+      extractedAt: null,
+      extractingAt: null,
+    });
+    const plan = await call("oz", "POST", "/backfill/plan", {
+      project,
+      pieces: [],
+    });
+    expect(await plan.json()).toMatchObject({ spentUsd: 0.03 });
+    expect(await extract("oz", id)).toMatchObject({
+      status: 200,
+      body: { saved: 1 },
+    });
+  });
 
   test("refuses once the budget is reached mid-run, without extracting the rest", async () => {
     const ids: string[] = [];
