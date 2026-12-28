@@ -22,7 +22,7 @@ import {
   projectFor,
 } from "./access.js";
 import type { AuthEnv } from "./auth.js";
-import type { Db, Queryer } from "./db/client.js";
+import type { Db, Queryer, Tx } from "./db/client.js";
 import {
   anchors,
   conceptMemories,
@@ -242,6 +242,31 @@ export function toDto(m: MemoryRow, projectKey: string | null) {
 }
 
 const bad = (message: string) => ({ error: message });
+
+/** Drop summaries made for teammates before a memory or its membership disappears.
+ * Deleting the parent leaves its other subtopics in place, with no parent. */
+export async function removeTeamTopics(tx: Tx, affected: SQL) {
+  // Wait for groupings holding key-share locks, then read the memberships they saved.
+  await tx.execute(
+    sql`SELECT id FROM memories WHERE ${affected} ORDER BY id FOR UPDATE`,
+  );
+  await deleteTopicsAndAreas(tx, affected);
+}
+
+/** Deleting sibling topics can lock the same areas in different orders. Take
+ * this lock after the memory locks, never while waiting for a grouping to save. */
+export async function deleteTopicsAndAreas(tx: Tx, affected: SQL) {
+  await tx.execute(
+    sql`SELECT pg_advisory_xact_lock(0, hashtext('team-topics'))`,
+  );
+  await tx.execute(sql`
+    DELETE FROM concepts WHERE id IN (
+      SELECT unnest(ARRAY[concepts.id, concepts.parent_id])
+      FROM concepts JOIN concept_memories cm ON cm.concept_id = concepts.id
+      JOIN memories ON memories.id = cm.memory_id
+      WHERE concepts.owner <> memories.owner AND ${affected}
+    )`);
+}
 
 /**
  * Whether an end user's request would change a memory that is, or would become,
@@ -972,6 +997,8 @@ export function memoryRoutes(db: Db, providers: Providers) {
         // Deleted, or no longer what the edit started from, since it was read:
         // roll back, so a project made above goes too.
         if (!m) throw new MemoryGone();
+        if (fields.scope === "project" || move?.scope === "user")
+          await removeTeamTopics(tx, eq(memories.id, id));
         if (contentChanged)
           await logEvent(
             tx,
@@ -1151,6 +1178,7 @@ export function memoryRoutes(db: Db, providers: Providers) {
         // webhooks) before the delete cascades to the memory's other
         // deliveries. They carry `memory_id`, no foreign key, so they stay.
         await queueDeliveries(tx, "deleted", gone, { memoryId: id });
+        await removeTeamTopics(tx, eq(memories.id, id));
         await tx.delete(memories).where(eq(memories.id, id));
       });
       return c.body(null, 204);

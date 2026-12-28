@@ -15,13 +15,14 @@ import {
   userSettings,
   webhooks,
 } from "./db/schema.js";
+import { removeTeamTopics } from "./memories.js";
 
 /**
  * Deletes everything stored for one end user, `owner` being `<token>/<id>`, in
  * one transaction, and counts each kind. Their memories in every status go,
  * with the anchors, events, serves, concept links and webhook deliveries that
  * cascade from them. Usage records stay: they hold no text, and the spend cap
- * reads them. Team memories and other owners' rows are untouched.
+ * reads them. Other people's memories are untouched.
  */
 export async function forgetEndUser(db: Db, owner: string) {
   return db.transaction(async (tx) => {
@@ -76,6 +77,7 @@ export async function forgetEndUser(db: Db, owner: string) {
         ),
       )
       .returning({ id: proposals.id });
+    await removeTeamTopics(tx, eq(memories.owner, owner));
     const thought = await tx
       .delete(concepts)
       .where(eq(concepts.owner, owner))

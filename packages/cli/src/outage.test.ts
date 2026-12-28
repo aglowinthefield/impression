@@ -11,7 +11,7 @@ const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 const LINE = JSON.stringify({
   systemMessage:
-    "Impression hasn't loaded any memories for over an hour. To see why, run: npx @aglowinthefield/impression status",
+    "Impression hasn't loaded any memories for over an hour. In a trusted folder, run impression status. Not installed? npm i -g @aglowinthefield/impression",
 });
 
 const cwd = mkdtempSync(join(tmpdir(), "imp-outage-"));

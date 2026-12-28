@@ -7,7 +7,7 @@ import { claimRecheck } from "./recheck.js";
 const HOUR = 60 * 60 * 1000;
 
 const OUTAGE_NOTICE =
-  "Impression hasn't loaded any memories for over an hour. To see why, run: npx @aglowinthefield/impression status";
+  "Impression hasn't loaded any memories for over an hour. In a trusted folder, run impression status. Not installed? npm i -g @aglowinthefield/impression";
 
 /** Holds when session start first got no answer. Gone once the server answers. */
 const sincePath = () => join(dirname(configPath()), "failing-since");

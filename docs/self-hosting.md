@@ -36,6 +36,25 @@ npx @aglowinthefield/impression setup
 
 The [agent plugins](using-impression.md#agent-plugins) use the saved server and token. To work with teammates, [enable GitHub sign-in](#github-sign-in) rather than sharing your admin token. To run the API from source, follow the [development guide](development.md).
 
+### Connect to Postgres from another machine
+
+Compose publishes Postgres only on `127.0.0.1:54329`. Containers on the Compose network can still use `postgres:5432`.
+
+If another machine needs access, allow only trusted clients through your firewall. To also listen on a private network, put this in `docker-compose.override.yml` beside `docker-compose.yml`. Replace `10.8.0.1` with the server's private address and set `PG_PASSWORD` to a strong, URL-safe password.
+
+```yaml
+services:
+  postgres:
+    ports: ["10.8.0.1:54329:5432"]
+    environment:
+      POSTGRES_PASSWORD: ${PG_PASSWORD:?set PG_PASSWORD}
+  api:
+    environment:
+      DATABASE_URL: postgres://impression:${PG_PASSWORD:?set PG_PASSWORD}@postgres:5432/impression
+```
+
+On an existing database, the environment variable won't change the password. Before applying the override, run `docker compose exec postgres psql -U impression -c '\password impression'` and enter the same password. Then run `docker compose up -d`.
+
 ### Run admin commands
 
 This guide shows commands such as `admin waitlist list` as you would run them inside the container. From your own machine, use one of these forms:

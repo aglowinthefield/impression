@@ -14,13 +14,14 @@ RUN rm -rf /out/dist/eval /out/dist/test-*
 
 FROM node:24-slim
 WORKDIR /app/packages/api
-COPY --from=build /out/node_modules ./node_modules
-COPY --from=build /out/package.json ./
-COPY --from=build /out/dist ./dist
-COPY --from=build /out/drizzle/*.sql ./drizzle/
-COPY --from=build /out/drizzle/meta/_journal.json ./drizzle/meta/
-COPY --from=build /app/packages/web/dist /app/packages/web/dist
-COPY packages/api/admin /usr/local/bin/admin
+COPY --from=build --chown=node:node /out/node_modules ./node_modules
+COPY --from=build --chown=node:node /out/package.json ./
+COPY --from=build --chown=node:node /out/dist ./dist
+COPY --from=build --chown=node:node /out/drizzle/*.sql ./drizzle/
+COPY --from=build --chown=node:node /out/drizzle/meta/_journal.json ./drizzle/meta/
+COPY --from=build --chown=node:node /app/packages/web/dist /app/packages/web/dist
+COPY --chown=node:node packages/api/admin /usr/local/bin/admin
 ENV PORT=3000 NODE_ENV=production NODE_OPTIONS=--enable-source-maps
 EXPOSE 3000
+USER node
 CMD ["sh", "-c", "node dist/db/migrate-cli.js && exec node dist/index.js"]

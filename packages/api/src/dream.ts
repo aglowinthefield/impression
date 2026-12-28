@@ -13,6 +13,7 @@ import {
   memories,
 } from "./db/schema.js";
 import { lastDream, runDream } from "./dream-schedule.js";
+import { deleteTopicsAndAreas } from "./memories.js";
 import type { LlmProvider, Providers } from "./providers/index.js";
 
 /** Memory text shown to the model is cut to this, so one run stays one call. */
@@ -376,42 +377,32 @@ async function loadMemories(
   }));
 }
 
-async function loadConcepts(
-  db: Db,
-  projectId: string,
-  owner: string,
-): Promise<ExistingConcept[]> {
-  const rows = await db
-    .select()
+async function loadConcepts(db: Db, projectId: string, owner: string) {
+  // Read each topic and its sources together: unsharing can remove both at once.
+  return db
+    .select({
+      id: concepts.id,
+      parentId: concepts.parentId,
+      name: concepts.name,
+      summary: concepts.summary,
+      hasTeammateMemory: sql<boolean>`count(*) filter (where ${memories.owner} <> ${owner}) > 0`,
+      memoryIds: sql<
+        string[]
+      >`array_remove(array_agg(${conceptMemories.memoryId}), null)`,
+    })
     .from(concepts)
+    .leftJoin(conceptMemories, eq(conceptMemories.conceptId, concepts.id))
+    .leftJoin(memories, eq(memories.id, conceptMemories.memoryId))
     .where(and(eq(concepts.projectId, projectId), eq(concepts.owner, owner)))
+    .groupBy(concepts.id)
     .orderBy(concepts.createdAt, concepts.id);
-  if (!rows.length) return [];
-  const members = await db
-    .select()
-    .from(conceptMemories)
-    .where(
-      inArray(
-        conceptMemories.conceptId,
-        rows.map((r) => r.id),
-      ),
-    );
-  return rows.map((r) => ({
-    id: r.id,
-    parentId: r.parentId,
-    name: r.name,
-    summary: r.summary,
-    memoryIds: members
-      .filter((m) => m.conceptId === r.id)
-      .map((m) => m.memoryId),
-  }));
 }
 
 /** A run that couldn't produce concepts. `status` is the HTTP status to answer with. */
 export class DreamError extends Error {
   constructor(
     message: string,
-    readonly status: 422 | 502 = 502,
+    readonly status: 409 | 422 | 429 | 502 = 502,
   ) {
     super(message);
   }
@@ -426,7 +417,7 @@ const MAX_REPLY_TOKENS = 64_000;
  * The longest one reply may take, so a stuck one can't hold up everyone else's
  * runs. Anthropic's SDK allows an hour for 128k tokens; this is the same pace.
  */
-const REPLY_DEADLINE_MS = 30 * 60_000;
+export const REPLY_DEADLINE_MS = 30 * 60_000;
 
 /** Asks the model for a plan. Throws on a provider error, a late or cut-off reply, or one that isn't a plan. */
 export async function askDream(
@@ -480,7 +471,14 @@ export async function dream(
       422,
     );
   }
-  const existing = await loadConcepts(db, projectId, owner);
+  // An older server may have stopped sharing a memory after the cleanup migration.
+  await db.transaction((tx) =>
+    deleteTopicsAndAreas(
+      tx,
+      sql`${concepts.owner} = ${owner} AND ${concepts.projectId} = ${projectId} AND ${memories.scope} <> 'team'`,
+    ),
+  );
+  const previous = await loadConcepts(db, projectId, owner);
   if (!mems.length) {
     await db
       .delete(concepts)
@@ -490,14 +488,22 @@ export async function dream(
       concepts: 0,
       created: 0,
       kept: 0,
-      removed: existing.length,
+      removed: previous.length,
       uncategorized: 0,
     };
   }
+  // Never reuse text from a teammate's memory: if the plan drops its link,
+  // a later unshare can no longer find the topic or its area.
+  const refresh = new Set(
+    previous
+      .filter((c) => c.hasTeammateMemory)
+      .flatMap((c) => [c.id, c.parentId]),
+  );
+  const existing = previous.filter((c) => !refresh.has(c.id));
   const { prompt, memoryRefs, conceptRefs } = buildDreamPrompt(mems, existing);
   const plan = await askDream(llm, prompt);
   const resolved = resolvePlan(plan, memoryRefs, existing, conceptRefs);
-  if (existing.length && !resolved.concepts.length)
+  if (previous.length && !resolved.concepts.length)
     throw new DreamError("the model's plan would leave no concepts");
 
   return db.transaction(async (tx) => {
@@ -505,6 +511,30 @@ export async function dream(
     await tx.execute(
       sql`select pg_advisory_xact_lock(hashtext(${`dream:${projectId}:${owner}`}))`,
     );
+    // Check even sources omitted from the plan. Lock before writing topics, so
+    // an unshare or hard delete either wins here or sees the new memberships.
+    const sources = new Set([
+      ...memoryRefs.values(),
+      ...previous.flatMap((e) => e.memoryIds),
+    ]);
+    const isSource = inArray(memories.id, [...sources]);
+    await tx
+      .select({ id: memories.id })
+      .from(memories)
+      .where(isSource)
+      .orderBy(memories.id)
+      .for("key share");
+    // A lock that had to wait for an unshare can still see the old scope.
+    // Read visibility in a fresh snapshot while holding the locks.
+    const readable = await tx.$count(
+      memories,
+      and(isSource, or(eq(memories.scope, "team"), eq(memories.owner, owner))),
+    );
+    if (readable !== sources.size)
+      throw new DreamError(
+        "A memory became private or was deleted during grouping. Please try again.",
+        409,
+      );
     const current = new Set(
       (
         await tx
@@ -574,23 +604,7 @@ export async function dream(
         memoryId,
       })),
     );
-    // A memory can be retired between load and write; skip rows whose memory is gone.
-    if (memberRows.length) {
-      const alive = new Set(
-        (
-          await tx
-            .select({ id: memories.id })
-            .from(memories)
-            .where(
-              inArray(memories.id, [
-                ...new Set(memberRows.map((r) => r.memoryId)),
-              ]),
-            )
-        ).map((r) => r.id),
-      );
-      const rows = memberRows.filter((r) => alive.has(r.memoryId));
-      if (rows.length) await tx.insert(conceptMemories).values(rows);
-    }
+    if (memberRows.length) await tx.insert(conceptMemories).values(memberRows);
     const linkRows = resolved.links.map(([a, b]) => {
       const x = idOf.get(a) as string;
       const y = idOf.get(b) as string;

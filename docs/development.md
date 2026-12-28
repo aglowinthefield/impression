@@ -10,7 +10,7 @@ pnpm install
 pnpm lint && pnpm typecheck && pnpm test
 ```
 
-The API tests start the Compose `postgres` service on port `54329` if needed. They create and drop their own databases. To use another Postgres instance, set `DATABASE_URL` and use a role that can create databases with pgvector.
+The API tests start the Compose `postgres` service on `127.0.0.1:54329` if needed. They create and drop their own databases. To use another Postgres instance, set `DATABASE_URL` and use a role that can create databases with pgvector.
 
 ### Start the API and dashboard
 

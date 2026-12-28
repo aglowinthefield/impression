@@ -2,17 +2,19 @@ import { and, desc, eq, isNotNull, sql } from "drizzle-orm";
 import type { Db, Tx } from "./db/client.js";
 import { apiTokens, dreamRuns, memories } from "./db/schema.js";
 import {
+  DreamError,
   type DreamResult,
   dream,
   isGrouped,
   MAX_DREAM_MEMORIES,
   notPractice,
+  REPLY_DEADLINE_MS,
 } from "./dream.js";
 import type { LlmProvider, ModelUsage } from "./providers/index.js";
 import { startSweeps } from "./sweep-timer.js";
 import { costMicros, withUsageContext } from "./usage.js";
 
-export type DreamTrigger = "manual" | "daily";
+export type DreamTrigger = "manual" | "daily" | "admin";
 
 /** Fewer memories than this aren't worth grouping. */
 export const MIN_DREAM_MEMORIES = 8;
@@ -22,14 +24,39 @@ export const MIN_DREAM_MEMORIES = 8;
  */
 export const SWEEP_MS = 60_000;
 
+const MANUAL_LIMIT = 10;
+const claimLock = sql`select pg_advisory_xact_lock(hashtext('dream-schedule'))`;
+
+/** Called under claimLock. The claim commits before the model is asked. */
 async function startRun(
-  db: Db | Tx,
+  tx: Tx,
   llm: LlmProvider,
   projectId: string,
   owner: string,
   trigger: DreamTrigger,
 ): Promise<string> {
-  const [run] = await db
+  if (trigger !== "daily") {
+    // Allow a minute beyond the reply deadline, then treat an unfinished run as abandoned.
+    const [recent] = await tx.execute<{
+      running: boolean | null;
+      manual: number;
+    }>(sql`
+      select bool_or(project_id = ${projectId} and finished_at is null
+        and started_at > now() - ${REPLY_DEADLINE_MS + 60_000} * interval '1 millisecond') as running,
+        count(*) filter (where trigger = 'manual')::int as manual
+      from dream_runs where owner = ${owner} and started_at > now() - interval '24 hours'`);
+    if (recent?.running)
+      throw new DreamError(
+        "Impression is already grouping your memories in this project.",
+        409,
+      );
+    if (trigger === "manual" && recent && recent.manual >= MANUAL_LIMIT)
+      throw new DreamError(
+        `You can use Regroup ${MANUAL_LIMIT} times in 24 hours across all projects. Try again later.`,
+        429,
+      );
+  }
+  const [run] = await tx
     .insert(dreamRuns)
     .values({ projectId, owner, trigger, model: llm.model })
     .returning({ id: dreamRuns.id });
@@ -52,7 +79,11 @@ export async function runDream(
   startedRun?: string,
 ): Promise<DreamResult> {
   const runId =
-    startedRun ?? (await startRun(db, llm, projectId, owner, trigger));
+    startedRun ??
+    (await db.transaction(async (tx) => {
+      await tx.execute(claimLock);
+      return startRun(tx, llm, projectId, owner, trigger);
+    }));
   const tally: ModelUsage[] = [];
   const cost = () => {
     const each = tally.map(costMicros);
@@ -141,7 +172,7 @@ export async function dueDreams(
       order by started_at desc limit 1
     ) last on true
     left join lateral (
-      select started_at, memories from dream_runs
+      select started_at, memories, concepts from dream_runs
       where project_id = p.project_id and owner = p.owner and ${succeeded}
       order by started_at desc limit 1
     ) last_ok on true
@@ -149,7 +180,10 @@ export async function dueDreams(
       and (last.started_at is null
         or (last.ok and p.n >= 2 * last.memories)
         or (last.started_at < now() - interval '1 day'
-          and (p.n is distinct from last_ok.memories or p.changed > last_ok.started_at)))
+          and (p.n is distinct from last_ok.memories or p.changed > last_ok.started_at
+            -- Unsharing a retired memory can remove a topic without changing the live count.
+            or last_ok.concepts > (select count(*) from concepts c
+              where c.project_id = p.project_id and c.owner = p.owner))))
   `);
   return rows.map((r) => ({ projectId: r.project_id, owner: r.owner }));
 }
@@ -164,9 +198,7 @@ export async function sweepDreams(db: Db, llm: LlmProvider): Promise<number> {
   for (const d of await dueDreams(db)) {
     try {
       const run = await db.transaction(async (tx) => {
-        await tx.execute(
-          sql`select pg_advisory_xact_lock(hashtext('dream-schedule'))`,
-        );
+        await tx.execute(claimLock);
         const stillDue = (await dueDreams(tx)).some(
           (o) => o.projectId === d.projectId && o.owner === d.owner,
         );

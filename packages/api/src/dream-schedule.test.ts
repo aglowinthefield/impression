@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { eq, sql } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, expect, test } from "vitest";
 import { createDb } from "./db/client.js";
@@ -157,6 +158,15 @@ test("nothing changed means no run, however old the last one", async () => {
   expect(await due()).toEqual(["alice"]);
 });
 
+test("removing a topic makes grouping due the next day even if the live count stayed the same", async () => {
+  await add(10, "alice", { updatedAt: ago(50) });
+  await runDream(t.db, llm, projectId, "alice", "manual");
+  await t.db.delete(concepts);
+  expect(await due()).toEqual([]);
+  await t.db.update(dreamRuns).set({ startedAt: ago(25) });
+  expect(await due()).toEqual(["alice"]);
+});
+
 test("a failed or killed run waits a day too, but doesn't count as done", async () => {
   await add(10);
   await t.db.update(memories).set({ updatedAt: ago(40) });
@@ -208,6 +218,41 @@ test("a failed run is recorded with its error", async () => {
   const [row] = await t.db.select().from(dreamRuns);
   expect(row?.error).toBeTruthy();
   expect(row?.finishedAt).toBeInstanceOf(Date);
+});
+
+test("admin db:dream leaves all ten manual runs available", async () => {
+  // No memories, so the real command needs no model call.
+  execFileSync(
+    process.execPath,
+    ["--import", "tsx", "src/dream-cli.ts", "github.com/acme/sched", "alice"],
+    {
+      env: {
+        DATABASE_URL: t.url,
+        OPENAI_API_KEY: "unused",
+        ANTHROPIC_API_KEY: "unused",
+      },
+    },
+  );
+  for (let i = 0; i < 10; i++)
+    await runDream(t.db, llm, projectId, "alice", "manual");
+  expect(await t.db.select().from(dreamRuns)).toHaveLength(11);
+});
+
+test("a running scheduled grouping blocks Regroup, but an abandoned one expires", async () => {
+  await add(8);
+  await t.db.insert(dreamRuns).values({
+    projectId,
+    owner: "alice",
+    model: "fake",
+    trigger: "daily",
+    startedAt: ago(0.5),
+  });
+  const manual = () => runDream(t.db, llm, projectId, "alice", "manual");
+  await expect(manual()).rejects.toMatchObject({ status: 409 });
+  await t.db
+    .update(dreamRuns)
+    .set({ startedAt: sql`now() - interval '32 minutes'` });
+  expect((await manual()).concepts).toBe(1);
 });
 
 test("a sweep runs what's due and keeps going past a failure", async () => {
