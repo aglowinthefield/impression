@@ -385,8 +385,7 @@ async function loadConcepts(db: Db, projectId: string, owner: string) {
       parentId: concepts.parentId,
       name: concepts.name,
       summary: concepts.summary,
-      hasRetiredSharedMemory: sql<boolean>`count(*) filter (
-        where ${memories.status} = 'retired' and ${memories.owner} <> ${owner}) > 0`,
+      hasTeammateMemory: sql<boolean>`count(*) filter (where ${memories.owner} <> ${owner}) > 0`,
       memoryIds: sql<
         string[]
       >`array_remove(array_agg(${conceptMemories.memoryId}), null)`,
@@ -493,11 +492,11 @@ export async function dream(
       uncategorized: 0,
     };
   }
-  // A retired member loses its link on regrouping. If a teammate later stops
-  // sharing it, we could no longer tell which names and summaries to remove.
+  // Never reuse text from a teammate's memory: if the plan drops its link,
+  // a later unshare can no longer find the topic or its area.
   const refresh = new Set(
     previous
-      .filter((c) => c.hasRetiredSharedMemory)
+      .filter((c) => c.hasTeammateMemory)
       .flatMap((c) => [c.id, c.parentId]),
   );
   const existing = previous.filter((c) => !refresh.has(c.id));
@@ -518,18 +517,20 @@ export async function dream(
       ...memoryRefs.values(),
       ...previous.flatMap((e) => e.memoryIds),
     ]);
-    const readable = await tx
+    const isSource = inArray(memories.id, [...sources]);
+    await tx
       .select({ id: memories.id })
       .from(memories)
-      .where(
-        and(
-          inArray(memories.id, [...sources]),
-          or(eq(memories.scope, "team"), eq(memories.owner, owner)),
-        ),
-      )
+      .where(isSource)
       .orderBy(memories.id)
       .for("key share");
-    if (readable.length !== sources.size)
+    // A lock that had to wait for an unshare can still see the old scope.
+    // Read visibility in a fresh snapshot while holding the locks.
+    const readable = await tx.$count(
+      memories,
+      and(isSource, or(eq(memories.scope, "team"), eq(memories.owner, owner))),
+    );
+    if (readable !== sources.size)
       throw new DreamError(
         "A memory became private or was deleted during grouping. Please try again.",
         409,

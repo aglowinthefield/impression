@@ -27,6 +27,7 @@ import {
   parseDream,
   resolvePlan,
 } from "./dream.js";
+import { removeTeamTopics } from "./memories.js";
 import type { LlmProvider } from "./providers/index.js";
 import { createTestDb } from "./test-db.js";
 import { fakeProviders } from "./test-providers.js";
@@ -684,6 +685,12 @@ describe("POST /api/dream", () => {
       body: JSON.stringify({ scope: "project" }),
     });
 
+  const hardDelete = (id: string) =>
+    app.request(`/api/memories/${id}?hard=true`, {
+      method: "DELETE",
+      headers: { authorization: `Bearer ${bob}` },
+    });
+
   async function shippingTopics(owner = "bob") {
     await t.db.delete(concepts);
     const [p] = await t.db
@@ -732,13 +739,13 @@ describe("POST /api/dream", () => {
     return { id, projectId };
   }
 
-  async function regroupAfterRetirement(owner: string) {
+  async function regroupWithoutChecklist(
+    owner: string,
+    status: "active" | "retired" | "superseded",
+  ) {
     const { id } = await shippingTopics(owner);
     const before = await conceptsOf("alice");
-    await t.db
-      .update(memories)
-      .set({ status: "retired" })
-      .where(eq(memories.id, id));
+    await t.db.update(memories).set({ status }).where(eq(memories.id, id));
     reply = (p) =>
       JSON.stringify({
         concepts: [
@@ -756,7 +763,10 @@ describe("POST /api/dream", () => {
   }
 
   test("a retired member of your own still allows a match", async () => {
-    const { before, result } = await regroupAfterRetirement("alice");
+    const { before, result } = await regroupWithoutChecklist(
+      "alice",
+      "retired",
+    );
     expect(result.status).toBe(200);
     expect(prompts.at(-1)).toContain("Before releasing");
     const old = before.find((c) => c.name === "Deployments")!;
@@ -769,18 +779,25 @@ describe("POST /api/dream", () => {
     );
   });
 
-  test("a retired teammate's memory leaves no old summary behind when regrouping drops its link", async () => {
-    const { id, result } = await regroupAfterRetirement("bob");
-    expect(result.status).toBe(200);
-    expect(prompts.at(-1)).not.toMatch(
-      /Shipping|Release process|Deployments|Before releasing/,
-    );
-    expect((await unshare(id)).status).toBe(200);
-    expect(await conceptsOf("alice")).toMatchObject([
-      { name: "Hooks", summary: "" },
-      { name: "Releases", summary: "" },
-    ]);
-  });
+  test.each([
+    ["active", unshare],
+    ["superseded", hardDelete],
+    ["retired", unshare],
+  ] as const)(
+    "omitting a teammate's %s memory rebuilds its topic and area",
+    async (status, remove) => {
+      const { id, result } = await regroupWithoutChecklist("bob", status);
+      expect((await remove(id)).ok).toBe(true);
+      expect(await result.json()).toMatchObject({ created: 2, kept: 0 });
+      expect(prompts.at(-1)).not.toMatch(
+        /Shipping|Release process|Deployments|Before releasing/,
+      );
+      expect(await conceptsOf("alice")).toMatchObject([
+        { name: "Hooks", summary: "" },
+        { name: "Releases", summary: "" },
+      ]);
+    },
+  );
 
   test("a private member left by an older server is cleaned up before the next model call", async () => {
     const { id } = await shippingTopics();
@@ -862,7 +879,7 @@ describe("POST /api/dream", () => {
       expect(await (await get(lane)).json()).toEqual({
         summary: "Release process",
       });
-      // The model already saw the old summary. It must not write it back.
+      // The model already saw the shared memory. It must not write it back.
       reply = async (p) => {
         if (change === "migration") {
           await t.db
@@ -871,11 +888,7 @@ describe("POST /api/dream", () => {
             .where(eq(memories.id, id));
           await t.sql.file("drizzle/0028_private_topics.sql");
         } else if (change === "unshare") await unshare(id);
-        else
-          await app.request(`/api/memories/${id}?hard=true`, {
-            method: "DELETE",
-            headers: { authorization: `Bearer ${bob}` },
-          });
+        else await hardDelete(id);
         return JSON.stringify({
           concepts: [
             { ref: "c1", name: "Shipping", memories: [ref(p, "hook")] },
@@ -883,7 +896,7 @@ describe("POST /api/dream", () => {
         });
       };
       expect((await dreamCall()).status).toBe(409);
-      expect(prompts.at(-1)).toContain("Before releasing");
+      expect(prompts.at(-1)).toContain("Release checklist");
       expect(await conceptsOf("bob")).toMatchObject([{ name: "Mine" }]);
       expect(await conceptsOf("alice")).toMatchObject([
         { name: "Login", parentId: null },
@@ -909,15 +922,36 @@ describe("POST /api/dream", () => {
     },
   );
 
+  const waiting = (query: string) =>
+    vi.waitFor(async () => {
+      const rows = await t.db.execute(
+        sql`SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND query ILIKE ${query}`,
+      );
+      expect(rows).toHaveLength(1);
+    });
+
+  test("a save waiting for an unshare sees the private scope after it gets the lock", async () => {
+    const { id } = await shippingTopics();
+    const plan = reply;
+    const [group] = await t.db.transaction(async (tx) => {
+      reply = async (p) => {
+        const affected = eq(memories.id, id);
+        await tx.update(memories).set({ scope: "project" }).where(affected);
+        await removeTeamTopics(tx, affected);
+        return plan(p);
+      };
+      const group = dreamCall();
+      await waiting("%memories%for key share%");
+      return [group] as const;
+    });
+    expect((await group).status).toBe(409);
+    expect(await conceptsOf("alice")).toMatchObject([
+      { name: "Login", parentId: null },
+    ]);
+  });
+
   test("unsharing during the save waits for the new membership before removing the topic", async () => {
     await t.db.delete(concepts);
-    const waiting = (query: string) =>
-      vi.waitFor(async () => {
-        const rows = await t.db.execute(
-          sql`SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND query ILIKE ${query}`,
-        );
-        expect(rows).toHaveLength(1);
-      });
     const [group, change] = await t.db.transaction(async (tx) => {
       reply = async (p) => {
         await tx.execute(sql`LOCK TABLE concepts IN SHARE MODE`);
