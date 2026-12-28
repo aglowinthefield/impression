@@ -1345,7 +1345,7 @@ describe("the second look", () => {
   });
 
   test("matching repeated references in deep folders stays quick", async () => {
-    const complete = vi.fn(async () => answer());
+    const complete = vi.fn<() => Promise<string>>(async () => answer());
     const deep = { path: `${"src/".repeat(2000)}retry.ts`, content: null };
     const start = performance.now();
     await askSecondLook(
