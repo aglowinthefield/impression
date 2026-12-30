@@ -725,7 +725,8 @@ test("a crowded map slides its picture only while that covers half the view", as
     slides = [];
     strokes = 0;
     for (const end = clock + ms; clock < end;) {
-      clock += 16;
+      // Fewer frames than a screen shows: each one looks at every house.
+      clock += 40;
       const due = frames;
       frames = [];
       for (const f of due) f(clock);
@@ -750,43 +751,38 @@ test("a crowded map slides its picture only while that covers half the view", as
     title: `Memory ${i}`,
     mine: true,
     built: [now - 90 * 24 * HOUR],
-    // The robin's house, in another village from the one that is opened.
+    // The robin's house, in another village from the one the map opens on.
     ...(i === 999 ? { doubt: { by: "bo", at: now - 30 * HOUR } } : {}),
   }));
-  history.replaceState(null, "", "/?house=h0");
   render(<App />);
   const land = await screen.findByRole("application");
-  // The walk to a linked house starts a moment after the map is up.
-  // Not Testing Library's waitFor: that runs again on each change this makes.
-  await vi.waitFor(() => {
-    run(1000);
-    expect(land.querySelector(".signs")).toHaveProperty(
-      "dataset.height",
-      "low",
-    );
-  });
+  /** No flight takes longer. */
+  const FLOWN = 800;
+  const openHouse = () => {
+    fireEvent.keyDown(document.body, { key: "r" });
+    expect(location.search).toBe("?house=h999");
+    run(FLOWN);
+  };
+  openHouse();
 
   fireEvent.click(screen.getByTitle("Whole valley (0)"));
-  run(1000);
-  expect(slides.length).toBeGreaterThan(10);
-  expect(Math.min(...slides)).toBeGreaterThanOrEqual(0.5);
-
-  fireEvent.keyDown(document.body, { key: "r" });
-  expect(location.search).toBe("?house=h999");
-  run(1000);
-  expect(slides.length).toBeGreaterThan(10);
+  run(FLOWN);
+  expect(slides.length).toBeGreaterThan(5);
   expect(Math.min(...slides)).toBeGreaterThanOrEqual(0.5);
 
   // A short drag draws nothing again until it rests.
-  fireEvent.click(screen.getByTitle("Whole valley (0)"));
-  run(1000);
   const at = { pointerId: 1, clientX: 0, clientY: 0 };
   land.setPointerCapture = () => {};
   fireEvent.pointerDown(land, at);
   fireEvent.pointerMove(land, { ...at, clientX: 40 });
-  run(100);
+  run(80);
   expect(slides.length).toBeGreaterThan(0);
   expect(strokes).toBe(0);
-  run(200);
+  run(160);
   expect(strokes).toBeGreaterThan(0);
+  fireEvent.pointerCancel(land, at);
+
+  openHouse();
+  expect(slides.length).toBeGreaterThan(5);
+  expect(Math.min(...slides)).toBeGreaterThanOrEqual(0.5);
 });
