@@ -321,7 +321,7 @@ export function MapView({
     let frame = 0;
     let beatWas = -1;
     // The last full drawing. A crowded map slides this along while the view moves,
-    // and is drawn properly once it rests.
+    // and is drawn properly once it rests or this covers too little of the view.
     const photo = document.createElement("canvas");
     let taken: { c: Camera; scene: Scene } | null = null;
 
@@ -361,9 +361,27 @@ export function MapView({
       const { scene, selected, hover, trails, data } = live.current;
       const p = scene.palette;
       if (stale.current) {
-        const slide =
-          taken && taken.scene === scene && now - swept.current < 140;
-        if (slide && taken) {
+        const covers = (photo: Camera) => covered(photo, c, w, h) >= 0.5;
+        const moving =
+          taken?.scene === scene && now - swept.current < 140 ? taken : null;
+        const slide = moving && covers(moving.c);
+        // On a long flight the end is drawn early. It covers more of the way than a
+        // drawing of any one moment, and from high up it is quicker to draw.
+        const to = flight.current?.to;
+        const ahead = moving && !slide && to && covers(to) ? to : null;
+        if (!slide) {
+          stale.current = ahead !== null;
+          const view = ahead ?? c;
+          const crowded = drawLand(lctx, scene, view, w, h) > 400;
+          taken = null;
+          if (crowded || ahead) {
+            photo.width = lc.width;
+            photo.height = lc.height;
+            photo.getContext("2d")?.drawImage(lc, 0, 0);
+            taken = { c: { ...view }, scene };
+          }
+        }
+        if (taken && (slide || ahead)) {
           const by = c.z / taken.c.z;
           lctx.setTransform(1, 0, 0, 1, 0, 0);
           lctx.globalAlpha = 1;
@@ -378,16 +396,6 @@ export function MapView({
             lc.width * by,
             lc.height * by,
           );
-        } else {
-          stale.current = false;
-          const crowded = drawLand(lctx, scene, c, w, h) > 400;
-          taken = null;
-          if (crowded) {
-            photo.width = lc.width;
-            photo.height = lc.height;
-            photo.getContext("2d")?.drawImage(lc, 0, 0);
-            taken = { c: { ...c }, scene };
-          }
         }
         if (
           signs.current &&
@@ -795,6 +803,17 @@ export function MapView({
       </p>
     </div>
   );
+}
+
+/** How much of the view a picture taken from another one covers, from 0 to 1. */
+function covered(photo: Camera, c: Camera, w: number, h: number) {
+  const along = (off: number, size: number) => {
+    const half = size / 2 / c.z;
+    const reach = size / 2 / photo.z;
+    const over = Math.min(half, off + reach) - Math.max(-half, off - reach);
+    return Math.max(0, over) / (half * 2);
+  };
+  return along(photo.x - c.x, w) * along(photo.y - c.y, h);
 }
 
 /** Which way a lane is going where it ends. */

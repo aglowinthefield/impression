@@ -676,3 +676,113 @@ test("with reduced motion the robin is there at once", () => {
   expect(birdAt(bird, 300, false).flying).toBe(true);
   expect(birdAt(bird, 300, true)).toEqual({ at: to, flying: false });
 });
+
+test("a crowded map slides its picture only while that covers half the view", async () => {
+  vi.stubGlobal("matchMedia", () => ({
+    matches: false,
+    addEventListener() {},
+    removeEventListener() {},
+  }));
+  vi.stubGlobal("Path2D", class {});
+  let clock = 1000;
+  let frames: FrameRequestCallback[] = [];
+  vi.spyOn(performance, "now").mockImplementation(() => clock);
+  vi.stubGlobal("requestAnimationFrame", (f: FrameRequestCallback) =>
+    frames.push(f),
+  );
+  vi.stubGlobal("cancelAnimationFrame", () => {});
+  /** How much of the land each frame's slid picture covered. */
+  let slides: number[] = [];
+  /** Lines drawn on the land itself. */
+  let strokes = 0;
+  const inks = new WeakMap<HTMLCanvasElement, unknown>();
+  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation(
+    function (this: HTMLCanvasElement) {
+      if (inks.has(this)) return inks.get(this) as null;
+      // Looked up once: thousands of lines are drawn, and each lookup is slow.
+      const isLand = this === document.querySelector(".land canvas");
+      const known: Record<string, unknown> = {
+        canvas: this,
+        stroke: () => {
+          if (isLand) strokes++;
+        },
+        drawImage: (_: unknown, x: number, y: number, w = 0, h = 0) => {
+          if (!isLand) return;
+          const over = (at: number, size: number, all: number) =>
+            Math.max(0, Math.min(all, at + size) - Math.max(0, at)) / all;
+          slides.push(over(x, w, this.width) * over(y, h, this.height));
+        },
+      };
+      const ink = new Proxy(known, {
+        get: (o, k: string) => o[k] ?? (() => {}),
+        set: () => true,
+      });
+      inks.set(this, ink);
+      return ink as unknown as null;
+    },
+  );
+  const run = (ms: number) => {
+    slides = [];
+    strokes = 0;
+    for (const end = clock + ms; clock < end;) {
+      // Fewer frames than a screen shows: each one looks at every house.
+      clock += 40;
+      const due = frames;
+      frames = [];
+      for (const f of due) f(clock);
+    }
+  };
+
+  map.projects = [0, 1, 2, 3, 4].map((i) => ({
+    id: `p${i}`,
+    key: `github.com/acme/v${i}`,
+    name: `acme/v${i}`,
+  }));
+  map.concepts = Array.from({ length: 50 }, (_, i) => ({
+    id: `c${i}`,
+    project: i % 5,
+    name: `Topic ${i}`,
+    at: 0,
+  }));
+  map.houses = Array.from({ length: 1000 }, (_, i) => ({
+    id: `h${i}`,
+    project: i % 5,
+    concept: i % 50,
+    title: `Memory ${i}`,
+    mine: true,
+    built: [now - 90 * 24 * HOUR],
+    // The robin's house, in another village from the one the map opens on.
+    ...(i === 999 ? { doubt: { by: "bo", at: now - 30 * HOUR } } : {}),
+  }));
+  render(<App />);
+  const land = await screen.findByRole("application");
+  /** No flight takes longer. */
+  const FLOWN = 800;
+  const openHouse = () => {
+    fireEvent.keyDown(document.body, { key: "r" });
+    expect(location.search).toBe("?house=h999");
+    run(FLOWN);
+  };
+  openHouse();
+
+  fireEvent.click(screen.getByTitle("Whole valley (0)"));
+  run(FLOWN);
+  expect(slides.length).toBeGreaterThan(5);
+  expect(Math.min(...slides)).toBeGreaterThanOrEqual(0.5);
+
+  // A short drag draws nothing again until it rests.
+  const at = { pointerId: 1, clientX: 0, clientY: 0 };
+  land.setPointerCapture = () => {};
+  fireEvent.pointerDown(land, at);
+  fireEvent.pointerMove(land, { ...at, clientX: 40 });
+  run(80);
+  expect(slides.length).toBeGreaterThan(0);
+  expect(strokes).toBe(0);
+  run(160);
+  expect(strokes).toBeGreaterThan(0);
+  fireEvent.pointerCancel(land, at);
+
+  openHouse();
+  expect(slides.length).toBeGreaterThan(5);
+  expect(Math.min(...slides)).toBeGreaterThanOrEqual(0.5);
+});
