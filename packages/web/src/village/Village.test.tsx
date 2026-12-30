@@ -698,28 +698,27 @@ test("a crowded map slides its picture only while that covers half the view", as
   const inks = new WeakMap<HTMLCanvasElement, unknown>();
   vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation(
     function (this: HTMLCanvasElement) {
-      const isLand = () => this === document.querySelector(".land canvas");
+      if (inks.has(this)) return inks.get(this) as null;
+      // Looked up once: thousands of lines are drawn, and each lookup is slow.
+      const isLand = this === document.querySelector(".land canvas");
       const known: Record<string, unknown> = {
         canvas: this,
         stroke: () => {
-          if (isLand()) strokes++;
+          if (isLand) strokes++;
         },
         drawImage: (_: unknown, x: number, y: number, w = 0, h = 0) => {
-          if (!isLand()) return;
+          if (!isLand) return;
           const over = (at: number, size: number, all: number) =>
             Math.max(0, Math.min(all, at + size) - Math.max(0, at)) / all;
           slides.push(over(x, w, this.width) * over(y, h, this.height));
         },
       };
-      if (!inks.has(this))
-        inks.set(
-          this,
-          new Proxy(known, {
-            get: (o, k: string) => o[k] ?? (() => {}),
-            set: () => true,
-          }),
-        );
-      return inks.get(this) as null;
+      const ink = new Proxy(known, {
+        get: (o, k: string) => o[k] ?? (() => {}),
+        set: () => true,
+      });
+      inks.set(this, ink);
+      return ink as unknown as null;
     },
   );
   const run = (ms: number) => {
