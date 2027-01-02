@@ -145,11 +145,15 @@ export function searchRoutes(db: Db, providers: Providers) {
       : sql`true`;
     const tsq = toTsQuery(q.query);
     /** The best matches among the memories `where` allows, best first. */
-    const best = async (where: SQL, onVectorError: (err: unknown) => void) => {
+    const best = async (
+      on: Pick<Db, "execute">,
+      where: SQL,
+      onVectorError: (err: unknown) => void,
+    ) => {
       let vectorRanks: { id: string; rank: number }[] = [];
       if (queryVector)
         try {
-          const rows = await db.execute<Ranked>(sql`
+          const rows = await on.execute<Ranked>(sql`
           SELECT m.id, m.status FROM memories m
           WHERE ${where} AND m.embedding IS NOT NULL
             AND 1 - (m.embedding <=> ${queryVector}::vector) >= ${minSimilarity}
@@ -161,7 +165,7 @@ export function searchRoutes(db: Db, providers: Providers) {
         }
       let textRanks: { id: string; rank: number }[] = [];
       if (tsq) {
-        const rows = await db.execute<Ranked>(sql`
+        const rows = await on.execute<Ranked>(sql`
         SELECT m.id, m.status FROM memories m
         WHERE ${where} AND ${textFloor} AND m.search @@ websearch_to_tsquery('english', ${tsq})
         ORDER BY ts_rank_cd(m.search, websearch_to_tsquery('english', ${tsq})) DESC, m.id
@@ -178,8 +182,8 @@ export function searchRoutes(db: Db, providers: Providers) {
         .slice(0, q.limit);
     };
     /** Only for show: a failure, or an answer slower than RECALL_LIMIT_MS, leaves it out. */
-    const recall = async () => {
-      if (!q.recall || !givenAtStart) return {};
+    const recall = async (on: Pick<Db, "execute">) => {
+      if (!givenAtStart) return {};
       const where = sql.join(
         [
           ...conds,
@@ -190,13 +194,13 @@ export function searchRoutes(db: Db, providers: Providers) {
         sql` AND `,
       );
       const ids = (
-        await best(where, (err) => {
+        await best(on, where, (err) => {
           throw err;
         })
       ).map(([id]) => id);
       if (!ids.length) return { recalled: [] };
       // The same conditions again, so one made private since isn't shown.
-      const rows = await db.execute<{ id: string; content: string }>(sql`
+      const rows = await on.execute<{ id: string; content: string }>(sql`
         SELECT m.id, m.content FROM memories m
         WHERE ${where} AND ${inArray(sql`m.id`, ids)}`);
       return {
@@ -205,7 +209,17 @@ export function searchRoutes(db: Db, providers: Providers) {
         ),
       };
     };
-    const recalling = recall().catch(() => ({}));
+    // Postgres stops each of its queries too, so a slow one doesn't outlive the search for long.
+    const recalling: Promise<object> = q.recall
+      ? db
+          .transaction(async (tx) => {
+            await tx.execute(
+              sql.raw(`SET LOCAL statement_timeout = ${RECALL_LIMIT_MS}`),
+            );
+            return recall(tx);
+          })
+          .catch(() => ({}))
+      : Promise.resolve({});
     const recalled = () =>
       Promise.race([
         recalling,
@@ -214,6 +228,7 @@ export function searchRoutes(db: Db, providers: Providers) {
         ),
       ]);
     const top = await best(
+      db,
       sql.join(
         givenAtStart ? [...conds, sql`NOT ${givenAtStart}`] : conds,
         sql` AND `,
