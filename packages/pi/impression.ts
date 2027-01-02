@@ -155,6 +155,27 @@ const FOUND_HEADER = "Memories from Impression that match this prompt:";
 const LATE_HEADER =
   "Memories from Impression that match the prompt before this, found after it started:";
 
+/** The remembered memory trails off after this many characters. */
+const THOUGHT_CHARS = 60;
+
+/**
+ * The footer while the agent works on a prompt that matched memories: how many, and the
+ * start of the best match. On one line and without control characters, since it's drawn
+ * in the terminal as is.
+ */
+function thought(lines: string[]): string {
+  const text = (lines[0] ?? "")
+    .slice(2)
+    .replace(/[\s\p{Cc}\p{Cf}]+/gu, " ")
+    .trim();
+  const chars = [...text];
+  const start =
+    chars.length > THOUGHT_CHARS
+      ? chars.slice(0, THOUGHT_CHARS).join("").trimEnd()
+      : text.replace(/\.+$/, "");
+  return `☁ ${lines.length} · ${start}…`;
+}
+
 const MCP_SCRIPT = local("../dist/impression-mcp.js", "../mcp/dist/bin.js");
 
 /** Replaced in tests, which hand in the CLI library from source. */
@@ -219,11 +240,28 @@ export default function (pi: ExtensionAPI, deps: Deps = { loadCli }) {
     hasUI: boolean;
     ui: { setStatus?(key: string, text: string | undefined): void };
   }) => {
-    if (ctx.hasUI && given > 0)
-      ctx.ui.setStatus?.(
-        "impression",
-        `Impression: ${given} ${given === 1 ? "memory" : "memories"} in this session`,
-      );
+    if (!ctx.hasUI) return;
+    ctx.ui.setStatus?.(
+      "impression",
+      given > 0
+        ? `Impression: ${given} ${given === 1 ? "memory" : "memories"} in this session`
+        : undefined,
+    );
+  };
+  /** Whether the agent is on a prompt, so a late answer can't leave its cloud behind. */
+  let working = false;
+  /** Shows what a search found as a cloud, memories the session already had included. */
+  const showThought = (
+    ctx: Parameters<typeof showGiven>[0],
+    found: string | null | undefined,
+  ) => {
+    const lines = memoryLines(found ?? "");
+    if (ctx.hasUI && working && lines.length)
+      ctx.ui.setStatus?.("impression", thought(lines));
+  };
+  const settle = (ctx: Parameters<typeof showGiven>[0]) => {
+    working = false;
+    showGiven(ctx);
   };
   let injected = false;
   const seen = new Set<string>();
@@ -359,7 +397,6 @@ export default function (pi: ExtensionAPI, deps: Deps = { loadCli }) {
 
   /** What a search found that this session wasn't given yet, as text for the agent. */
   const unseen = (
-    ctx: Parameters<typeof showGiven>[0],
     header: string,
     found: string | null | undefined,
   ): string | null => {
@@ -367,7 +404,6 @@ export default function (pi: ExtensionAPI, deps: Deps = { loadCli }) {
     if (!lines.length) return null;
     for (const l of lines) seen.add(l);
     given += lines.length;
-    showGiven(ctx);
     return `${header}\n${lines.join("\n")}`;
   };
 
@@ -383,7 +419,7 @@ export default function (pi: ExtensionAPI, deps: Deps = { loadCli }) {
     const { sessionManager: sm } = ctx;
     for (const l of givenIn(sm.getBranch?.() ?? sm.getEntries())) seen.add(l);
     given = 0;
-    if (ctx.hasUI) ctx.ui.setStatus?.("impression", undefined);
+    settle(ctx);
     sent = ctx.sessionManager.getEntries().length;
     const cli = await deps.loadCli();
     loaded = cli;
@@ -460,6 +496,7 @@ export default function (pi: ExtensionAPI, deps: Deps = { loadCli }) {
     // Everything from here to the search's answer shares this limit (agents/I2).
     const deadline = Date.now() + PROMPT_LIMIT_MS;
     moveOn();
+    working = true;
     clearIfOff(ctx);
     const parts: string[] = [];
     if (!injected && context) {
@@ -509,7 +546,9 @@ export default function (pi: ExtensionAPI, deps: Deps = { loadCli }) {
         void answer
           .then((r) => {
             if (asked !== moment || !sameAccount()) return;
-            const content = unseen(ctx, LATE_HEADER, r?.context);
+            const content = unseen(LATE_HEADER, r?.context);
+            if (!working) showGiven(ctx);
+            showThought(ctx, r?.context);
             if (content)
               pi.sendMessage(
                 { customType: "impression", content, display: false },
@@ -523,7 +562,9 @@ export default function (pi: ExtensionAPI, deps: Deps = { loadCli }) {
       ctx,
       changeLines(ctx, result?.changes).map((text) => ({ text })),
     );
-    const found = unseen(ctx, FOUND_HEADER, result?.context);
+    const found = unseen(FOUND_HEADER, result?.context);
+    showGiven(ctx);
+    showThought(ctx, result?.context);
     if (found) parts.push(found);
     if (!parts.length) return;
     return {
@@ -564,8 +605,15 @@ export default function (pi: ExtensionAPI, deps: Deps = { loadCli }) {
   // Mid-conversation: after each settled run, send what's new once enough has built up.
   // omp has no `agent_settled`, so `agent_end` covers it there. In pi both fire, and
   // the second finds nothing new to send.
-  pi.on("agent_settled", async (_event, ctx) => flush(ctx, CHUNK_CHARS));
-  pi.on("agent_end", async (_event, ctx) => flush(ctx, CHUNK_CHARS));
+  pi.on("agent_settled", async (_event, ctx) => {
+    settle(ctx);
+    flush(ctx, CHUNK_CHARS);
+  });
+  pi.on("agent_end", async (_event, ctx) => {
+    // In pi the run may still retry or go on, so the cloud stays until it settles.
+    if (process.versions.bun) settle(ctx);
+    flush(ctx, CHUNK_CHARS);
+  });
 
   pi.on("session_shutdown", async (event, ctx) => {
     moveOn();
