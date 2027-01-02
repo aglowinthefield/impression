@@ -169,6 +169,8 @@ export const promptCount = (context: string) =>
 /** What a prompt's search found: the text to inject, and the changes the server sent. */
 export interface PromptSearch {
   context: string | null;
+  /** Matches session start already gave, best first. Only with `recall`, and for the person, not the agent. */
+  recalled?: string[];
   changes?: PendingChanges;
 }
 
@@ -182,6 +184,8 @@ export async function promptSearch(
   prompt: string,
   opts: ServeOptions & {
     limit?: number;
+    /** Also ask which memories from session start match. */
+    recall?: boolean;
     /** When the prompt goes on, in epoch ms. Git work before the search stops there too. */
     deadline?: number;
   } = {},
@@ -197,6 +201,7 @@ export async function promptSearch(
       limit: opts.limit ?? 5,
       strict: true,
       source: "prompt",
+      ...(opts.recall ? { recall: true } : {}),
       ...(p.pathPrefix ? { path: p.pathPrefix } : {}),
       ...(opts.session ? { session: opts.session } : {}),
       ...(opts.agent ? { agent: opts.agent } : {}),
@@ -204,6 +209,7 @@ export async function promptSearch(
     };
     const r = (await ask(client.post("/search", body, opts.signal))) as {
       results?: { content: string }[];
+      recalled?: { content: string }[];
       changes?: unknown;
     };
     const context = r.results?.length
@@ -214,6 +220,7 @@ export async function promptSearch(
       : null;
     return {
       context,
+      ...(r.recalled ? { recalled: r.recalled.map((m) => m.content) } : {}),
       ...(changes ? { changes: { ...changes.pending, value: r.changes } } : {}),
     };
   } catch {

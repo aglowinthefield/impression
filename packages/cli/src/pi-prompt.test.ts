@@ -47,6 +47,8 @@ let limited: boolean[];
 let hold: boolean;
 let answer: (results: Results) => Promise<void>;
 let results: Results;
+/** Matches the server left out of `results`, since session start gave them. */
+let recalled: Results;
 let mode: string | undefined;
 let on: Record<string, Handler>;
 let sent: { content: string; opts: unknown }[];
@@ -64,6 +66,7 @@ beforeEach(async () => {
   hold = false;
   mode = "json";
   results = [];
+  recalled = [];
   on = {};
   sent = [];
   hasUI = false;
@@ -95,7 +98,7 @@ beforeEach(async () => {
           reply({ items: [{ content: "Given at the start" }] }),
         );
       askedAs.push(`${new URL(url).host} ${init.headers.authorization}`);
-      if (!hold) return Promise.resolve(reply({ results }));
+      if (!hold) return Promise.resolve(reply({ results, recalled }));
       return new Promise((resolve) => {
         answer = async (r) => {
           resolve(reply({ results: r }));
@@ -263,10 +266,14 @@ describe("the cloud in the footer", () => {
     expect(footer).toBe(COUNT);
   });
 
-  test("counts a match the session already had", async () => {
-    results = [{ content: "Given at the start" }, { content: "New" }];
+  test("counts what session start gave, after what is new, and the agent isn't given it again", async () => {
     await prompt();
-    expect(footer).toBe("☁ 2 · Given at the start…");
+    recalled = [{ content: "Given at the start" }];
+    expect(await prompt()).toBeUndefined();
+    expect(footer).toBe("☁ 1 · Given at the start…");
+    results = [{ content: "New" }];
+    expect(await prompt()).not.toContain("Given at the start");
+    expect(footer).toBe("☁ 2 · New…");
   });
 
   test("stays away when the next prompt matches nothing", async () => {
