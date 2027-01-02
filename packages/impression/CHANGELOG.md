@@ -2,6 +2,17 @@
 
 What changed in each release of `@aglowinthefield/impression`, for people who use it. pi shows the new entries once, at the first session after an update.
 
+## 0.16.0
+
+### Minor Changes
+
+- In pi, a small cloud in the footer shows when your prompt brings memories to mind: how many, and the start of the best match.
+
+### Patch Changes
+
+- The cloud in pi's footer also shows matches your session was given when it started.
+- The Village map stays drawn while the view flies a long way on a crowded map.
+
 ## 0.15.0
 
 ### Minor Changes
