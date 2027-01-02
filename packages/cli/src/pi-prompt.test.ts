@@ -50,6 +50,10 @@ let results: Results;
 let mode: string | undefined;
 let on: Record<string, Handler>;
 let sent: { content: string; opts: unknown }[];
+let hasUI: boolean;
+/** What Impression shows in pi's footer now. */
+let footer: string | undefined;
+let broken: boolean;
 
 beforeEach(async () => {
   cwd = repo("acme/home");
@@ -62,6 +66,9 @@ beforeEach(async () => {
   results = [];
   on = {};
   sent = [];
+  hasUI = false;
+  footer = undefined;
+  broken = false;
   vi.stubEnv("XDG_CONFIG_HOME", temp());
   vi.stubEnv("IMPRESSION_URL", undefined);
   vi.stubEnv("IMPRESSION_TOKEN", undefined);
@@ -124,8 +131,14 @@ const signIn = (token?: string, url = "http://imp") =>
 const ctx = () => ({
   cwd,
   mode,
-  hasUI: false,
-  ui: {},
+  hasUI,
+  ui: {
+    notify: () => {},
+    setStatus: (_key: string, text: string | undefined) => {
+      if (broken) throw new Error("no footer");
+      footer = text;
+    },
+  },
   sessionManager: {
     getEntries: () => entries,
     getBranch: () => branch,
@@ -231,6 +244,65 @@ describe("a search that outlasts the prompt", () => {
     await fire("session_start");
     results = [{ content: "Slots use a lock" }];
     expect(await prompt()).not.toContain("Slots use a lock");
+  });
+});
+
+describe("the cloud in the footer", () => {
+  const COUNT = "Impression: 2 memories in this session";
+  beforeEach(async () => {
+    hasUI = true;
+    mode = "tui";
+    await fire("session_start");
+  });
+
+  test("shows the matches and the best one until the agent is done", async () => {
+    results = [{ content: "Slots use a lock." }];
+    await prompt();
+    expect(footer).toBe("☁ 1 · Slots use a lock…");
+    await fire("agent_end");
+    expect(footer).toBe(COUNT);
+  });
+
+  test("counts a match the session already had", async () => {
+    results = [{ content: "Given at the start" }, { content: "New" }];
+    await prompt();
+    expect(footer).toBe("☁ 2 · Given at the start…");
+  });
+
+  test("stays away when the next prompt matches nothing", async () => {
+    results = [{ content: "Slots use a lock" }];
+    await prompt();
+    expect(footer).toContain("☁");
+    results = [];
+    await prompt();
+    expect(footer).toBe(COUNT);
+  });
+
+  test("that can't be drawn still lets the agent have the memory", async () => {
+    results = [{ content: "Slots use a lock" }];
+    broken = true;
+    expect(await prompt()).toContain("Slots use a lock");
+  });
+
+  test("trails off in a long memory, on one line without control characters", async () => {
+    results = [{ content: `\u001b[31mred\t${"語".repeat(80)}` }];
+    await prompt();
+    expect(footer).toBe(`☁ 1 · [31mred ${"語".repeat(52)}…`);
+  });
+
+  test.each([
+    ["while the agent works", false, "☁ 1 · Slots use a lock…"],
+    ["after it is done", true, COUNT],
+  ])("an answer that comes late, %s", async (_name, done, shown) => {
+    hold = true;
+    vi.useFakeTimers({ toFake: ["setTimeout", "Date"] });
+    const went = prompt();
+    vi.advanceTimersByTime(2000);
+    await went;
+    vi.useRealTimers();
+    if (done) await fire("agent_end");
+    await answer([{ content: "Slots use a lock" }]);
+    expect(footer).toBe(shown);
   });
 });
 
