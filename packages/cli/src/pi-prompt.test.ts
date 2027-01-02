@@ -98,7 +98,13 @@ beforeEach(async () => {
           reply({ items: [{ content: "Given at the start" }] }),
         );
       askedAs.push(`${new URL(url).host} ${init.headers.authorization}`);
-      if (!hold) return Promise.resolve(reply({ results, recalled }));
+      if (!hold)
+        return Promise.resolve(
+          reply({
+            results,
+            ...(JSON.parse(init.body).recall ? { recalled } : {}),
+          }),
+        );
       return new Promise((resolve) => {
         answer = async (r) => {
           resolve(reply({ results: r }));
@@ -274,6 +280,9 @@ describe("the cloud in the footer", () => {
     results = [{ content: "New" }];
     expect(await prompt()).not.toContain("Given at the start");
     expect(footer).toBe("☁ 2 · New…");
+    results = [{ content: "New" }, { content: "Newer" }];
+    await prompt();
+    expect(footer).toBe("☁ 3 · Newer…");
   });
 
   test("stays away when the next prompt matches nothing", async () => {

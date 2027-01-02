@@ -26,7 +26,7 @@ In pi, the person sees Impression remember something: while the agent works on a
 - AC3: An answer that comes after the prompt went on shows its cloud only while the agent still works on that prompt.
 - AC4: The memory is cut to 60 characters, on one line, without control characters.
 - AC5: The cloud adds no request and no wait (agents/I1, agents/I2), and the text the agent gets doesn't change.
-- AC6: The search leaves out what session start gave, so with `recall` the server returns those matches beside the results, as `recalled`. They aren't logged as served, and a failure leaves them out. Only a session with a footer asks.
+- AC6: The search leaves out what session start gave, so with `recall` the server returns those matches beside the results, as `recalled`. They aren't logged as served, and a failure, or an answer more than 150 ms behind the search, leaves them out. Only a session with a footer asks.
 
 ## Setup note
 

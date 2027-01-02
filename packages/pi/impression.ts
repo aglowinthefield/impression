@@ -264,10 +264,14 @@ export default function (pi: ExtensionAPI, deps: Deps = { loadCli }) {
   /** Whether the agent is on a prompt, so a late answer can't leave its cloud behind. */
   let working = false;
   /** Shows what a search found as a cloud, memories the session already had included. */
-  const showThought = (ctx: Footer, found: Found) => {
+  const showThought = (ctx: Footer, found: Found, fresh: string | null) => {
+    // What is new to the session first, then what it had.
     const lines = [
-      ...memoryLines(found?.context ?? ""),
-      ...(found?.recalled ?? []),
+      ...new Set([
+        ...memoryLines(fresh ?? ""),
+        ...memoryLines(found?.context ?? ""),
+        ...(found?.recalled ?? []),
+      ]),
     ];
     if (working && lines.length) setFooter(ctx, thought(lines));
   };
@@ -560,7 +564,7 @@ export default function (pi: ExtensionAPI, deps: Deps = { loadCli }) {
             if (asked !== moment || !sameAccount()) return;
             const content = unseen(LATE_HEADER, r?.context);
             if (!working) showGiven(ctx);
-            showThought(ctx, r);
+            showThought(ctx, r, content);
             if (content)
               pi.sendMessage(
                 { customType: "impression", content, display: false },
@@ -576,7 +580,7 @@ export default function (pi: ExtensionAPI, deps: Deps = { loadCli }) {
     );
     const found = unseen(FOUND_HEADER, result?.context);
     showGiven(ctx);
-    showThought(ctx, result);
+    showThought(ctx, result, found);
     if (found) parts.push(found);
     if (!parts.length) return;
     return {

@@ -47,6 +47,8 @@ const body = z.object({
   changesSince,
 });
 
+/** How long a finished search waits for `recalled`. */
+const RECALL_LIMIT_MS = 150;
 /** How many candidates each ranking contributes before fusion. */
 const CANDIDATES = 50;
 /** Reciprocal rank fusion constant. Larger values flatten the gap between ranks. */
@@ -143,7 +145,7 @@ export function searchRoutes(db: Db, providers: Providers) {
       : sql`true`;
     const tsq = toTsQuery(q.query);
     /** The best matches among the memories `where` allows, best first. */
-    const best = async (where: SQL) => {
+    const best = async (where: SQL, onVectorError: (err: unknown) => void) => {
       let vectorRanks: { id: string; rank: number }[] = [];
       if (queryVector)
         try {
@@ -155,7 +157,7 @@ export function searchRoutes(db: Db, providers: Providers) {
           LIMIT ${CANDIDATES}`);
           vectorRanks = ranks(rows);
         } catch (err) {
-          failed(err);
+          onVectorError(err);
         }
       let textRanks: { id: string; rank: number }[] = [];
       if (tsq) {
@@ -175,39 +177,56 @@ export function searchRoutes(db: Db, providers: Providers) {
         .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
         .slice(0, q.limit);
     };
-    /** Only for show, so a failure leaves it out and the search still answers. */
+    /** Only for show: a failure, or an answer slower than RECALL_LIMIT_MS, leaves it out. */
     const recall = async () => {
       if (!q.recall || !givenAtStart) return {};
-      try {
-        const ids = (
-          await best(sql.join([...conds, givenAtStart], sql` AND `))
-        ).map(([id]) => id);
-        if (!ids.length) return { recalled: [] };
-        const rows = await db
-          .select(memoryColumns)
-          .from(memories)
-          .where(inArray(memories.id, ids));
-        return {
-          recalled: ids.flatMap((id) => {
-            const m = rows.find((row) => row.id === id);
-            return m ? [{ content: spoken(m) }] : [];
-          }),
-        };
-      } catch {
-        return {};
-      }
-    };
-    const [top, recalled] = await Promise.all([
-      best(
-        sql.join(
-          givenAtStart ? [...conds, sql`NOT ${givenAtStart}`] : conds,
-          sql` AND `,
+      const where = sql.join(
+        [
+          ...conds,
+          givenAtStart,
+          // At the root, a memory narrowed to a path stays out, as at session start.
+          ...(q.path ? [] : [sql`m.path_prefix IS NULL`]),
+        ],
+        sql` AND `,
+      );
+      const ids = (
+        await best(where, (err) => {
+          throw err;
+        })
+      ).map(([id]) => id);
+      if (!ids.length) return { recalled: [] };
+      // The same conditions again, so one made private since isn't shown.
+      const rows = await db.execute<{ id: string; content: string }>(sql`
+        SELECT m.id, m.content FROM memories m
+        WHERE ${where} AND ${inArray(sql`m.id`, ids)}`);
+      return {
+        recalled: ids.flatMap((id) =>
+          rows.filter((m) => m.id === id).map(({ content }) => ({ content })),
         ),
+      };
+    };
+    const recalling = recall().catch(() => ({}));
+    const recalled = () =>
+      Promise.race([
+        recalling,
+        new Promise<object>((done) =>
+          setTimeout(done, RECALL_LIMIT_MS, {}).unref(),
+        ),
+      ]);
+    const top = await best(
+      sql.join(
+        givenAtStart ? [...conds, sql`NOT ${givenAtStart}`] : conds,
+        sql` AND `,
       ),
-      recall(),
-    ]);
+      failed,
+    );
     if (top.length === 0)
-      return c.json({ results: [], degraded, ...recalled, ...(await changes) });
+      return c.json({
+        results: [],
+        degraded,
+        ...(await recalled()),
+        ...(await changes),
+      });
 
     const rows = await db
       .select({ m: memoryColumns, projectKey: projects.key })
@@ -255,7 +274,12 @@ export function searchRoutes(db: Db, providers: Providers) {
           agent: q.agent,
         },
       );
-    return c.json({ degraded, results, ...recalled, ...(await changes) });
+    return c.json({
+      degraded,
+      results,
+      ...(await recalled()),
+      ...(await changes),
+    });
   });
 
   return app;
