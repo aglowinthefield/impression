@@ -53,6 +53,7 @@ let sent: { content: string; opts: unknown }[];
 let hasUI: boolean;
 /** What Impression shows in pi's footer now. */
 let footer: string | undefined;
+let broken: boolean;
 
 beforeEach(async () => {
   cwd = repo("acme/home");
@@ -67,6 +68,7 @@ beforeEach(async () => {
   sent = [];
   hasUI = false;
   footer = undefined;
+  broken = false;
   vi.stubEnv("XDG_CONFIG_HOME", temp());
   vi.stubEnv("IMPRESSION_URL", undefined);
   vi.stubEnv("IMPRESSION_TOKEN", undefined);
@@ -132,7 +134,10 @@ const ctx = () => ({
   hasUI,
   ui: {
     notify: () => {},
-    setStatus: (_key: string, text: string | undefined) => (footer = text),
+    setStatus: (_key: string, text: string | undefined) => {
+      if (broken) throw new Error("no footer");
+      footer = text;
+    },
   },
   sessionManager: {
     getEntries: () => entries,
@@ -250,14 +255,11 @@ describe("the cloud in the footer", () => {
     await fire("session_start");
   });
 
-  test("shows the matches and the best one until the agent settles", async () => {
+  test("shows the matches and the best one until the agent is done", async () => {
     results = [{ content: "Slots use a lock." }];
     await prompt();
     expect(footer).toBe("☁ 1 · Slots use a lock…");
-    // pi may still retry or go on after this.
     await fire("agent_end");
-    expect(footer).toBe("☁ 1 · Slots use a lock…");
-    await fire("agent_settled");
     expect(footer).toBe(COUNT);
   });
 
@@ -270,9 +272,16 @@ describe("the cloud in the footer", () => {
   test("stays away when the next prompt matches nothing", async () => {
     results = [{ content: "Slots use a lock" }];
     await prompt();
+    expect(footer).toContain("☁");
     results = [];
     await prompt();
     expect(footer).toBe(COUNT);
+  });
+
+  test("that can't be drawn still lets the agent have the memory", async () => {
+    results = [{ content: "Slots use a lock" }];
+    broken = true;
+    expect(await prompt()).toContain("Slots use a lock");
   });
 
   test("trails off in a long memory, on one line without control characters", async () => {
@@ -283,15 +292,15 @@ describe("the cloud in the footer", () => {
 
   test.each([
     ["while the agent works", false, "☁ 1 · Slots use a lock…"],
-    ["after it settled", true, COUNT],
-  ])("an answer that comes late, %s", async (_name, settled, shown) => {
+    ["after it is done", true, COUNT],
+  ])("an answer that comes late, %s", async (_name, done, shown) => {
     hold = true;
     vi.useFakeTimers({ toFake: ["setTimeout", "Date"] });
     const went = prompt();
     vi.advanceTimersByTime(2000);
     await went;
     vi.useRealTimers();
-    if (settled) await fire("agent_settled");
+    if (done) await fire("agent_end");
     await answer([{ content: "Slots use a lock" }]);
     expect(footer).toBe(shown);
   });

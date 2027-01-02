@@ -236,13 +236,19 @@ export default function (pi: ExtensionAPI, deps: Deps = { loadCli }) {
   let context = "";
   /** Memories given to the agent this session, shown in the footer so the person sees Impression at work. */
   let given = 0;
-  const showGiven = (ctx: {
+  type Footer = {
     hasUI: boolean;
     ui: { setStatus?(key: string, text: string | undefined): void };
-  }) => {
-    if (!ctx.hasUI) return;
-    ctx.ui.setStatus?.(
-      "impression",
+  };
+  /** Never throws: the memories still have to reach the agent. */
+  const setFooter = (ctx: Footer, text: string | undefined) => {
+    try {
+      if (ctx.hasUI) ctx.ui.setStatus?.("impression", text);
+    } catch {}
+  };
+  const showGiven = (ctx: Footer) => {
+    setFooter(
+      ctx,
       given > 0
         ? `Impression: ${given} ${given === 1 ? "memory" : "memories"} in this session`
         : undefined,
@@ -251,15 +257,11 @@ export default function (pi: ExtensionAPI, deps: Deps = { loadCli }) {
   /** Whether the agent is on a prompt, so a late answer can't leave its cloud behind. */
   let working = false;
   /** Shows what a search found as a cloud, memories the session already had included. */
-  const showThought = (
-    ctx: Parameters<typeof showGiven>[0],
-    found: string | null | undefined,
-  ) => {
+  const showThought = (ctx: Footer, found: string | null | undefined) => {
     const lines = memoryLines(found ?? "");
-    if (ctx.hasUI && working && lines.length)
-      ctx.ui.setStatus?.("impression", thought(lines));
+    if (working && lines.length) setFooter(ctx, thought(lines));
   };
-  const settle = (ctx: Parameters<typeof showGiven>[0]) => {
+  const settle = (ctx: Footer) => {
     working = false;
     showGiven(ctx);
   };
@@ -605,13 +607,9 @@ export default function (pi: ExtensionAPI, deps: Deps = { loadCli }) {
   // Mid-conversation: after each settled run, send what's new once enough has built up.
   // omp has no `agent_settled`, so `agent_end` covers it there. In pi both fire, and
   // the second finds nothing new to send.
-  pi.on("agent_settled", async (_event, ctx) => {
-    settle(ctx);
-    flush(ctx, CHUNK_CHARS);
-  });
+  pi.on("agent_settled", async (_event, ctx) => flush(ctx, CHUNK_CHARS));
   pi.on("agent_end", async (_event, ctx) => {
-    // In pi the run may still retry or go on, so the cloud stays until it settles.
-    if (process.versions.bun) settle(ctx);
+    settle(ctx);
     flush(ctx, CHUNK_CHARS);
   });
 
