@@ -165,7 +165,7 @@ const THOUGHT_CHARS = 60;
  */
 function thought(lines: string[]): string {
   const text = (lines[0] ?? "")
-    .slice(2)
+    .replace(/^- /, "")
     .replace(/[\s\p{Cc}\p{Cf}]+/gu, " ")
     .trim();
   const chars = [...text];
@@ -177,6 +177,13 @@ function thought(lines: string[]): string {
 }
 
 const MCP_SCRIPT = local("../dist/impression-mcp.js", "../mcp/dist/bin.js");
+
+/** What a prompt's search found. `recalled` is what session start already gave. */
+type Found = {
+  context?: string | null;
+  recalled?: string[];
+  changes?: unknown;
+} | null;
 
 /** Replaced in tests, which hand in the CLI library from source. */
 interface Deps {
@@ -257,8 +264,15 @@ export default function (pi: ExtensionAPI, deps: Deps = { loadCli }) {
   /** Whether the agent is on a prompt, so a late answer can't leave its cloud behind. */
   let working = false;
   /** Shows what a search found as a cloud, memories the session already had included. */
-  const showThought = (ctx: Footer, found: string | null | undefined) => {
-    const lines = memoryLines(found ?? "");
+  const showThought = (ctx: Footer, found: Found, fresh: string | null) => {
+    // What is new to the session first, then what it had.
+    const lines = [
+      ...new Set([
+        ...memoryLines(fresh ?? ""),
+        ...memoryLines(found?.context ?? ""),
+        ...(found?.recalled ?? []),
+      ]),
+    ];
     if (working && lines.length) setFooter(ctx, thought(lines));
   };
   const settle = (ctx: Footer) => {
@@ -516,6 +530,7 @@ export default function (pi: ExtensionAPI, deps: Deps = { loadCli }) {
       agent: "pi",
       showChanges: showChanges(ctx),
       deadline,
+      recall: ctx.hasUI,
       signal: printLimit(ctx),
     };
     // Older bundles have only promptContext.
@@ -525,7 +540,6 @@ export default function (pi: ExtensionAPI, deps: Deps = { loadCli }) {
         : l.cli
             .promptContext(l.client, ctx.cwd, prompt, opts)
             .then((context: string | null) => ({ context }));
-    type Found = { context?: string | null; changes?: unknown } | null;
     let result: Found = null;
     // Connected anew for each prompt, so no search runs as an account the person left.
     const asker = prompt.length >= MIN_PROMPT_CHARS ? connect(loaded) : null;
@@ -550,7 +564,7 @@ export default function (pi: ExtensionAPI, deps: Deps = { loadCli }) {
             if (asked !== moment || !sameAccount()) return;
             const content = unseen(LATE_HEADER, r?.context);
             if (!working) showGiven(ctx);
-            showThought(ctx, r?.context);
+            showThought(ctx, r, content);
             if (content)
               pi.sendMessage(
                 { customType: "impression", content, display: false },
@@ -566,7 +580,7 @@ export default function (pi: ExtensionAPI, deps: Deps = { loadCli }) {
     );
     const found = unseen(FOUND_HEADER, result?.context);
     showGiven(ctx);
-    showThought(ctx, result?.context);
+    showThought(ctx, result, found);
     if (found) parts.push(found);
     if (!parts.length) return;
     return {

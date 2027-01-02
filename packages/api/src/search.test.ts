@@ -474,5 +474,41 @@ describe("after session start", () => {
     expect((await prompt("sess-other")).results.map((x) => x.id)).toContain(
       given.id,
     );
+
+    // With `recall` it comes beside the results, not logged as served again.
+    const fresh = await add(carol, {
+      scope: "project",
+      project: { key },
+      content: "platypus burrows flood in spring",
+      dedup: false,
+    });
+    const recall = async () =>
+      (await (
+        await call(carol, "/search", {
+          query: "platypus eggs burrows",
+          project: key,
+          strict: true,
+          source: "prompt",
+          session: "sess-skip",
+          recall: true,
+        })
+      ).json()) as { results: { id: string }[]; recalled: unknown };
+    const r = await recall();
+    expect(r.results.map((x) => x.id)).toEqual([fresh.id]);
+    expect(r.results).toEqual((await prompt("sess-skip")).results);
+    expect(r.recalled).toEqual([{ content: "platypus eggs hatch in burrows" }]);
+    const serves = await t.db
+      .select()
+      .from(memoryServes)
+      .where(eq(memoryServes.sessionKey, "sess-skip"));
+    expect(
+      serves.filter((v) => v.memoryId === given.id).map((v) => v.source),
+    ).toEqual(["core"]);
+
+    await t.db
+      .update(memories)
+      .set({ status: "retired" })
+      .where(eq(memories.id, given.id));
+    expect((await recall()).recalled).toEqual([]);
   });
 });

@@ -1,5 +1,5 @@
 import { canonicalProjectKey } from "@impression/shared";
-import { eq, inArray, sql } from "drizzle-orm";
+import { type SQL, eq, inArray, sql } from "drizzle-orm";
 import { Hono } from "hono";
 import { z } from "zod";
 import { canReach, findProject, memoryVisible } from "./access.js";
@@ -39,12 +39,16 @@ const body = z.object({
   /** The agent's own session id, recorded with what is served. Memories session start gave it are left out. Ignored when malformed. */
   session: z.string().min(1).max(200).optional().catch(undefined),
   agent: z.string().min(1).max(100).optional().catch(undefined),
+  /** Also return, as `recalled`, the matches left out because session start gave them. For the person to see, so they aren't logged as served. */
+  recall: z.boolean().optional(),
   /** "prompt" when a hook injects the results into a prompt, "web" for a person in the dashboard (not logged), otherwise an agent's search. */
   source: z.enum(["prompt", "search", "web"]).default("search"),
   /** The client's change-notice cursor, or "now". Left out when the person turned the notices off. */
   changesSince,
 });
 
+/** How long a finished search waits for `recalled`. */
+const RECALL_LIMIT_MS = 150;
 /** How many candidates each ranking contributes before fusion. */
 const CANDIDATES = 50;
 /** Reciprocal rank fusion constant. Larger values flatten the gap between ranks. */
@@ -89,10 +93,9 @@ export function searchRoutes(db: Db, providers: Providers) {
       conds.push(p ? sql`m.project_id = ${p.id}` : sql`false`);
     }
     // What session start already gave this session is in its context; don't repeat it.
-    if (q.session)
-      conds.push(
-        sql`NOT EXISTS (SELECT 1 FROM memory_serves v WHERE v.memory_id = m.id AND v.session_key = ${q.session} AND v.principal = ${principal} AND v.source = 'core')`,
-      );
+    const givenAtStart = q.session
+      ? sql`EXISTS (SELECT 1 FROM memory_serves v WHERE v.memory_id = m.id AND v.session_key = ${q.session} AND v.principal = ${principal} AND v.source = 'core')`
+      : null;
     if (q.path) {
       const path = q.path.replace(/^\/+|\/+$/g, "");
       conds.push(
@@ -103,7 +106,6 @@ export function searchRoutes(db: Db, providers: Providers) {
       q.minSimilarity ??
       (providers.embeddings.minSimilarity ?? DEFAULT_MIN_SIMILARITY) +
         (q.strict ? STRICT_EXTRA : 0);
-    const where = sql.join(conds, sql` AND `);
     // Runs beside the search; it never changes which memories the search serves.
     const changes = changesField(
       db,
@@ -120,28 +122,20 @@ export function searchRoutes(db: Db, providers: Providers) {
         id: r.id,
         rank: i + 1 + (r.status === "possibly_stale" ? FLAGGED_RANK_OFFSET : 0),
       }));
-    let vectorRanks: { id: string; rank: number }[] = [];
     let queryVector: string | null = null;
     let degraded = false;
-    try {
-      const [vec] = await providers.embeddings.embed([q.query]);
-      if (vec) {
-        const literal = JSON.stringify(vec);
-        queryVector = literal;
-        const rows = await db.execute<Ranked>(sql`
-          SELECT m.id, m.status FROM memories m
-          WHERE ${where} AND m.embedding IS NOT NULL
-            AND 1 - (m.embedding <=> ${literal}::vector) >= ${minSimilarity}
-          ORDER BY m.embedding <=> ${literal}::vector
-          LIMIT ${CANDIDATES}`);
-        vectorRanks = ranks(rows);
-      }
-    } catch (err) {
+    const failed = (err: unknown) => {
       degraded = true;
       console.error(
         "search embedding failed:",
         err instanceof Error ? err.message : err,
       );
+    };
+    try {
+      const [vec] = await providers.embeddings.embed([q.query]);
+      if (vec) queryVector = JSON.stringify(vec);
+    } catch (err) {
+      failed(err);
     }
 
     // A word match alone is weak evidence ("save" matches a memory about saving passwords).
@@ -149,26 +143,105 @@ export function searchRoutes(db: Db, providers: Providers) {
     const textFloor = queryVector
       ? sql`(m.embedding IS NULL OR 1 - (m.embedding <=> ${queryVector}::vector) >= ${minSimilarity * TEXT_FLOOR_SHARE})`
       : sql`true`;
-    let textRanks: { id: string; rank: number }[] = [];
     const tsq = toTsQuery(q.query);
-    if (tsq) {
-      const rows = await db.execute<Ranked>(sql`
+    /** The best matches among the memories `where` allows, best first. */
+    const best = async (
+      on: Pick<Db, "execute">,
+      where: SQL,
+      onVectorError: (err: unknown) => void,
+    ) => {
+      let vectorRanks: { id: string; rank: number }[] = [];
+      if (queryVector)
+        try {
+          const rows = await on.execute<Ranked>(sql`
+          SELECT m.id, m.status FROM memories m
+          WHERE ${where} AND m.embedding IS NOT NULL
+            AND 1 - (m.embedding <=> ${queryVector}::vector) >= ${minSimilarity}
+          ORDER BY m.embedding <=> ${queryVector}::vector
+          LIMIT ${CANDIDATES}`);
+          vectorRanks = ranks(rows);
+        } catch (err) {
+          onVectorError(err);
+        }
+      let textRanks: { id: string; rank: number }[] = [];
+      if (tsq) {
+        const rows = await on.execute<Ranked>(sql`
         SELECT m.id, m.status FROM memories m
         WHERE ${where} AND ${textFloor} AND m.search @@ websearch_to_tsquery('english', ${tsq})
         ORDER BY ts_rank_cd(m.search, websearch_to_tsquery('english', ${tsq})) DESC, m.id
         LIMIT ${CANDIDATES}`);
-      textRanks = ranks(rows);
-    }
+        textRanks = ranks(rows);
+      }
 
-    const scores = new Map<string, number>();
-    for (const { id, rank } of [...vectorRanks, ...textRanks]) {
-      scores.set(id, (scores.get(id) ?? 0) + 1 / (RRF_K + rank));
-    }
-    const top = [...scores.entries()]
-      .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
-      .slice(0, q.limit);
+      const scores = new Map<string, number>();
+      for (const { id, rank } of [...vectorRanks, ...textRanks]) {
+        scores.set(id, (scores.get(id) ?? 0) + 1 / (RRF_K + rank));
+      }
+      return [...scores.entries()]
+        .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+        .slice(0, q.limit);
+    };
+    /** Only for show: a failure, or an answer slower than RECALL_LIMIT_MS, leaves it out. */
+    const recall = async (on: Pick<Db, "execute">) => {
+      if (!givenAtStart) return {};
+      const where = sql.join(
+        [
+          ...conds,
+          givenAtStart,
+          // At the root, a memory narrowed to a path stays out, as at session start.
+          ...(q.path ? [] : [sql`m.path_prefix IS NULL`]),
+        ],
+        sql` AND `,
+      );
+      const ids = (
+        await best(on, where, (err) => {
+          throw err;
+        })
+      ).map(([id]) => id);
+      if (!ids.length) return { recalled: [] };
+      // The same conditions again, so one made private since isn't shown.
+      const rows = await on.execute<{ id: string; content: string }>(sql`
+        SELECT m.id, m.content FROM memories m
+        WHERE ${where} AND ${inArray(sql`m.id`, ids)}`);
+      return {
+        recalled: ids.flatMap((id) =>
+          rows.filter((m) => m.id === id).map(({ content }) => ({ content })),
+        ),
+      };
+    };
+    // Postgres stops each of its queries too, so a slow one doesn't outlive the search for long.
+    const recalling: Promise<object> = q.recall
+      ? db
+          .transaction(async (tx) => {
+            await tx.execute(
+              sql.raw(`SET LOCAL statement_timeout = ${RECALL_LIMIT_MS}`),
+            );
+            return recall(tx);
+          })
+          .catch(() => ({}))
+      : Promise.resolve({});
+    const recalled = () =>
+      Promise.race([
+        recalling,
+        new Promise<object>((done) =>
+          setTimeout(done, RECALL_LIMIT_MS, {}).unref(),
+        ),
+      ]);
+    const top = await best(
+      db,
+      sql.join(
+        givenAtStart ? [...conds, sql`NOT ${givenAtStart}`] : conds,
+        sql` AND `,
+      ),
+      failed,
+    );
     if (top.length === 0)
-      return c.json({ results: [], degraded, ...(await changes) });
+      return c.json({
+        results: [],
+        degraded,
+        ...(await recalled()),
+        ...(await changes),
+      });
 
     const rows = await db
       .select({ m: memoryColumns, projectKey: projects.key })
@@ -216,7 +289,12 @@ export function searchRoutes(db: Db, providers: Providers) {
           agent: q.agent,
         },
       );
-    return c.json({ degraded, results, ...(await changes) });
+    return c.json({
+      degraded,
+      results,
+      ...(await recalled()),
+      ...(await changes),
+    });
   });
 
   return app;
